@@ -27,7 +27,7 @@ from DSA.ConceptMap.utils import merge_conceptmap_table, update_conceptmap_dw_ek
 # Direct mappings are the authoritative crosswalk; the rare indirect fallback
 # (a SHAK code with no direct candidate at all) is downgraded to 'inexact' so
 # consumers can distinguish it.
-_RELATIONSHIP_DIRECT = "equivalent"
+RELATIONSHIP_DIRECT = "equivalent"
 _RELATIONSHIP_INDIRECT = "inexact"
 
 
@@ -53,7 +53,7 @@ def build_shak_to_sor_mappings(shak_map_rows: list[tuple]) -> list[tuple]:
             (
                 source_code,
                 (str(display).strip() if display else None) or None,
-                _RELATIONSHIP_DIRECT if direct else _RELATIONSHIP_INDIRECT,
+                RELATIONSHIP_DIRECT if direct else _RELATIONSHIP_INDIRECT,
                 target_code,
                 (str(sor_display).strip() if sor_display else None) or None,
             )

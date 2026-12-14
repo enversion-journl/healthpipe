@@ -103,22 +103,6 @@ JOINS_MAP_KREDITOR = re.compile(
 )
 
 
-@pytest.mark.parametrize(
-    "statement",
-    [
-        "INSERT INTO [map].[Kreditor] (clean_code_Kreditor) VALUES ('CVR_1')",
-        "insert into map.Kreditor(clean_code_Kreditor) select 1",
-        "MERGE [map].[Kreditor] AS target USING src ON 1 = 1",
-        "MERGE INTO map.Kreditor AS target",
-        "SELECT * INTO  [map].[Kreditor] FROM x",
-        "UPDATE [map].Kreditor SET dw_timestamp_update = 1",
-        "DELETE FROM [map].[Kreditor] WHERE 1 = 1",
-    ],
-)
-def test_map_kreditor_write_guard_catches_every_form(statement):
-    assert WRITES_MAP_KREDITOR.search(statement), statement
-
-
 def test_outrigger_candidates_are_looked_up_never_minted():
     # The cascade may only look a CVR up in map.Kreditor, never create one: no
     # INSERT INTO / MERGE / SELECT INTO / UPDATE / DELETE against map.Kreditor

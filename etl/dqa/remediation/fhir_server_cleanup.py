@@ -7,8 +7,9 @@
 """Operator-triggered cleanup: soft-delete flat ``fhir.*`` rows whose resource was
 hard-deleted on the FHIR server (Aidbox) but never propagated.
 
-The companion detector is the ``fhir_server_reconciliation`` check
-(``stale_in_flat``). This asset stages the server's live resource ids and sets
+The companion detectors are the ``fhir_server_reconciliation`` check
+(``stale_in_flat``) and, on the child-grain tables, the ``sof_view_reconciliation``
+check (``stale_parent_deleted``). This asset stages the server's live resource ids and sets
 ``dw_is_deleted = 1`` on the active flat rows whose id is gone from the server -- the
 fix for the duplicate-``identifier_value`` problem (an old, deleted resource
 version lingering alongside the live one).
@@ -68,6 +69,10 @@ _ENTITIES: dict[str, dict] = {
     "patient": {
         "resource_table": "patient",
         "targets": _targets("patient_id", "Patient", "Patient_Address"),
+    },
+    "related_person": {
+        "resource_table": "relatedperson",
+        "targets": _targets("related_person_id", "RelatedPerson"),
     },
     # Organization matters most: the duplicate-Organization cleanup on the server is
     # what creates dangling references, so its stale flat rows accumulate steadily.

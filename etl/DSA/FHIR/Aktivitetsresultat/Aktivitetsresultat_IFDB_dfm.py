@@ -40,6 +40,13 @@ from DSA.FHIR.Aktivitetsresultat.routing_glue import _sfi_mode_enabled
 from DSA.FHIR.utils.dfm_query import build_fhir_archive_query, next_delta_slice_bound
 from DSA.FHIR.utils.fhir_checkpoint import advance_fhir_checkpoint
 from DSA.FHIR.utils.ifdb.posting_config import TAG_CHUNK_SIZE, TAG_MAX_WORKERS
+from DSA.FHIR.utils.ifdb.xml_archive_guard import (
+    capped_read_bound,
+    earliest_checkpoint,
+    xml_unpack_bound,
+)
+from DSA.FHIR.utils.ifdb.xml_parsing_workers import XML_UNPACK_ASSET
+from DSI.oracle.ifdb_xml.read_switch import AKTIVITETSRESULTAT, DFM_SCHEMA, reads_archive
 
 # Rows per pickle sidecar while spooling the archive cursor to disk. This is a
 # fetch/IO knob only — the pipeline chunk stays _AKTIVITETSRESULTAT_CHUNK_SIZE
@@ -48,6 +55,11 @@ from DSA.FHIR.utils.ifdb.posting_config import TAG_CHUNK_SIZE, TAG_MAX_WORKERS
 _SPOOL_BATCH_SIZE = 10_000
 
 _ARCHIVE_TABLE = "arc.ifdb_aktivitetsresultat"
+
+# With the read switch on ``archive``, the SFI path reads the parsed XML from the
+# archive. The unpack checkpoint is a watermark on the parent's dw_timestamp_update;
+# a delta read then never goes past it. On ``parse`` the checkpoint is not used.
+_XML_UNPACK_CHECKPOINT = (DFM_SCHEMA, AKTIVITETSRESULTAT)
 
 # Rows per delta slice. The orchestrator resolves every reference of its input
 # up front, so its memory grows with the input; a slice never splits one archive MERGE.
@@ -153,6 +165,7 @@ def _spool_and_post(
     query: str,
     mssql_target_staging: MSSQLResource,
     fhir_database: FHIRDatabaseResource,
+    read_xml_from_archive: bool = False,
 ) -> tuple[
     int,
     int,
@@ -196,6 +209,7 @@ def _spool_and_post(
                     fhir_database=fhir_database,
                     mssql_target_staging=mssql_target_staging,
                     emit_questionnaire_outputs=True,
+                    read_xml_from_archive=read_xml_from_archive,
                 )
                 # NB: MaterializeResult is a NamedTuple (tuple subclass),
                 # so a bare isinstance(result, tuple) cannot tell a single
@@ -228,6 +242,7 @@ def _spool_and_post(
     outs=_DFM_OUTS,
     deps=[
         "arc_aktivitetsresultat_ifdb",
+        XML_UNPACK_ASSET,
         "arc_aktivitetsudfoerelse_ifdb",
         "arc_aktivitetsudfoerelse_speciale_ifdb",
         "fhir_server_patient_dfm",
@@ -267,12 +282,27 @@ def fhir_server_aktivitetsresultat_sfi_dfm(
         new_checkpoint: str | None = None
         lower = run_ctx.checkpoint
         sliced = config.mode == "delta" and not (config.lookback_days or config.delta_column)
+        read_archive = _sfi_mode_enabled() and reads_archive(dfm, AKTIVITETSRESULTAT)
+        unpack_bound = xml_unpack_bound(
+            dfm,
+            config,
+            _XML_UNPACK_CHECKPOINT,
+            XML_UNPACK_ASSET,
+            "aktivitetsresultat",
+            read_archive,
+        )
         # Rows of an archive MERGE in flight are stamped after this point; no
         # slice may pass it, or a later slice's checkpoint would skip them.
-        ceiling = dfm.safe_reader_checkpoint(run_ctx.started_at) if sliced else None
+        # Nor may it pass the XML unpack checkpoint.
+        ceiling = (
+            earliest_checkpoint(dfm.safe_reader_checkpoint(run_ctx.started_at), unpack_bound)
+            if sliced
+            else None
+        )
 
         while True:
-            upper: str | None = None
+            # Unsliced delta (lookback) reads up to the unpack checkpoint in one go.
+            upper: str | None = None if sliced else unpack_bound
             if sliced:
                 with mssql_target_staging.get_connection() as conn:
                     upper = next_delta_slice_bound(
@@ -292,7 +322,7 @@ def fhir_server_aktivitetsresultat_sfi_dfm(
                 + (f", up to {upper})" if upper else ")")
             )
             fetched, batches, obs_result, q_result, qr_result = _spool_and_post(
-                context, query, mssql_target_staging, fhir_database
+                context, query, mssql_target_staging, fhir_database, read_archive
             )
             if sliced and fetched > _DELTA_SLICE_MAX_ROWS:
                 context.log.warning(
@@ -310,7 +340,12 @@ def fhir_server_aktivitetsresultat_sfi_dfm(
                     totals[key] += value
 
             slice_checkpoint = advance_fhir_checkpoint(
-                dfm, run_ctx, "Aktivitetsresultat_SFI", config, fetched, read_bound=upper
+                dfm,
+                run_ctx,
+                "Aktivitetsresultat_SFI",
+                config,
+                fetched,
+                read_bound=capped_read_bound(upper, upper, run_ctx.checkpoint),
             )
             new_checkpoint = slice_checkpoint or new_checkpoint
             if not sliced:

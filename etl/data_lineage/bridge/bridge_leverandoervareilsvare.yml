@@ -10,11 +10,11 @@ dso_lineage:
   Domain: [ERP]
   Description: >
     Bridge for mange-til-mange-relationen dim.Leverandoervare <-> dim.ILSVare.
-    Bridgen indeholder alle observerede (vare, ILS-vare)-koblinger fra ILS-bridgekilder, og kun ILS kan observere en kobling (MySupply baerer intet vnr).
+    Bridgen indeholder alle observerede (vare, ILS-vare)-koblinger fra ILS-bridgekilder, og kun ILS kan observere en kobling (MySupply bærer intet vnr).
     Bridgen indeholder altså IKKE alle vare- og ILS-vare-entiteter, men kun de vare- og ILS-vare-entiteter, der har en relation til hinanden.
     MySupply-only vare-entiteter findes i dim.Leverandoervare (dw_source_mysupply = 1) men har
-    ingen raekker i broen. Tilsvarende har ILSVarer uden Vare-relation ingen
-    raekker i bridgen. Fravaer af raekke ER "ingen relation".
+    ingen rækker i broen. Tilsvarende har ILSVarer uden Vare-relation ingen
+    rækker i bridgen. Fravær af række ER "ingen relation".
   Grain: "Én række pr. (dw_ek_Leverandoervare, dw_ek_ILSVare)-par; seed-række (-1, -1)"
   Privacy: >
     Ingen PII — kun surrogatnøgler og kilde-metadata.
@@ -23,7 +23,7 @@ dso_lineage:
     - ils: [dbo.laftdstam, dbo.lgrvare, dbo.indkfak, dbo.pmdm, dbo.lev]
 
   Columns:
-    dw_ek_Leverandoervare:       { Type: FK, DataType: INT, FK-Target: dim.Leverandoervare, Source: [ils.dbo.lev.se_nr, ils.dbo.laftdstam.lvnr##1, ils.dbo.laftdstam.lvnr##2-4, ils.dbo.lgrvare.lvnr, ils.dbo.indkfak.levvarenr, ils.dbo.pmdm.lvnr], Description: "Del af sammensat PK. Opslag via map.Leverandoervare (clean_code_Kreditor + '_' + clean_code_LeverandoerVarenummer)" }
-    dw_ek_ILSVare:    { Type: FK, DataType: INT, FK-Target: dim.ILSVare, Source: [ils.dbo.laftdstam.vnr, ils.dbo.lgrvare.vnr, ils.dbo.indkfak.vnr, ils.dbo.pmdm.vnr], Description: "Del af sammensat PK. Opslag via map.ILSVare (ILSVARE_<vnr>)" }
-    dw_is_deleted:    { DataType: BIT, Expr: "Soft-delete: 1 naar parret ikke laengere findes i kilderne. Saettes kun for entiteter i deltaet (fuld historik kendt)" }
-    bridge_kilder:    { DataType: NVARCHAR(100), Expr: "Kommasepareret liste af ILS-kildetabeller, prioritetsordnet (STRING_AGG; foerste element = bedste kildeprioritet: laftdstam > lgrvare > indkfak > pmdm > laftdstam_alt)" }
+    dw_ek_Leverandoervare:       { Type: FK, DataType: INT, FK-Target: dim.Leverandoervare, Source: [ils.dbo.lev.se_nr, ils.dbo.laftdstam.lvnr##1, ils.dbo.laftdstam.lvnr##2-4, ils.dbo.lgrvare.lvnr, ils.dbo.indkfak.levvarenr, ils.dbo.pmdm.lvnr], Description: "Del af den sammensatte nøgle. Nøgle til leverandørvaren i dim.Leverandoervare." }
+    dw_ek_ILSVare:    { Type: FK, DataType: INT, FK-Target: dim.ILSVare, Source: [ils.dbo.laftdstam.vnr, ils.dbo.lgrvare.vnr, ils.dbo.indkfak.vnr, ils.dbo.pmdm.vnr], Description: "Del af den sammensatte nøgle. Nøgle til varen i dim.ILSVare." }
+    dw_is_deleted:    { DataType: BIT, Expr: "Soft-delete: 1 naar parret ikke laengere findes i kilderne. Saettes kun for entiteter i deltaet (fuld historik kendt)", Description: "1 hvis koblingen ikke længere findes i ILS, ellers 0." }
+    bridge_kilder:    { DataType: NVARCHAR(100), Expr: "Kommasepareret liste af ILS-kildetabeller, prioritetsordnet (STRING_AGG; foerste element = bedste kildeprioritet: laftdstam > lgrvare > indkfak > pmdm > laftdstam_alt)", Description: "De ILS-kilder, koblingen er set i, adskilt af komma og i prioriteret rækkefølge: laftdstam, lgrvare, indkfak, pmdm og til sidst laftdstam_alt. laftdstam og laftdstam_alt er begge aftalernes varestamdata (tabellen laftdstam), men to forskellige felter: laftdstam er leverandørvarenummeret i første felt (lvnr##1), mens laftdstam_alt er de alternative leverandørvarenumre i andet til fjerde felt (lvnr##2, lvnr##3 og lvnr##4). Alternativerne står sidst, fordi første felt er aftalens primære leverandørvarenummer. Er et alternativ identisk med første felt, tæller koblingen kun som laftdstam." }

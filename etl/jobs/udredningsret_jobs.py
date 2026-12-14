@@ -52,7 +52,8 @@ between the stub creation and the nightly mint.
 ``udredningsret_staging``, ``udredningsret_map``, ``udredningsret_dimension``,
 ``udredningsret_fact`` and — added by US-6, spec section 8 in
 docs/source_systems/udredningsret/udredningsret_model.md —
-``udredningsret_dso_sync``, which moves the CPR-free dim/fct tables to DSO. US-5's
+``udredningsret_dso_sync``, which moves the CPR-free dim/fct tables to DSO, and the
+borger-key assets of the two facts (docs/architecture/dwh_borger_keys.md). US-5's
 marker map and fact join the existing ``udredningsret_map`` and ``udredningsret_fact``
 groups and therefore need no change here. It runs delta by
 default: stg.pre_Helbredsforloeb scopes the run to helbredsforloeb touched after
@@ -63,6 +64,7 @@ is always safe: the map layer keeps dw_ek stable and the loaders MERGE.
 """
 
 import dagster as dg
+from DSA.SQL.borger_keys.factory import GROUP_NAME as BORGER_KEYS_GROUP
 
 udredningsret_ingest_job = dg.define_asset_job(
     name="udredningsret_ingest_job",
@@ -95,13 +97,18 @@ udredningsret_publish_job = dg.define_asset_job(
         "udredningsret_dimension",
         "udredningsret_fact",
         "udredningsret_dso_sync",
+    )
+    # The borger-key assets of the udredningsret facts.
+    | (
+        dg.AssetSelection.groups("udredningsret_fact").downstream(depth=1, include_self=False)
+        & dg.AssetSelection.groups(BORGER_KEYS_GROUP)
     ),
     description=(
         "Rebuild the udredningsret DSA layer from arc.udredningsret_mont (scope table "
         "stg.pre_Helbredsforloeb -> pre/stg staging -> map key minting -> "
         "Forloebsmarkoer/klassifikation/Udredningsforloeb dims -> fct.Udredningsforloeb -> "
-        "fct.UdredningsretMarkoer) and sync the CPR-free dim/fct tables to DSO "
-        "(US-6). Delta "
+        "fct.UdredningsretMarkoer -> dw_sk_Borger and populationsansvar on both facts) and "
+        "sync the CPR-free dim/fct tables to DSO (US-6). Delta "
         "by default, with borger recovery for forloeb still at dw_ek_Borger = -1 and "
         "stable dw_ek from the map layer. Split from udredningsret_ingest_job for the "
         "same reason as DRG and HAIBA: unknown-CPR stubs created on ingest only become "

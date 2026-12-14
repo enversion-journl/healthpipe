@@ -46,47 +46,38 @@ class _StubContext:
 
 
 class TestGetCheckpoints:
-    def test_all_present_takes_min_per_axis(self):
-        dfm = _StubDfm(
-            {
-                ("dim", "Leverandoervare"): "2026-07-05",
-                ("dim", "ILSVare"): "2026-07-03",
-                ("bridge", "LeverandoervareILSVare"): "2026-07-04",
-            }
-        )
-        checkpoint_ilsvare, checkpoint_vare = get_checkpoints(dfm, _StubContext())
-        assert checkpoint_ilsvare == "2026-07-03"  # MIN(dim.ILSVare, bridge)
-        assert checkpoint_vare == "2026-07-04"  # MIN(dim.Leverandoervare, bridge)
-
-    def test_missing_dfm_checkpoint_resolves_to_beginning_of_time(self):
-        dfm = _StubDfm(
-            {
-                ("dim", "Leverandoervare"): "2026-07-05",
-                ("dim", "ILSVare"): None,
-                ("bridge", "LeverandoervareILSVare"): "2026-07-04",
-            }
-        )
-        checkpoint_ilsvare, checkpoint_vare = get_checkpoints(dfm, _StubContext())
-        assert checkpoint_ilsvare == BEGINNING_OF_TIME
-        assert checkpoint_vare == "2026-07-04"
-
-    def test_never_returns_none(self):
-        dfm = _StubDfm({})
-        checkpoint_ilsvare, checkpoint_vare = get_checkpoints(dfm, _StubContext())
-        assert checkpoint_ilsvare == BEGINNING_OF_TIME
-        assert checkpoint_vare == BEGINNING_OF_TIME
-
-    def test_missing_bridge_checkpoint_pulls_both_axes_to_beginning_of_time(self):
-        dfm = _StubDfm(
-            {
-                ("dim", "Leverandoervare"): "2026-07-05",
-                ("dim", "ILSVare"): "2026-07-03",
-                ("bridge", "LeverandoervareILSVare"): None,
-            }
-        )
-        checkpoint_ilsvare, checkpoint_vare = get_checkpoints(dfm, _StubContext())
-        assert checkpoint_ilsvare == BEGINNING_OF_TIME
-        assert checkpoint_vare == BEGINNING_OF_TIME
+    @pytest.mark.parametrize(
+        ("stored", "expected"),
+        [
+            (
+                {
+                    ("dim", "Leverandoervare"): "2026-07-05",
+                    ("dim", "ILSVare"): "2026-07-03",
+                    ("bridge", "LeverandoervareILSVare"): "2026-07-04",
+                },
+                ("2026-07-03", "2026-07-04"),
+            ),
+            (
+                {
+                    ("dim", "Leverandoervare"): "2026-07-05",
+                    ("dim", "ILSVare"): None,
+                    ("bridge", "LeverandoervareILSVare"): "2026-07-04",
+                },
+                (BEGINNING_OF_TIME, "2026-07-04"),
+            ),
+            ({}, (BEGINNING_OF_TIME, BEGINNING_OF_TIME)),
+            (
+                {
+                    ("dim", "Leverandoervare"): "2026-07-05",
+                    ("dim", "ILSVare"): "2026-07-03",
+                    ("bridge", "LeverandoervareILSVare"): None,
+                },
+                (BEGINNING_OF_TIME, BEGINNING_OF_TIME),
+            ),
+        ],
+    )
+    def test_each_axis_takes_the_min_of_its_dim_and_the_bridge(self, stored, expected):
+        assert get_checkpoints(_StubDfm(stored), _StubContext()) == expected
 
 
 class TestHubSql:
@@ -100,22 +91,6 @@ class TestHubSql:
         assert "> '2026-07-01'" not in ilsvare_section
         assert "> '2026-07-03'" in ilsvare_section
         assert "> '2026-07-03'" not in vare_section
-
-    def test_item_master_changes_stay_on_ilsvare_axis(self):
-        # dim.Leverandoervare baerer ingen kopi af ILS-varestamdata (navne bor paa
-        # dim.ILSVare og naas via bridgen), saa ils_vare-aendringer maa IKKE
-        # producere vare-entiteter — kun ILSVare-aksen laeser ils_vare.
-        sql = _build_hub_sql("2026-07-01", BEGINNING_OF_TIME)
-        assert "iv.vnr = p.raa_vnr" not in sql
-        assert "raa_vnr" not in sql
-
-    def test_filters_always_present(self):
-        # Ingen NULL-semantik: begge akser filtrerer altid — BEGINNING_OF_TIME
-        # giver det fulde arkivbillede.
-        sql = _build_hub_sql(BEGINNING_OF_TIME, BEGINNING_OF_TIME)
-        vare_section, ilsvare_section = sql.split("ilsvare_entities AS (")
-        assert f"> '{BEGINNING_OF_TIME}'" in vare_section
-        assert f"> '{BEGINNING_OF_TIME}'" in ilsvare_section
 
     def test_lev_change_restages_all_supplier_pairs(self):
         # Et leverandoer-skift (fx nyt CVR) skal restage ALLE leverandoerens

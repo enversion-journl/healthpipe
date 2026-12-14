@@ -39,8 +39,7 @@ class RekvirentAttribute:
     name: str
     # Width matches the source column in arc.ils_rekv (arc.ils_postdi for
     # bynavn). This is the single width contract: the staging DDL is generated
-    # from it, and the dim DDL and migration are held to it by
-    # test_dim_rekvirent_kontaktinfo.
+    # from it, and the dim DDL is held to it by test_dim_rekvirent_kontaktinfo.
     sql_type: str
     # Column name in arc.ils_rekv. None => derived (bynavn is looked up in arc.ils_postdi).
     source_column: str | None

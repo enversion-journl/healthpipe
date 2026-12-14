@@ -12,7 +12,8 @@ extracts have no flow-start ceiling and re-read the last ``lookback_days`` of
 older than that window, or when its ``FakturaDato`` is NULL or unparseable
 (including a row without a header) -- the rows the delta will never fetch.
 Missing, vanished and soft-deleted-but-present keys are captured to
-dqa.RemediationQueue for ``dqa_arc_remediation``.
+dqa.RemediationQueue, and ``dqa_arc_remediation`` fixes every entity right after each
+weekly check that the post-ETL sensor started (``auto_remediation``).
 
 Anchors are ``dqa_arc_mysupply_<entity>_weekly`` in ``dqa_arc_mysupply_weekly_job``.
 """
@@ -37,6 +38,7 @@ MYSUPPLY_ARC_SOURCE = ArchiveSource(
     monitored_jobs=("erp_daily_dfm_job",),
     deleted_column="dw_is_deleted",
     remediation=True,
+    auto_remediation=True,
     in_list_chunk_size=5_000,
 )
 

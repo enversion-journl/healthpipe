@@ -26,6 +26,7 @@ import dagster as dg
 from core.resources import MSSQLResource
 from DSA.FHIR.utils.code_normalization import split_aktivitettype_kode
 from DSA.FHIR.utils.ifdb import arc_lookup
+from DSA.FHIR.utils.ifdb.transforms import ifdb_datetime_to_fhir
 from DSA.FHIR.utils.ifdb.transforms import normalize_oracle_id as _normalize_oracle_id
 from utils.fhir.fhir_extensions import (
     EXTENSION_AKTIVITETSUDFOERELSE_META,
@@ -108,14 +109,14 @@ def _build_udf_extensions_dict(udf_row: dict[str, Any]) -> list[dict]:
     _add("oprettetAdmEnhedKode", udf_row.get("OPRET_ADMENHED_KODE"))
     _add("oprettetAdmEnhedNavn", udf_row.get("OPRET_ADMENHED_NAVN"))
     _add("oprettetAdmEnhedOrgKode", udf_row.get("OPRET_ADMENHED_ORGKODE"))
-    _add("oprettetTidspunkt", udf_row.get("OPRET_TIDSPUNKT"))
+    _add("oprettetTidspunkt", ifdb_datetime_to_fhir(udf_row.get("OPRET_TIDSPUNKT")))
     _add("aendretPersId", udf_row.get("AENDRET_PERSID"))
     _add("aendretPersNavn", udf_row.get("AENDRET_PERSNAVN"))
     _add("aendretBrugerrolle", udf_row.get("AENDRET_BRUGERROLLE"))
     _add("aendretAdmEnhedKode", udf_row.get("AENDRET_ADMENHED_KODE"))
     _add("aendretAdmEnhedNavn", udf_row.get("AENDRET_ADMENHED_NAVN"))
     _add("aendretAdmEnhedOrgKode", udf_row.get("AENDRET_ADMENHED_ORGKODE"))
-    _add("aendretTidspunkt", udf_row.get("AENDRET_TIDSPUNKT"))
+    _add("aendretTidspunkt", ifdb_datetime_to_fhir(udf_row.get("AENDRET_TIDSPUNKT")))
     _add("aktivitetId", udf_row.get("AKTIVITET_ID"))
     _add("fortrolighedsNiveau", udf_row.get("FORTR_NIVEAU"))
     _add("fortrolighedsGruppeId", udf_row.get("FORTR_GRUPPE_ID"))

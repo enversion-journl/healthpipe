@@ -7,6 +7,7 @@
 """The register's producer: who is rebuilt, and where the checkpoint lands."""
 
 import re
+import sqlite3
 from types import SimpleNamespace
 
 import dagster as dg
@@ -52,7 +53,7 @@ def test_only_delta_also_rebuilds_protected_persons_not_yet_stored(mode, pending
     )
     queries = {
         "register": modul._changed_persons_query("2026-09-16 22:00:00", config, pending),
-        "epj": _build_patient_query("2026-09-16 22:00:00", config, pending, 0),
+        "epj": _build_patient_query("2026-09-16 22:00:00", config, pending, 0, 0),
     }
     for source, query in queries.items():
         found = re.search(
@@ -85,7 +86,7 @@ def test_only_epj_delta_rebuilds_persons_in_the_region_without_address_municipal
         r"\[fhir\]\.\[patient_address\].*?municipality_code\s+is\s+not\s+null",
         re.IGNORECASE | re.DOTALL,
     )
-    epj = _build_patient_query("2026-09-16 22:00:00", config, 0, pending)
+    epj = _build_patient_query("2026-09-16 22:00:00", config, 0, pending, 0)
     # Both the CPR-deduplicated branch and the branch without CPR take the persons.
     assert len(pattern.findall(epj)) == (2 if selected else 0)
     # Register persons have the register's addresses with municipality.
@@ -209,7 +210,56 @@ def test_without_changes_no_write_and_no_checkpoint(monkeypatch):
     assert calls == [] and result.metadata["fetched"] == 0 and _Dfm.checkpoints == []
 
 
-def test_the_asset_is_in_the_cpr_job():
-    from jobs.cpr_jobs import cpr_ingest_job
+@pytest.mark.parametrize(
+    ("mode", "pending", "selected"),
+    [("delta", 1, True), ("delta", 0, False), ("ids", 1, False), ("period", 1, False)],
+)
+def test_only_epj_delta_rebuilds_persons_marked_deleted_while_the_register_uses_the_number(
+    mode, pending, selected
+):
+    from DSA.FHIR.Patient.Patient_IFDB_dfm import _build_patient_query
 
-    assert "fhir_server_patient_cpr_dfm" in str(cpr_ingest_job.selection)
+    config = RunModeConfig(
+        mode=mode,
+        date_from="2026-09-01",
+        id_filter_column="pnr",
+        id_filter_values=["x"],
+    )
+    found = re.search(
+        r"in\s*\(select\s+p\.\[ifdb_patient_id\]\s+from\s+\[fhir\]\.\[patient\]"
+        r".*?dw_is_deleted\s*=\s*1.*?\[arc\]\.\[cpr_001_person\].*?status\s+in\s*\(([^)]*)\)",
+        _build_patient_query("2026-09-16 22:00:00", config, 0, 0, pending),
+        re.IGNORECASE | re.DOTALL,
+    )
+    assert bool(found) == selected
+    if found:
+        # A replaced, annulled or duplicate number keeps its deletion and is never selected.
+        codes = {c.strip().lstrip("N") for c in found.group(1).split(",")}
+        assert not {"'30'", "'50'", "'60'"} & codes
+        assert "'90'" in codes  # a dead person's number is still in use
+
+
+@pytest.mark.parametrize(
+    ("patient_rows", "pending"),
+    [
+        ([("P1", "0101010001", 1)], 1),
+        # A living row has the number: the deleted row's resource is gone and cannot be rebuilt.
+        ([("P1", "0101010001", 1), ("P1", "0101010001", 0)], 0),
+        ([("P1", "0101010001", 1), ("P2", "0202020002", 0)], 1),
+    ],
+)
+def test_a_deleted_row_is_pending_only_when_no_living_row_has_the_number(patient_rows, pending):
+    from DSA.FHIR.Patient import patient_deleted_in_register as predicate
+
+    db = sqlite3.connect(":memory:")
+    db.execute("ATTACH ':memory:' AS fhir")
+    db.execute("ATTACH ':memory:' AS arc")
+    db.execute(
+        "CREATE TABLE fhir.Patient (ifdb_patient_id TEXT, patient_ssn TEXT, dw_is_deleted INT)"
+    )
+    db.execute("CREATE TABLE arc.cpr_001_person (pnr TEXT, status TEXT, dw_is_deleted INT)")
+    db.executemany("INSERT INTO fhir.Patient VALUES (?, ?, ?)", patient_rows)
+    db.execute("INSERT INTO arc.cpr_001_person VALUES ('0101010001', '01', 0)")
+    # SQLite has no N-prefixed literals; the rest of the predicate runs as written.
+    where = predicate._DELETED_IN_REGISTER_WHERE.replace("N'", "'")
+    assert db.execute(f"SELECT COUNT(*) {where}").fetchone()[0] == pending

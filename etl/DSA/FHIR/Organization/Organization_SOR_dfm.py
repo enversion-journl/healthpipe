@@ -29,7 +29,6 @@ stg-based asset):
 """
 
 import gc
-import uuid
 from datetime import datetime
 from typing import Any
 
@@ -44,6 +43,7 @@ from fhir.resources.R4B.identifier import Identifier
 from fhir.resources.R4B.organization import Organization
 from utils.business_time import DW_TIMEZONE
 from utils.fhir.identifier_systems import SYSTEM_SOR, SYSTEM_SOR_ENTITY_TYPE
+from utils.fhir.resource_ids import new_resource_id
 from utils.sor_codes import parse_sor_date
 
 CHUNK_SIZE = 5000
@@ -320,7 +320,7 @@ def fhir_organization_sor(
                     )
                     for org in orgs:
                         if not org.id:
-                            org.id = str(uuid.uuid4())
+                            org.id = new_resource_id()
 
                     successes, failures = _post_chunk_direct(orgs, fhir_database)
                     total_successes += successes

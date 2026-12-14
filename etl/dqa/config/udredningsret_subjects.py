@@ -328,7 +328,8 @@ _LANG_UDREDNINGSTID = _subject(
 #    the table directly — but the load's MERGE only touches a row when its EXCEPT
 #    change-detection finds a real difference, so an updated row IS a row whose
 #    values changed in this delivery. The count is therefore a superset of "the
-#    indicator changed": it also catches a changed organisation or diagnosis.
+#    indicator changed": it also catches a changed organisation or diagnosis, and a
+#    row whose dw_sk_Borger or populationsansvar followed a change in dim.Borger.
 #
 #    The period is bounded by the newest registered delivery, the same signature
 #    the publish sensor reads. If the register is empty the bound becomes

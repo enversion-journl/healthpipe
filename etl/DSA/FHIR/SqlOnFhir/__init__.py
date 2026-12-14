@@ -53,6 +53,7 @@ from .Organization import sof_organization
 from .Patient_dfm import sof_patient_dfm
 from .PatientAddress_dfm import sof_patient_address_dfm
 from .Practitioner_dfm import sof_practitioner_dfm
+from .RelatedPerson_dfm import sof_related_person_dfm
 from .PractitionerRole_dfm import sof_practitioner_role_dfm
 from .Procedure_dfm import (
     sof_procedure_dfm,
@@ -94,6 +95,7 @@ all_assets = [
     # DFM checkpoint-based SOF assets
     sof_patient_dfm,
     sof_patient_address_dfm,
+    sof_related_person_dfm,
     sof_episode_of_care_dfm,
     sof_encounter_dfm,
     sof_encounter_location_dfm,

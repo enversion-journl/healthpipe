@@ -42,11 +42,15 @@ from core.dfm_manager import DfmManager
 from core.resources import FHIRDatabaseResource, MSSQLResource
 from DSA.FHIR.utils.dfm_query import build_fhir_archive_query
 from DSA.FHIR.utils.fhir_checkpoint import advance_fhir_checkpoint
-from DSA.FHIR.utils.fhir_utils import fhir_datetime
 from DSA.FHIR.utils.ifdb.fhir_posting import prepare_resources_for_upsert
 from DSA.FHIR.utils.ifdb.patient_cpr_fallback import build_patient_cpr_fallback
 from DSA.FHIR.utils.ifdb.posting_config import TAG_CHUNK_SIZE, TAG_MAX_WORKERS
-from DSA.FHIR.utils.ifdb.transforms import is_true_flag, normalize_oracle_id, parse_clob_datetime
+from DSA.FHIR.utils.ifdb.transforms import (
+    ifdb_datetime_to_fhir,
+    is_true_flag,
+    normalize_oracle_id,
+    parse_clob_datetime,
+)
 from DSA.FHIR.utils.reference_resolver import (
     ReferenceFieldConfig,
     ResolveValuesFn,
@@ -226,35 +230,11 @@ def _transform_episodes_to_fhir(
                 )
             )
 
-        # Parse period_start with CLOB date parsing
-        period_start_fhir = None
-        period_start_dt = None
-        if period_start:
-            try:
-                parsed_dt = parse_clob_datetime(period_start)
-                if parsed_dt:
-                    period_start_fhir = fhir_datetime(parsed_dt)
-                    period_start_dt = parsed_dt
-                else:
-                    period_start_fhir = fhir_datetime(period_start)
-                    period_start_dt = None
-            except Exception as e:
-                raise ValueError(f"Failed to parse period_start '{period_start}': {e}") from e
-
-        # Parse period_end with CLOB date parsing
-        period_end_fhir = None
-        period_end_dt = None
-        if period_end:
-            try:
-                parsed_dt = parse_clob_datetime(period_end)
-                if parsed_dt:
-                    period_end_fhir = fhir_datetime(parsed_dt)
-                    period_end_dt = parsed_dt
-                else:
-                    period_end_fhir = fhir_datetime(period_end)
-                    period_end_dt = None
-            except Exception as e:
-                raise ValueError(f"Failed to parse period_end '{period_end}': {e}") from e
+        period_start_fhir = ifdb_datetime_to_fhir(period_start)
+        period_end_fhir = ifdb_datetime_to_fhir(period_end)
+        # Only CLOB-format periods feed the status fallback.
+        period_start_dt = parse_clob_datetime(period_start) if period_start else None
+        period_end_dt = parse_clob_datetime(period_end) if period_end else None
 
         # Map status to FHIR EpisodeOfCareStatus (IFDB soft-delete -> entered-in-error)
         eoc_status = map_episode_of_care_status(

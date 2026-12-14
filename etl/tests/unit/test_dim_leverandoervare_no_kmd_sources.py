@@ -62,30 +62,21 @@ class TestDimLeverandoervareNoKmdSources:
                 "dim.Leverandoervare must NOT use KMD data."
             )
 
-    def test_dim_leverandoervare_asset_deps_no_kmd(self):
-        """dim_Leverandoervare asset dependencies must not include KMD-related assets."""
-        asset_def = _dim_module.dim_Leverandoervare
+    @pytest.mark.parametrize(
+        "asset_def",
+        [_dim_module.dim_Leverandoervare, _stg_module.stg_dim_Leverandoervare],
+        ids=["dim_Leverandoervare", "stg_dim_Leverandoervare"],
+    )
+    def test_asset_deps_no_kmd(self, asset_def):
+        """The asset's dependencies must not include KMD-related assets."""
         dep_keys = asset_def.dependency_keys
+        assert dep_keys, f"{asset_def.key} has no dependencies: the scan is broken"
 
         kmd_indicators = ["kmd", "spend_analysis", "invoice_kmd"]
         for dep_key in dep_keys:
             key_str = "/".join(dep_key.path).lower()
             for indicator in kmd_indicators:
                 assert indicator not in key_str, (
-                    f"dim_Leverandoervare depends on '{dep_key}' which looks KMD-related. "
+                    f"{asset_def.key} depends on '{dep_key}' which looks KMD-related. "
                     "dim.Leverandoervare must NOT depend on KMD assets."
-                )
-
-    def test_stg_dim_leverandoervare_asset_deps_no_kmd(self):
-        """stg_dim_Leverandoervare asset dependencies must not include KMD-related assets."""
-        asset_def = _stg_module.stg_dim_Leverandoervare
-        dep_keys = asset_def.dependency_keys
-
-        kmd_indicators = ["kmd", "spend_analysis", "invoice_kmd"]
-        for dep_key in dep_keys:
-            key_str = "/".join(dep_key.path).lower()
-            for indicator in kmd_indicators:
-                assert indicator not in key_str, (
-                    f"stg_dim_Leverandoervare depends on '{dep_key}' which looks KMD-related. "
-                    "stg.dim_Leverandoervare must NOT depend on KMD assets."
                 )

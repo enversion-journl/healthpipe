@@ -65,11 +65,11 @@ from DSA.FHIR.utils.ifdb.posting_config import (
     TAG_CHUNK_SIZE,
     TAG_MAX_WORKERS,
 )
+from DSA.FHIR.utils.ifdb.transforms import (
+    ifdb_datetime_to_fhir,
+)
 from DSA.FHIR.utils.ifdb.transforms import is_true_flag as _is_true_flag
 from DSA.FHIR.utils.ifdb.transforms import normalize_oracle_id as _normalize_oracle_id
-from DSA.FHIR.utils.ifdb.transforms import (
-    parse_clob_datetime_safe,
-)
 from DSA.FHIR.utils.reference_resolver import (
     NestedReferenceFieldConfig,
     ReferenceFieldConfig,
@@ -200,7 +200,7 @@ def _build_source_meta_extensions(row_dict: dict[str, Any]) -> list[Extension]:
     _add("userRole", row_dict.get("USER_ROLE"))
     _add("userRoleName", row_dict.get("USER_ROLE_NAME"))
 
-    ifdb_mod = parse_clob_datetime_safe(row_dict.get("IFDB_MODIFICATION_DATETIME"))
+    ifdb_mod = ifdb_datetime_to_fhir(row_dict.get("IFDB_MODIFICATION_DATETIME"))
     if ifdb_mod:
         parts.append(Extension.construct(url="ifdbModifiedAt", valueString=ifdb_mod))
 
@@ -309,8 +309,8 @@ def _transform_adm_procedure_to_fhir(
         )
 
         # --- performedPeriod ---
-        period_start = parse_clob_datetime_safe(period_start_raw)
-        period_end = parse_clob_datetime_safe(period_end_raw)
+        period_start = ifdb_datetime_to_fhir(period_start_raw)
+        period_end = ifdb_datetime_to_fhir(period_end_raw)
         performed_period = None
         if period_start and period_end:
             performed_period = Period.construct(start=period_start, end=period_end)
@@ -356,12 +356,12 @@ def _transform_adm_procedure_to_fhir(
                 )
             )
 
-        created_dt = parse_clob_datetime_safe(epji_created)
+        created_dt = ifdb_datetime_to_fhir(epji_created)
         if created_dt:
             extensions.append(
                 Extension.construct(url=EXTENSION_SOURCE_CREATED_AT, valueDateTime=created_dt)
             )
-        modified_dt = parse_clob_datetime_safe(epji_modified)
+        modified_dt = ifdb_datetime_to_fhir(epji_modified)
         if modified_dt:
             extensions.append(
                 Extension.construct(url=EXTENSION_SOURCE_MODIFIED_AT, valueDateTime=modified_dt)

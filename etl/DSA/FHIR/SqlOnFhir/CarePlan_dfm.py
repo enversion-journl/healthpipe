@@ -37,7 +37,6 @@ _PRODUCERS = ["fhir_sof_infrastructure", "fhir_server_careplan_dfm"]
 sof_careplan_dfm = create_sof_dfm_asset(
     asset_name="sof_careplan_dfm",
     config_key="careplan_view",
-    checkpoint_resource="CarePlan",
     deps=_PRODUCERS,
 )
 
@@ -47,7 +46,6 @@ sof_careplan_dfm = create_sof_dfm_asset(
 sof_careplan_activity_dfm = create_sof_dfm_asset(
     asset_name="sof_careplan_activity_dfm",
     config_key="careplan_activity_view",
-    checkpoint_resource="CarePlan_Activity",
     deps=["fhir_sof_infrastructure", "sof_careplan_dfm"],
 )
 

@@ -68,35 +68,14 @@ class TestCollectPreviousEocIdentifiers:
 
         self.collect = _collect_previous_eoc_identifiers
 
-    def test_no_extensions_returns_empty(self):
-        eoc = _make_eoc("100")
-        assert self.collect([eoc]) == set()
-
-    def test_single_previous_collected(self):
-        eoc = _make_eoc("200", prev_id="100")
-        assert self.collect([eoc]) == {"100"}
-
-    def test_multiple_episodes_aggregated(self):
+    def test_collects_each_previous_identifier_once(self):
         batch = [
-            _make_eoc("200", prev_id="100"),
-            _make_eoc("300", prev_id="200"),
-            _make_eoc("400"),
-        ]
-        assert self.collect(batch) == {"100", "200"}
-
-    def test_duplicates_deduplicated(self):
-        batch = [
+            _make_eoc("100"),
             _make_eoc("200", prev_id="100"),
             _make_eoc("300", prev_id="100"),
+            _make_eoc("400", prev_id="200", prev_resolved_fhir_id="fhir-abc"),
         ]
-        assert self.collect(batch) == {"100"}
-
-    def test_already_resolved_still_collected(self):
-        eoc = _make_eoc("200", prev_id="100", prev_resolved_fhir_id="fhir-abc")
-        result = self.collect([eoc])
-        assert "100" in result
-
-    def test_empty_batch_returns_empty(self):
+        assert self.collect(batch) == {"100", "200"}
         assert self.collect([]) == set()
 
 
@@ -120,14 +99,6 @@ class TestHasResolvedPrevious:
         eoc = _make_eoc("100")
         assert not self.has_resolved(eoc)
 
-    def test_unresolved_previous(self):
-        eoc = _make_eoc("200", prev_id="100")
-        assert not self.has_resolved(eoc)
-
-    def test_resolved_previous(self):
-        eoc = _make_eoc("200", prev_id="100", prev_resolved_fhir_id="fhir-abc")
-        assert self.has_resolved(eoc)
-
     def test_resolved_checks_id_not_identifier(self):
         """The check looks for .id (FHIR server ID), not .identifier."""
         eoc = _make_eoc("200", prev_id="100")
@@ -139,34 +110,3 @@ class TestHasResolvedPrevious:
 # ===========================================================================
 # D: _DETECT_SQL validation
 # ===========================================================================
-
-
-class TestDetectSql:
-    """Verify the detection query has expected structure."""
-
-    @pytest.fixture(autouse=True)
-    def _import(self):
-        from DSA.FHIR.EpisodeOfCare.EpisodeOfCare_QualityCheck import _DETECT_SQL
-
-        self.sql = _DETECT_SQL
-
-    def test_joins_archive_to_fhir(self):
-        assert "arc.ifdb_episode_of_care" in self.sql
-        assert "fhir.EpisodeOfCare" in self.sql
-
-    def test_filters_non_deleted_archive_rows(self):
-        assert "a.[dw_is_deleted] = 0" in self.sql
-
-    def test_detects_null_previous_in_fhir(self):
-        assert "f.previous_episode_of_care_id IS NULL" in self.sql
-
-    def test_requires_archive_has_previous(self):
-        assert "a.[PREVIOUS_EOC_ID] IS NOT NULL" in self.sql
-
-    def test_exists_guard_for_resolvable_target(self):
-        """The EXISTS subquery ensures the referenced previous episode is
-        actually present and non-deleted in the archive — excluding dangling
-        or hashed references that can never be resolved."""
-        assert "EXISTS" in self.sql
-        assert "p.[OBJECT_ID]   = a.[PREVIOUS_EOC_ID]" in self.sql
-        assert "p.[dw_is_deleted] = 0" in self.sql

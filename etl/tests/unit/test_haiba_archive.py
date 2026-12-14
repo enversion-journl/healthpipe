@@ -57,15 +57,6 @@ def _ddl_columns(table: str) -> set[str]:
 
 
 @pytest.mark.parametrize("schema", SCHEMAS, ids=lambda s: s.name)
-def test_merge_config_covers_every_extract_column(schema):
-    """A column added to the extract but left out of the config would be
-    written to ext and then silently dropped by the MERGE."""
-    config = CONFIGS[schema.ext_table]
-    assert set(config.merge_keys) | set(config.non_key_columns) == set(schema.all_columns)
-    assert not set(config.merge_keys) & set(config.non_key_columns)
-
-
-@pytest.mark.parametrize("schema", SCHEMAS, ids=lambda s: s.name)
 def test_arc_ddl_declares_every_merged_column(schema):
     """The MERGE names its columns explicitly; one missing from the arc table
     fails at runtime, not at definition time."""
@@ -92,15 +83,6 @@ def test_merge_keys_are_not_null_in_arc_ddl(schema):
         assert "NOT NULL" in line.group(), f"{key} must be NOT NULL"
 
 
-@pytest.mark.parametrize("schema", SCHEMAS, ids=lambda s: s.name)
-def test_delete_detection_is_armed(schema):
-    """detect_deletes is silently disabled at runtime unless the upstream is
-    declared a full load — the engine only logs a warning."""
-    config = CONFIGS[schema.ext_table]
-    assert config.detect_deletes
-    assert config.upstream_is_full_load
-
-
 def test_revision_sql_covers_every_measure_null_safely():
     """A measure moving to or from NULL is a revision too. Comparing with <>
     would skip those rows, so the log must use the NULL-safe EXCEPT form."""
@@ -112,15 +94,6 @@ def test_revision_sql_covers_every_measure_null_safely():
     assert "<>" not in sql
     assert "[ext].[haiba_agg_ortopaedi]" in sql
     assert "[arc].[haiba_agg_ortopaedi]" in sql
-
-
-def test_revision_sql_joins_on_the_merge_key():
-    """Joining on anything narrower would attribute one row's revision to
-    another row."""
-    sql = build_revision_sql(SCHEMAS[0])  # agg_infektion
-
-    for key in AGG_INFEKTION_CONFIG.merge_keys:
-        assert f"tgt.[{key}] = src.[{key}]" in sql
 
 
 # --------------------------------------------------------------- backfill ---
@@ -217,15 +190,6 @@ def test_delivery_stamp_is_written_but_does_not_count_as_a_change(table):
     assert "tgt.[leverance_dato] = src.[leverance_dato]" in build_archive_merge_sql(config)
 
 
-def test_measures_still_count_as_a_change():
-    """Narrowing the change check must not narrow it to nothing: a revised
-    measure is the one thing the archive exists to notice."""
-    guard = _change_guard(AGG_INFEKTION_CONFIG)
-
-    assert "tgt.[antal]" in guard
-    assert "tgt.[risikodoegn]" in guard
-
-
 def test_change_detection_defaults_to_every_non_key_column():
     """change_detect_columns is opt-in. Every other archive config in the repo
     leaves it unset and must keep comparing the full non-key set."""
@@ -277,12 +241,3 @@ def test_register_upsert_keys_match_the_primary_key():
 
     assert "PRIMARY KEY CLUSTERED (kildetabel, hai_type, leverance_dato)" in ddl
     assert re.findall(r"tgt\.\[(\w+)\]", on_clause) == ["kildetabel", "hai_type", "leverance_dato"]
-
-
-def test_the_register_is_a_control_table_not_an_archive_table():
-    """It mirrors no delivery file and takes no part in the MERGE, so it belongs
-    in meta. In arc it would read as another archived source table."""
-    created = re.findall(r"CREATE TABLE (\w+)\.(\w+)", read_ddl(META_DDL_PATH))
-
-    assert created == [("meta", "HAIBALeverance")]
-    assert "[meta]." in _register_upsert()

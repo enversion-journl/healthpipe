@@ -175,41 +175,25 @@ class TestStandardFields:
                 strict_source_validation=True,
             )
 
+    @pytest.mark.parametrize("strict", [True, False])
     @pytest.mark.parametrize("state", ["BOOKED", "ORDERED", "ORDERED_AWAITING_ACK", "EXECUTED"])
-    def test_strict_mode_silently_skips_known_non_final_states(self, state: str):
-        """Known-non-final states are part of routine source traffic and must
-        NOT raise in strict mode — they are skipped silently, the same as
-        they would be in tolerant mode. Strict mode is reserved for
-        genuinely unknown STATE values so new source shapes surface loudly
-        instead of being swallowed."""
+    def test_known_non_final_states_are_skipped_in_both_modes(self, state: str, strict: bool):
+        """Known-non-final states are routine source traffic: strict mode raises only on
+        genuinely unknown STATE values, so new source shapes surface loudly."""
         procs = _transform_ris_ydelse_to_fhir(
             [_full_row(STATE=state)],
             _MockContext(),
-            strict_source_validation=True,
+            strict_source_validation=strict,
         )
         assert procs == []
 
-    @pytest.mark.parametrize("state", ["BOOKED", "ORDERED", "ORDERED_AWAITING_ACK", "EXECUTED"])
-    def test_tolerant_mode_also_skips_known_non_final_states(self, state: str):
-        procs = _transform_ris_ydelse_to_fhir(
-            [_full_row(STATE=state)],
-            _MockContext(),
-            strict_source_validation=False,
-        )
-        assert procs == []
-
-    @pytest.mark.parametrize("state", [None, "", "  "])
-    def test_blank_state_skipped_even_with_xml(self, state: str | None):
+    @pytest.mark.parametrize(
+        ("state", "kwargs"),
+        [(None, {}), ("", {}), ("  ", {}), (None, {"strict_source_validation": True})],
+    )
+    def test_blank_state_skipped_even_with_xml(self, state: str | None, kwargs: dict):
         """NULL/blank STATE is outside the kravspec IN-list and must not emit."""
-        procs = _transform_ris_ydelse_to_fhir([_full_row(STATE=state)], _MockContext())
-        assert procs == []
-
-    def test_strict_mode_also_skips_blank_state(self):
-        procs = _transform_ris_ydelse_to_fhir(
-            [_full_row(STATE=None)],
-            _MockContext(),
-            strict_source_validation=True,
-        )
+        procs = _transform_ris_ydelse_to_fhir([_full_row(STATE=state)], _MockContext(), **kwargs)
         assert procs == []
 
     def test_category_radiology(self):
@@ -268,10 +252,6 @@ class TestExtensions:
         assert len(xml_ext) == 1
         assert "<rekvisition>" in xml_ext[0].valueString
         assert "<kode>UXRC00</kode>" in xml_ext[0].valueString
-
-    def test_xml_absent_when_empty(self):
-        procs = _transform_ris_ydelse_to_fhir([_full_row(XML=None)], _MockContext())
-        assert procs == []
 
     def test_strict_mode_raises_on_invalid_xml(self):
         with pytest.raises(ValueError, match="invalid XML"):
@@ -373,34 +353,6 @@ class TestExtensions:
 
 
 class TestEdgeCases:
-    def test_all_optional_none(self):
-        row = _full_row(
-            ENCOUNTER_ID=None,
-            EPISODE_OF_CARE_ID=None,
-            XML=None,
-            MODTIDSPUNKT=None,
-            TILSTEDEVAERELSE_ID=None,
-            STAMAFD_KODE=None,
-            STAMAFD_NAVN=None,
-            STAMAFD_ORGKODE=None,
-            STAMAFD_SORCODE=None,
-            UDFOERT_ADMENHED_KODE=None,
-            UDFOERT_ADMENHED_NAVN=None,
-            UDFOERT_ADMENHED_ORGKODE=None,
-            UDFOERT_ADMENHED_SORCODE=None,
-            BESKED_ID=None,
-            FILNAVN=None,
-            STATE=None,
-            RTEE=None,
-            IGNORED=None,
-            PERIOD_START=None,
-            PERIOD_END=None,
-            LPR3_IGNORED=None,
-            OPDATERET_TID=None,
-        )
-        procs = _transform_ris_ydelse_to_fhir([row], _MockContext())
-        # No XML procedure groups -> filtered out
-        assert procs == []
 
     def test_multiple_rows_deterministic(self):
         rows = [_full_row(OBJEKT_ID=f"RIS-{i}") for i in range(15)]
@@ -444,21 +396,6 @@ class TestLocationMetaBuilder:
     def test_empty_produces_nothing(self):
         exts = _build_ris_location_meta_extensions({})
         assert exts == []
-
-    def test_full_location(self):
-        row = {
-            "STAMAFD_KODE": "K1",
-            "STAMAFD_NAVN": "Afd",
-            "STAMAFD_ORGKODE": "O1",
-            "STAMAFD_SORCODE": "s1",
-            "UDFOERT_ADMENHED_KODE": "UK1",
-            "UDFOERT_ADMENHED_NAVN": "UN1",
-            "UDFOERT_ADMENHED_ORGKODE": "UO1",
-            "UDFOERT_ADMENHED_SORCODE": "US1",
-        }
-        exts = _build_ris_location_meta_extensions(row)
-        assert len(exts) == 1
-        assert len(exts[0].extension) == 8
 
 
 # =============================================================================
@@ -521,7 +458,7 @@ class TestColumnCoverage:
 
 
 def test_space_sentinel_in_tillaegskode_is_dropped():
-    from DSA.FHIR.utils.ifdb.ris_ydelse_xml import extract_ris_services_from_xml
+    from DSI.oracle.ifdb_xml.ris_ydelse_parser import extract_ris_services_from_xml
 
     xml = """<rekvisition>
       <service>

@@ -12,6 +12,7 @@ knows IFDB identifier conventions and which parents had a usable XML parse.
 
 from __future__ import annotations
 
+from collections.abc import Sequence
 from typing import Any
 
 from core.fhir.child_resource_reconcile import (
@@ -19,9 +20,9 @@ from core.fhir.child_resource_reconcile import (
     expected_child_identifiers,
     reconcile_children,
 )
-from DSA.FHIR.utils.ifdb.ris_ydelse_xml import ris_xml_is_malformed
 from DSA.FHIR.utils.ifdb.transforms import normalize_oracle_id
-from DSA.FHIR.utils.ifdb.xml_aktivitetsresultat import AktivitetsresultatRow
+from DSI.oracle.ifdb_xml.aktivitetsresultat_parser import AktivitetsresultatRow
+from DSI.oracle.ifdb_xml.ris_ydelse_parser import ris_xml_is_malformed
 from utils.fhir.identifier_systems import (
     SYSTEM_IFDB_AKTIVITETSRESULTAT_PROCEDURE,
     SYSTEM_IFDB_AKTIVITETSRESULTAT_SFI,
@@ -83,14 +84,25 @@ def sfi_parent_oids_for_reconcile(
     return oids
 
 
-def ris_parent_oids_for_reconcile(rows: list[dict[str, Any]]) -> list[str]:
-    """Every RIS row with an oid except unparseable XML."""
+def ris_parent_oids_for_reconcile(
+    rows: list[dict[str, Any]], malformed: Sequence[bool] | None = None
+) -> list[str]:
+    """Every RIS row with an oid except unparseable XML.
+
+    ``malformed`` is the per-row flag from the unpacked archive (same order as
+    ``rows``); without it the row's XML is checked here.
+    """
+    if malformed is not None and len(malformed) != len(rows):
+        raise ValueError(f"malformed has {len(malformed)} flags for {len(rows)} rows")
     oids: list[str] = []
-    for row_dict in rows:
+    for idx, row_dict in enumerate(rows):
         oid = normalize_oracle_id(row_dict.get("OBJEKT_ID"))
         if oid is None:
             continue
-        if ris_xml_is_malformed(row_dict.get("XML")):
+        is_malformed = (
+            malformed[idx] if malformed is not None else ris_xml_is_malformed(row_dict.get("XML"))
+        )
+        if is_malformed:
             continue
         oids.append(oid)
     return oids
@@ -152,12 +164,13 @@ def reconcile_ris_xml_children(
     rows: list[dict[str, Any]],
     procedures: list[Any],
     logger: Any | None = None,
+    malformed: Sequence[bool] | None = None,
 ) -> int:
     """Retire RIS Procedure services that disappeared from the current XML/STATE."""
     return reconcile_children(
         fhir_database=fhir_database,
         family=FAMILY_RIS_PROCEDURE,
-        parent_oids=ris_parent_oids_for_reconcile(rows),
+        parent_oids=ris_parent_oids_for_reconcile(rows, malformed),
         expected_identifiers=expected_child_identifiers(procedures, FAMILY_RIS_PROCEDURE),
         logger=logger,
     )

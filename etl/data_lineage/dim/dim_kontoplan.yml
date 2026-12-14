@@ -8,56 +8,117 @@ dso_lineage:
   Type: dimension
   TableName: dim.Kontoplan
   Domain: [ERP]
-  Description: "Kontoplandimension fra SydAX — hierarkisk F/D/S/G/A-opdeling"
-  Grain: "Én række pr. finanskonto"
+  Description: "Kontoplanen fra SydAX. Én række pr. finanskonto med kontostrengens led (virksomhedsenhed, afdeling, omkostningssted og hovedkonto), hovedkontoens funktion, dranst og autoriserede gruppering, kontoens gruppering, art og ejerforhold samt omkostningsstedets sti i SydAX' omkostningsstedshierarki (s1-s20). Type 1: en ændring i SydAX overskriver rækken."
+  Grain: "Én række pr. finanskonto-id (FinanskontoId) i SydAX, også lukkede konti og konti, SydAX har fjernet. Hver kolonne har værdien fra den nyeste version i SydAX."
+  Notes:
+    - "S-kolonnerne (s1-s20, tekst_s1-tekst_s20), omkostningssted_niveau og dw_ek_Okosted er kun udfyldt, når kontoen har et omkostningssted, og omkostningsstedet står i SydAX' omkostningsstedshierarki. Stien slås op på kontoens eget omkostningssted; afdelingen bruges ikke i stedet. En konto med tomme S-kolonner kan derfor godt have en afdeling og en virksomhedsenhed i kolonnerne afdelingsnummer og virksomhedsenhed."
+    - "S-kolonnerne er stien fra hierarkiets rod (s1) ned til omkostningsstedet med hele numre (fx SUF.25.19). Niveauerne følger SydAX' hierarki og ikke den gamle SAS-kontoplans S-kolonner."
+    - "Kontoplanen finder omkostningsstedet gennem kontostrengen. fct.Postering, fct.Finanskladdelinje og fct.Budget finder det gennem SydAX' kobling mellem konto og omkostningssted (Finans.FinanskontoOmkostningssted). De to veje giver samme omkostningssted for alle konti."
+    - "aktiv_fra_* og aktiv_til_* er datoerne fra SydAX. 1900-01-01 betyder, at SydAX ikke har en dato."
 
   SourceSystems:
     - sydax:
         [
           Finans.Finanskonto,
+          Finans.FinanskontoHovedkonto,
           Finans.Hovedkonto,
-          Finans.OmkostningsstedHierarki,
+          Finans.FinanskontoGrupperingAutoriseret,
+          Finans.GrupperingAutoriseret,
           Finans.Funktion,
           Finans.Dranst,
-          Finans.Art,
           Finans.Gruppering,
-          Finans.GrupperingAutoriseret,
+          Finans.Art,
+          Finans.Virksomhedsenhed,
+          Finans.Afdeling,
+          Finans.Omkostningssted,
+          Finans.OmkostningsstedHierarki,
+          Finans.FinanskontoEjerforhold,
+          Finans.Ejerforhold,
         ]
 
   Columns:
-    dw_ek_Kontoplan:      { Type: PK, DataType: INT }
-    clean_code_Kontoplan:  { DataType: NVARCHAR(255), Source: [sydax.Finans.Finanskonto.FinanskontoId], Expr: "'KONTOPLAN_' + UPPER(TRIM(finanskonto_id))" }
-    finanskonto_id:        { DataType: BIGINT, Source: [sydax.Finans.Finanskonto.FinanskontoId] }
-    kontonummer:          { DataType: NVARCHAR(255), Source: [sydax.Finans.Finanskonto.Kontonummer] }
-    f1:                   { DataType: NVARCHAR(50), Source: [sydax.Finans.Hovedkonto.F1] }
-    f2:                   { DataType: NVARCHAR(50), Source: [sydax.Finans.Hovedkonto.F2] }
-    f3:                   { DataType: NVARCHAR(50), Source: [sydax.Finans.Hovedkonto.F3] }
-    d1:                   { DataType: NVARCHAR(50), Source: [sydax.Finans.Hovedkonto.D1] }
-    g1:                   { DataType: NVARCHAR(50), Source: [sydax.Finans.Hovedkonto.G1] }
-    s1:                   { DataType: NVARCHAR(50), Source: [sydax.Finans.OmkostningsstedHierarki.Nummer1] }
-    s2:                   { DataType: NVARCHAR(50), Source: [sydax.Finans.OmkostningsstedHierarki.Nummer2] }
-    s3:                   { DataType: NVARCHAR(50), Source: [sydax.Finans.OmkostningsstedHierarki.Nummer3] }
-    s4:                   { DataType: NVARCHAR(50), Source: [sydax.Finans.OmkostningsstedHierarki.Nummer4] }
-    s5:                   { DataType: NVARCHAR(50), Source: [sydax.Finans.OmkostningsstedHierarki.Nummer5] }
-    s6:                   { DataType: NVARCHAR(50), Source: [sydax.Finans.OmkostningsstedHierarki.Nummer6] }
-    s7:                   { DataType: NVARCHAR(50), Source: [sydax.Finans.OmkostningsstedHierarki.Nummer7] }
-    g2:                   { DataType: NVARCHAR(50), Source: [sydax.Finans.Gruppering.Grupperingsnummer] }
-    a1:                   { DataType: NVARCHAR(50), Source: [sydax.Finans.Art.A1] }
-    a2:                   { DataType: NVARCHAR(50), Source: [sydax.Finans.Art.A2] }
-    tekst_s1:             { DataType: NVARCHAR(255), Source: [sydax.Finans.OmkostningsstedHierarki.Tekst1] }
-    tekst_s2:             { DataType: NVARCHAR(255), Source: [sydax.Finans.OmkostningsstedHierarki.Tekst2] }
-    tekst_s3:             { DataType: NVARCHAR(255), Source: [sydax.Finans.OmkostningsstedHierarki.Tekst3] }
-    tekst_s4:             { DataType: NVARCHAR(255), Source: [sydax.Finans.OmkostningsstedHierarki.Tekst4] }
-    tekst_s5:             { DataType: NVARCHAR(255), Source: [sydax.Finans.OmkostningsstedHierarki.Tekst5] }
-    tekst_s6:             { DataType: NVARCHAR(255), Source: [sydax.Finans.OmkostningsstedHierarki.Tekst6] }
-    tekst_s7:             { DataType: NVARCHAR(255), Source: [sydax.Finans.OmkostningsstedHierarki.Tekst7] }
-    tekst_g1:             { DataType: NVARCHAR(255), Source: [sydax.Finans.GrupperingAutoriseret.G1Tekst, sydax.Finans.Gruppering.Grupperingstekst] }
-    tekst_g2:             { DataType: NVARCHAR(255), Source: [sydax.Finans.Gruppering.Grupperingstekst] }
-    tekst_a1:             { DataType: NVARCHAR(255), Source: [sydax.Finans.Art.Artstekst] }
-    tekst_a2:             { DataType: NVARCHAR(255), Source: [sydax.Finans.Art.Artstekst] }
-    tekst_f1:             { DataType: NVARCHAR(255), Source: [sydax.Finans.Funktion.FunktionTekst] }
-    tekst_f2:             { DataType: NVARCHAR(255), Source: [sydax.Finans.Funktion.FunktionTekst] }
-    tekst_f3:             { DataType: NVARCHAR(255), Source: [sydax.Finans.Funktion.FunktionTekst] }
-    tekst_d1:             { DataType: NVARCHAR(255), Source: [sydax.Finans.Dranst.D1Tekst] }
-    omkostningsstednummer:    { DataType: NVARCHAR(50), Expr: "COALESCE(s7, s6, s5, s4, s3, s2, s1)" }
-    omkostningssted_niveau:   { DataType: INT, Expr: "CASE WHEN s7 IS NOT NULL THEN 7 ... ELSE NULL END" }
+    dw_ek_Kontoplan:      { Type: PK, DataType: INT, Description: "Nøgle til finanskontoen; bruges til at koble posteringer, kladdelinjer og budgetposter til kontoplanen." }
+    clean_code_Kontoplan:  { DataType: NVARCHAR(255), Source: [sydax.Finans.Finanskonto.FinanskontoId], Expr: "'KONTOPLAN_' + UPPER(TRIM(finanskonto_id))", Description: "Forretningsnøgle for finanskontoen, dannet af finanskontoens id." }
+    finanskonto_id:        { DataType: BIGINT, Source: [sydax.Finans.Finanskonto.FinanskontoId], Description: "SydAX' id for kontoen. Posteringer, kladdelinjer og budget peger på kontoen med dette id." }
+    kontonummer:          { DataType: NVARCHAR(255), Source: [sydax.Finans.Finanskonto.Kontonummer], Description: "Hele kontostrengen, fx virksomhedsenhed-afdeling-omkostningssted-hovedkonto-..." }
+    er_lukket:            { DataType: BIT, Source: [sydax.Finans.Finanskonto.ErLukket], Description: "1, når kontoen er lukket i SydAX." }
+    hovedkontonummer:     { DataType: NVARCHAR(20), Source: [sydax.Finans.FinanskontoHovedkonto.Hovedkontoid, sydax.Finans.Hovedkonto.Hovedkontonummer], Expr: "Hovedkonto.Hovedkontonummer for kontoens hovedkonto i Finans.FinanskontoHovedkonto, aktuel version", Description: "Kontoens hovedkonto, kontostrengens fjerde led." }
+    tekst_hovedkonto:     { DataType: NVARCHAR(60), Source: [sydax.Finans.Hovedkonto.Hovedkontotekst], Description: "Hovedkontoens tekst." }
+    f1:                   { DataType: NVARCHAR(50), Source: [sydax.Finans.Hovedkonto.F1], Expr: "Hovedkonto.F1 for kontoens hovedkonto", Description: "Hovedkontoens funktion, niveau 1." }
+    f2:                   { DataType: NVARCHAR(50), Source: [sydax.Finans.Hovedkonto.F2], Expr: "Hovedkonto.F2 for kontoens hovedkonto", Description: "Hovedkontoens funktion, niveau 2." }
+    f3:                   { DataType: NVARCHAR(50), Source: [sydax.Finans.Hovedkonto.F3], Expr: "Hovedkonto.F3 for kontoens hovedkonto", Description: "Hovedkontoens funktion, niveau 3." }
+    d1:                   { DataType: NVARCHAR(50), Source: [sydax.Finans.Hovedkonto.D1], Expr: "Hovedkonto.D1 for kontoens hovedkonto", Description: "Hovedkontoens dranst." }
+    g1:                   { DataType: NVARCHAR(50), Source: [sydax.Finans.Hovedkonto.G1], Expr: "Hovedkonto.G1 for kontoens hovedkonto", Description: "Hovedkontoens autoriserede gruppering." }
+    s1:                   { DataType: NVARCHAR(100), Source: [sydax.Finans.OmkostningsstedHierarki.nummer1], Description: "Omkostningsstedets sti, niveau 1 (roden). Kun udfyldt for konti med et omkostningssted i hierarkiet, se noterne." }
+    s2:                   { DataType: NVARCHAR(100), Source: [sydax.Finans.OmkostningsstedHierarki.nummer2], Description: "Omkostningsstedets sti, niveau 2. Kun udfyldt for konti med et omkostningssted i hierarkiet." }
+    s3:                   { DataType: NVARCHAR(100), Source: [sydax.Finans.OmkostningsstedHierarki.nummer3], Description: "Omkostningsstedets sti, niveau 3. Kun udfyldt for konti med et omkostningssted i hierarkiet." }
+    s4:                   { DataType: NVARCHAR(100), Source: [sydax.Finans.OmkostningsstedHierarki.nummer4], Description: "Omkostningsstedets sti, niveau 4. Kun udfyldt for konti med et omkostningssted i hierarkiet." }
+    s5:                   { DataType: NVARCHAR(100), Source: [sydax.Finans.OmkostningsstedHierarki.nummer5], Description: "Omkostningsstedets sti, niveau 5. Kun udfyldt for konti med et omkostningssted i hierarkiet." }
+    s6:                   { DataType: NVARCHAR(100), Source: [sydax.Finans.OmkostningsstedHierarki.nummer6], Description: "Omkostningsstedets sti, niveau 6. Kun udfyldt for konti med et omkostningssted i hierarkiet." }
+    s7:                   { DataType: NVARCHAR(100), Source: [sydax.Finans.OmkostningsstedHierarki.nummer7], Description: "Omkostningsstedets sti, niveau 7. Kun udfyldt for konti med et omkostningssted i hierarkiet." }
+    g2:                   { DataType: NVARCHAR(50), Source: [sydax.Finans.Gruppering.Grupperingsnummer], Description: "Kontoens gruppering (grupperingsnummer)." }
+    a1:                   { DataType: NVARCHAR(50), Source: [sydax.Finans.Art.A1], Description: "Kontoens art, niveau 1." }
+    a2:                   { DataType: NVARCHAR(50), Source: [sydax.Finans.Art.A2], Description: "Kontoens art, niveau 2." }
+    tekst_s1:             { DataType: NVARCHAR(1000), Source: [sydax.Finans.OmkostningsstedHierarki.tekst1], Description: "Teksten til s1." }
+    tekst_s2:             { DataType: NVARCHAR(1000), Source: [sydax.Finans.OmkostningsstedHierarki.tekst2], Description: "Teksten til s2." }
+    tekst_s3:             { DataType: NVARCHAR(1000), Source: [sydax.Finans.OmkostningsstedHierarki.tekst3], Description: "Teksten til s3." }
+    tekst_s4:             { DataType: NVARCHAR(1000), Source: [sydax.Finans.OmkostningsstedHierarki.tekst4], Description: "Teksten til s4." }
+    tekst_s5:             { DataType: NVARCHAR(1000), Source: [sydax.Finans.OmkostningsstedHierarki.tekst5], Description: "Teksten til s5." }
+    tekst_s6:             { DataType: NVARCHAR(1000), Source: [sydax.Finans.OmkostningsstedHierarki.tekst6], Description: "Teksten til s6." }
+    tekst_s7:             { DataType: NVARCHAR(1000), Source: [sydax.Finans.OmkostningsstedHierarki.tekst7], Description: "Teksten til s7." }
+    tekst_g1:             { DataType: NVARCHAR(255), Source: [sydax.Finans.FinanskontoGrupperingAutoriseret.HovedkontoId, sydax.Finans.FinanskontoGrupperingAutoriseret.G1Id, sydax.Finans.GrupperingAutoriseret.G1Tekst], Expr: "GrupperingAutoriseret.G1Tekst, aktuel version, for den nyeste række i Finans.FinanskontoGrupperingAutoriseret, hvis HovedkontoId er en version af kontoens hovedkonto (samme ref_RECID); NULL, når hovedkontoen ikke har én", Description: "Teksten til hovedkontoens autoriserede gruppering (g1)." }
+    tekst_g2:             { DataType: NVARCHAR(255), Source: [sydax.Finans.Gruppering.Grupperingstekst], Description: "Grupperingens tekst." }
+    tekst_a1:             { DataType: NVARCHAR(255), Source: [sydax.Finans.Art.Artstekst], Description: "Artens tekst." }
+    tekst_a2:             { DataType: NVARCHAR(255), Source: [sydax.Finans.Art.Artstekst], Description: "Artens tekst (samme som tekst_a1)." }
+    tekst_f1:             { DataType: NVARCHAR(255), Source: [sydax.Finans.Funktion.FunktionTekst], Expr: "Funktion med F1 = f1 og tom F2 og F3", Description: "Funktionens tekst, niveau 1." }
+    tekst_f2:             { DataType: NVARCHAR(255), Source: [sydax.Finans.Funktion.FunktionTekst], Expr: "Funktion med F1 = f1, F2 = f2 og tom F3", Description: "Funktionens tekst, niveau 2." }
+    tekst_f3:             { DataType: NVARCHAR(255), Source: [sydax.Finans.Funktion.FunktionTekst], Expr: "Funktion med F1 = f1, F2 = f2 og F3 = f3", Description: "Funktionens tekst, niveau 3." }
+    tekst_d1:             { DataType: NVARCHAR(255), Source: [sydax.Finans.Dranst.D1Tekst], Expr: "Dranst med D1 = d1, aktuel version", Description: "Dranstens tekst." }
+    omkostningsstednummer:    { DataType: NVARCHAR(50), Source: [sydax.Finans.Finanskonto.os_RECID, sydax.Finans.Omkostningssted.omkostningsstednummer], Expr: "Omkostningssted.omkostningsstednummer, hvor Omkostningssted.RECID = Finanskonto.os_RECID, aktuel version", Description: "Kontostrengens omkostningssted. Udfyldt, også når omkostningsstedet ikke står i hierarkiet." }
+    omkostningssted_niveau:   { DataType: INT, Source: [sydax.Finans.OmkostningsstedHierarki.nummer1..nummer20], Expr: "Det dybeste udfyldte niveau (1-20) i stien, hvis blad (max_OmkostningsstedId) er den aktuelle version af kontoens omkostningssted; NULL uden sti", Description: "Niveauet, omkostningsstedet står på i stien." }
+    dw_timestamp_insert:  { Type: Audit, DataType: DATETIME2, Expr: "SYSUTCDATETIME() (UTC) ved INSERT", Description: "Tidspunktet, hvor rækken blev indsat." }
+    dw_timestamp_update:  { Type: Audit, DataType: DATETIME2, Expr: "SYSUTCDATETIME() (UTC) ved INSERT og ved UPDATE, kun når en værdi i rækken er ændret", Description: "Tidspunktet, hvor rækken sidst blev ændret; indsættelsestidspunktet, hvis den ikke er ændret siden." }
+    aktiv_fra_gruppering:   { DataType: DATE, Source: [sydax.Finans.Gruppering.AktivFra], Description: "Grupperingens gyldighed fra." }
+    aktiv_til_gruppering:   { DataType: DATE, Source: [sydax.Finans.Gruppering.AktivTil], Description: "Grupperingens gyldighed til." }
+    suspenderet_gruppering: { DataType: INT, Source: [sydax.Finans.Gruppering.Suspenderet], Description: "1, når grupperingen er suspenderet i SydAX: den kan ikke konteres direkte." }
+    aktiv_fra_art:        { DataType: DATE, Source: [sydax.Finans.Art.AktivFra], Description: "Artens gyldighed fra." }
+    aktiv_til_art:        { DataType: DATE, Source: [sydax.Finans.Art.AktivTil], Description: "Artens gyldighed til." }
+    virksomhedsenhed:     { DataType: NVARCHAR(20), Source: [sydax.Finans.Finanskonto.ve_RECID, sydax.Finans.Virksomhedsenhed.VirksomhedsenhedVærdi], Expr: "Virksomhedsenhed, hvor RECID = Finanskonto.ve_RECID, aktuel version", Description: "Kontostrengens virksomhedsenhed, fx SHD.SUF. Udfyldt, også når S-kolonnerne er tomme." }
+    tekst_virksomhedsenhed: { DataType: NVARCHAR(100), Source: [sydax.Finans.Virksomhedsenhed.VirksomhedsenhedBetegnelse], Expr: "TRIM(VirksomhedsenhedBetegnelse), aktuel version", Description: "Virksomhedsenhedens navn." }
+    afdelingsnummer:      { DataType: NVARCHAR(20), Source: [sydax.Finans.Finanskonto.afd_RECID, sydax.Finans.Afdeling.Afdelingsnummer], Expr: "Afdeling, hvor RECID = Finanskonto.afd_RECID, aktuel version", Description: "Kontostrengens afdeling, fx SUF.25.19. Udfyldt, også når S-kolonnerne er tomme." }
+    tekst_afdeling:       { DataType: NVARCHAR(1000), Source: [sydax.Finans.Afdeling.Afdelingstekst], Description: "Afdelingens tekst." }
+    aktiv_fra_afdeling:   { DataType: DATE, Source: [sydax.Finans.Afdeling.AktivFra], Description: "Afdelingens gyldighed fra." }
+    aktiv_til_afdeling:   { DataType: DATE, Source: [sydax.Finans.Afdeling.AktivTil], Description: "Afdelingens gyldighed til." }
+    tekst_omkostningssted:     { DataType: NVARCHAR(1000), Source: [sydax.Finans.Omkostningssted.Omkostningsstedtekst], Description: "Omkostningsstedets tekst." }
+    aktiv_fra_omkostningssted: { DataType: DATE, Source: [sydax.Finans.Omkostningssted.AktivFra], Description: "Omkostningsstedets gyldighed fra." }
+    aktiv_til_omkostningssted: { DataType: DATE, Source: [sydax.Finans.Omkostningssted.AktivTil], Description: "Omkostningsstedets gyldighed til." }
+    e1:                   { DataType: NVARCHAR(4), Source: [sydax.Finans.FinanskontoEjerforhold.EjerforholdId, sydax.Finans.Ejerforhold.E1], Expr: "Ejerforhold.E1 for kontoens ejerforhold i Finans.FinanskontoEjerforhold", Description: "Kontoens ejerforhold." }
+    tekst_e1:             { DataType: NVARCHAR(360), Source: [sydax.Finans.Ejerforhold.E1Tekst], Expr: "Ejerforhold med samme E1, aktuel version", Description: "Ejerforholdets tekst." }
+    s8:                   { DataType: NVARCHAR(100), Source: [sydax.Finans.OmkostningsstedHierarki.nummer8], Description: "Omkostningsstedets sti, niveau 8. Kun udfyldt for konti med et omkostningssted i hierarkiet." }
+    s9:                   { DataType: NVARCHAR(100), Source: [sydax.Finans.OmkostningsstedHierarki.nummer9], Description: "Omkostningsstedets sti, niveau 9. Kun udfyldt for konti med et omkostningssted i hierarkiet." }
+    s10:                  { DataType: NVARCHAR(100), Source: [sydax.Finans.OmkostningsstedHierarki.nummer10], Description: "Omkostningsstedets sti, niveau 10. Kun udfyldt for konti med et omkostningssted i hierarkiet." }
+    s11:                  { DataType: NVARCHAR(100), Source: [sydax.Finans.OmkostningsstedHierarki.nummer11], Description: "Omkostningsstedets sti, niveau 11. Kun udfyldt for konti med et omkostningssted i hierarkiet." }
+    s12:                  { DataType: NVARCHAR(100), Source: [sydax.Finans.OmkostningsstedHierarki.nummer12], Description: "Omkostningsstedets sti, niveau 12. Kun udfyldt for konti med et omkostningssted i hierarkiet." }
+    s13:                  { DataType: NVARCHAR(100), Source: [sydax.Finans.OmkostningsstedHierarki.nummer13], Description: "Omkostningsstedets sti, niveau 13. Kun udfyldt for konti med et omkostningssted i hierarkiet." }
+    s14:                  { DataType: NVARCHAR(100), Source: [sydax.Finans.OmkostningsstedHierarki.nummer14], Description: "Omkostningsstedets sti, niveau 14. Kun udfyldt for konti med et omkostningssted i hierarkiet." }
+    s15:                  { DataType: NVARCHAR(100), Source: [sydax.Finans.OmkostningsstedHierarki.nummer15], Description: "Omkostningsstedets sti, niveau 15. Kun udfyldt for konti med et omkostningssted i hierarkiet." }
+    s16:                  { DataType: NVARCHAR(100), Source: [sydax.Finans.OmkostningsstedHierarki.nummer16], Description: "Omkostningsstedets sti, niveau 16. Kun udfyldt for konti med et omkostningssted i hierarkiet." }
+    s17:                  { DataType: NVARCHAR(100), Source: [sydax.Finans.OmkostningsstedHierarki.nummer17], Description: "Omkostningsstedets sti, niveau 17. Kun udfyldt for konti med et omkostningssted i hierarkiet." }
+    s18:                  { DataType: NVARCHAR(100), Source: [sydax.Finans.OmkostningsstedHierarki.nummer18], Description: "Omkostningsstedets sti, niveau 18. Kun udfyldt for konti med et omkostningssted i hierarkiet." }
+    s19:                  { DataType: NVARCHAR(100), Source: [sydax.Finans.OmkostningsstedHierarki.nummer19], Description: "Omkostningsstedets sti, niveau 19. Kun udfyldt for konti med et omkostningssted i hierarkiet." }
+    s20:                  { DataType: NVARCHAR(100), Source: [sydax.Finans.OmkostningsstedHierarki.nummer20], Description: "Omkostningsstedets sti, niveau 20. Kun udfyldt for konti med et omkostningssted i hierarkiet." }
+    tekst_s8:             { DataType: NVARCHAR(1000), Source: [sydax.Finans.OmkostningsstedHierarki.tekst8], Description: "Teksten til s8." }
+    tekst_s9:             { DataType: NVARCHAR(1000), Source: [sydax.Finans.OmkostningsstedHierarki.tekst9], Description: "Teksten til s9." }
+    tekst_s10:            { DataType: NVARCHAR(1000), Source: [sydax.Finans.OmkostningsstedHierarki.tekst10], Description: "Teksten til s10." }
+    tekst_s11:            { DataType: NVARCHAR(1000), Source: [sydax.Finans.OmkostningsstedHierarki.tekst11], Description: "Teksten til s11." }
+    tekst_s12:            { DataType: NVARCHAR(1000), Source: [sydax.Finans.OmkostningsstedHierarki.tekst12], Description: "Teksten til s12." }
+    tekst_s13:            { DataType: NVARCHAR(1000), Source: [sydax.Finans.OmkostningsstedHierarki.tekst13], Description: "Teksten til s13." }
+    tekst_s14:            { DataType: NVARCHAR(1000), Source: [sydax.Finans.OmkostningsstedHierarki.tekst14], Description: "Teksten til s14." }
+    tekst_s15:            { DataType: NVARCHAR(1000), Source: [sydax.Finans.OmkostningsstedHierarki.tekst15], Description: "Teksten til s15." }
+    tekst_s16:            { DataType: NVARCHAR(1000), Source: [sydax.Finans.OmkostningsstedHierarki.tekst16], Description: "Teksten til s16." }
+    tekst_s17:            { DataType: NVARCHAR(1000), Source: [sydax.Finans.OmkostningsstedHierarki.tekst17], Description: "Teksten til s17." }
+    tekst_s18:            { DataType: NVARCHAR(1000), Source: [sydax.Finans.OmkostningsstedHierarki.tekst18], Description: "Teksten til s18." }
+    tekst_s19:            { DataType: NVARCHAR(1000), Source: [sydax.Finans.OmkostningsstedHierarki.tekst19], Description: "Teksten til s19." }
+    tekst_s20:            { DataType: NVARCHAR(1000), Source: [sydax.Finans.OmkostningsstedHierarki.tekst20], Description: "Teksten til s20." }
+    afdeling_afviger_fra_sti: { DataType: BIT, Source: [sydax.Finans.Afdeling.Afdelingsnummer, sydax.Finans.OmkostningsstedHierarki.nummer1..nummer20], Expr: "1, når afdelingsnummer ikke er en af s1-s20; 0, når den er; NULL uden afdeling eller uden sti", Description: "1, når kontostrengens afdeling ikke står i omkostningsstedets sti. Stien følger omkostningsstedets plads i SydAX' hierarki, afdelingsnummer følger kontostrengen; begge vises, og ingen af dem rettes." }
+    dw_ek_Okosted:        { Type: FK, DataType: INT, Source: [sydax.Finans.Finanskonto.os_RECID, sydax.Finans.Omkostningssted.RECID, sydax.Finans.OmkostningsstedHierarki.max_OmkostningsstedId], Expr: "map.Okosted på <stiens dybeste nummer>_NIVEAU_<omkostningssted_niveau>; -1 uden sti", Description: "Kontoens omkostningssted i dim.Okosted, der har hierarkiets niveauer, forælder og navne. -1, når kontoen ikke har et omkostningssted i hierarkiet." }

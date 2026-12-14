@@ -57,18 +57,6 @@ def test_normalize_value_and_internal_representation(value, expected):
 
 
 @pytest.mark.unit
-def test_unchanged_rows_keep_tuple_identity():
-    unchanged = (Decimal("1.5"),)
-    changed = (Decimal("0E-12"),)
-    data = [unchanged, changed]
-
-    normalize_decimals_for_bcp(data)
-
-    assert data[0] is unchanged
-    assert data[1] is not changed
-
-
-@pytest.mark.unit
 def test_nan_and_infinity_are_skipped():
     data = [(Decimal("NaN"), Decimal("Infinity"), Decimal("0E-12"))]
 

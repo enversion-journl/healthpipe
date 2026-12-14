@@ -10,14 +10,15 @@ import dagster as dg
 from core.branch_postfix import get_postfixed_name
 from DSA.SQL.dfm.ifdb_fhir_fuldload import active_fuldload_run, ifdb_fhir_fuldload_job
 
-# Tidsrummet: 10:00, når morgenkæden 06:00 er færdig, til 05:30, hvor den skal være
-# færdig. Et nyt vindue begynder kun, hvis det når at blive færdigt inden da, regnet på
-# kørslens længste vindue; et halvt vindue er ikke en tilstand, systemet kender. Kører
-# den daglige kæde alligevel, begynder hverken posten eller sof_dso, og vinduet tages
-# forfra ved næste start. ifdb_fhir_fuldload_after_daily_sensor starter i stedet lige
-# efter en grøn morgenkæde; skemaet er til et miljø, hvor man vil have et fast klokkeslæt.
+# Tidsrummet: 10:00, når den daglige kæde fra 23:00 er færdig, til 22:30, en halv time
+# før kæden starter igen. Et nyt vindue begynder kun, hvis det når at blive færdigt inden
+# da, regnet på kørslens længste vindue; et halvt vindue er ikke en tilstand, systemet
+# kender. Kører den daglige kæde alligevel, begynder hverken posten eller sof_dso, og
+# vinduet tages forfra ved næste start. ifdb_fhir_fuldload_after_daily_sensor starter i
+# stedet lige efter en grøn daglig kæde; skemaet er til et miljø, hvor man vil have et
+# fast klokkeslæt.
 FULDLOAD_START = "0 10 * * *"
-FULDLOAD_STOP = "05:30"
+FULDLOAD_STOP = "22:30"
 
 # Modulkonstant, ikke kun et argument: testene og sensoren skal kunne se præcis det,
 # skemaet kører med.
@@ -46,11 +47,11 @@ FULDLOAD_RUN_CONFIG = {
     # træffer — ikke noget, der følger med en merge. Tændes i Dagster pr. miljø.
     default_status=dg.DefaultScheduleStatus.STOPPED,
     description=(
-        "Fuldindlæsning af IFDB → FHIR-historikken, hver dag fra 10:00, når morgenkæden er "
-        "færdig; et nyt vindue begynder kun, hvis det efter kørslens længste vindue når at "
-        "blive færdigt inden 05:30. Springer over, mens en fuldindlæsning kører. Asset'et "
-        "tager selv den ældste måned, der mangler, og melder færdig, når historikken er "
-        "inde. Slukket som udgangspunkt og tændes bevidst pr. miljø."
+        "Fuldindlæsning af IFDB → FHIR-historikken, hver dag fra 10:00, når den daglige kæde "
+        "er færdig; et nyt vindue begynder kun, hvis det efter kørslens længste vindue når at "
+        f"blive færdigt inden {FULDLOAD_STOP}. Springer over, mens en fuldindlæsning kører. "
+        "Asset'et tager selv den ældste måned, der mangler, og melder færdig, når historikken "
+        "er inde. Slukket som udgangspunkt og tændes bevidst pr. miljø."
     ),
 )
 def ifdb_fhir_fuldload_schedule(context: dg.ScheduleEvaluationContext):

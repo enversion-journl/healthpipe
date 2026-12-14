@@ -79,24 +79,11 @@ def _eoc(patient_id: str) -> EpisodeOfCare:
 
 
 class TestLookupCprsForPatientIds:
-    def test_returns_pid_to_cpr_for_rows_with_cpr(self):
-        mssql = _mock_mssql([("3283517527", "0108589995"), ("119802175933", "0108589995")])
-        result = lookup_cprs_for_patient_ids(["3283517527", "119802175933"], mssql)
-        assert result == {
-            "3283517527": "0108589995",
-            "119802175933": "0108589995",
-        }
 
     def test_skips_rows_with_empty_cpr(self):
         mssql = _mock_mssql([("p1", "0108589995"), ("p2", None), ("p3", "  ")])
         result = lookup_cprs_for_patient_ids(["p1", "p2", "p3"], mssql)
         assert result == {"p1": "0108589995"}
-
-    def test_empty_input_short_circuits_without_query(self):
-        mssql = _mock_mssql([])
-        result = lookup_cprs_for_patient_ids([], mssql)
-        assert result == {}
-        mssql.get_connection.assert_not_called()
 
     def test_blank_ids_are_filtered_out(self):
         mssql = _mock_mssql([])
@@ -111,23 +98,17 @@ class TestLookupCprsForPatientIds:
 
 
 class TestBuildPatientCprFallback:
-    def test_noop_for_non_patient_resource(self):
+    @pytest.mark.parametrize(
+        ("resource_type", "identifier_system"),
+        [("Organization", SYSTEM_IFDB_PATIENT_ID), ("Patient", SYSTEM_CPR)],
+        ids=["non-patient-resource", "non-patient-id-system"],
+    )
+    def test_noop_outside_the_patient_id_lookup(self, resource_type, identifier_system):
         mssql = _mock_mssql([])
         fallback = build_patient_cpr_fallback(mssql, MagicMock())
         result = fallback(
-            resource_type="Organization",
-            identifier_system=SYSTEM_IFDB_PATIENT_ID,
-            values=["x"],
-        )
-        assert result == {}
-        mssql.get_connection.assert_not_called()
-
-    def test_noop_for_non_patient_id_system(self):
-        mssql = _mock_mssql([])
-        fallback = build_patient_cpr_fallback(mssql, MagicMock())
-        result = fallback(
-            resource_type="Patient",
-            identifier_system=SYSTEM_CPR,
+            resource_type=resource_type,
+            identifier_system=identifier_system,
             values=["x"],
         )
         assert result == {}

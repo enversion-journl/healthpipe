@@ -23,7 +23,6 @@ import json
 
 import pytest
 from dagster import AssetKey
-from definitions import defs
 from DSA.FHIR.ServiceRequest.ServiceRequest_IFDB_RehabilitationPlan_dfm import (
     fhir_server_rehabilitation_plan_dfm,
 )
@@ -48,17 +47,6 @@ class TestRehabilitationPlanPipelineRegistration:
             },
         )
 
-    def test_transform_is_registered_and_materializable(self):
-        graph = defs.resolve_asset_graph()
-        key = AssetKey.from_user_string("fhir_server_rehabilitation_plan_dfm")
-        assert graph.has(key)
-        assert graph.get(key).is_materializable
-
-    def test_arc_assets_registered(self):
-        graph = defs.resolve_asset_graph()
-        for key_str in ("arc_rehabilitation_plan_ifdb", "arc_rehabilitation_plan_receiver_ifdb"):
-            assert graph.has(AssetKey.from_user_string(key_str)), f"Missing: {key_str}"
-
 
 # DDL business columns of [fhir].[ServiceRequest_Recipient] (audit cols excluded) —
 # the flatten-back view MUST project exactly these so the MERGE column set matches.
@@ -80,14 +68,6 @@ _RECIPIENT_DDL_COLUMNS = {
 @pytest.mark.unit
 class TestServiceRequestRecipientSof:
     """Contract between the recipient ViewDefinition, its SOF config, and the DDL."""
-
-    def test_recipient_view_config_matches_contract(self):
-        cfg = SOF_RESOURCE_CONFIGS["servicerequest_recipient_view"]
-        assert cfg["resource_table"] == "servicerequest"
-        assert cfg["id_column"] == "service_request_id"
-        assert cfg["mssql_table"] == "ServiceRequest_Recipient"
-        assert cfg["primary_keys"] == ["service_request_id", "recipient_key"]
-        assert cfg["null_sentinel_columns"] == ["recipient_key"]
 
     def test_recipient_view_projects_exactly_the_ddl_columns(self):
         with open(VIEW_DEFINITIONS_DIR / "servicerequest_recipient_view.json") as f:

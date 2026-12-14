@@ -27,7 +27,7 @@ from DSA.FHIR.utils.ifdb.sfi_contract import (
     guess_unit_from_display,
     infer_sfi_datatype,
 )
-from DSA.FHIR.utils.ifdb.xml_aktivitetsresultat import AktivitetsresultatRow
+from DSI.oracle.ifdb_xml.aktivitetsresultat_parser import AktivitetsresultatRow
 from utils.fhir.identifier_systems import SYSTEM_IFDB_SFI
 
 if TYPE_CHECKING:

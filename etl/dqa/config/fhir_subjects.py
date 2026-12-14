@@ -19,9 +19,12 @@ asset keys when we wire the post-ETL sensor (orchestration phase).
 
 from __future__ import annotations
 
+from dataclasses import replace
+
 from dqa.model import Cadence, CheckSpecification, DqaSubject, ReplaySpec, Severity, Track
 from dqa.references import referential_specs
 from DSA.FHIR.utils.ifdb.xml_child_reconcile import FAMILY_RIS_PROCEDURE
+from DSA.FHIR.utils.sql_on_fhir.sof_utils import SOF_RESOURCE_CONFIGS
 from DSA.SQL.ref.patient_identity import TABEL as PATIENT_IDENTITY_TABLE
 from utils.fhir.identifier_systems import SYSTEM_CPR
 
@@ -196,10 +199,10 @@ def _reconcile_vs_fhir_server(
     The daily SoF extraction is delta-by-timestamp and never sees a deletion, so a
     resource hard-deleted in Aidbox lingers in the flat table (surfacing as a
     duplicate business key). Flags active flat rows whose resource id is gone from
-    the server. ``deleted_column=None`` for a flat table without a soft-delete
-    column (fhir.Organization/Location) -> detection only, no cleanup possible.
-    Pass ``report_missing_in_flat=False`` for a sparse projection (e.g.
-    Encounter_Location) where a server id with no flat row is expected."""
+    the server. ``deleted_column=None`` counts every flat row as live -> detection
+    only, no cleanup possible. Pass ``report_missing_in_flat=False`` for a sparse
+    projection (e.g. WardUnit) where a server id with no flat row is expected.
+    Child-grain tables use ``_reconcile_vs_sof_view`` instead."""
     params: dict = {"resource_table": resource_table, "deleted_column": deleted_column}
     if not report_missing_in_flat:
         params["report_missing_in_flat"] = False
@@ -213,7 +216,55 @@ def _reconcile_vs_fhir_server(
     )
 
 
-FHIR_SUBJECTS: list[DqaSubject] = [
+# Child-grain SoF views kept out of the weekly key comparison: the largest views to read.
+_SOF_VIEW_RECONCILIATION_DEFERRED = frozenset({"questionnaire_response_item_view"})
+
+
+def _reconcile_vs_sof_view(view: str) -> CheckSpecification:
+    """Reconcile a flat FHIR table's live key set against its SoF view (a ``SOF_RESOURCE_CONFIGS`` key)."""
+    return CheckSpecification(
+        "sof_view_reconciliation",
+        Severity.ERROR,
+        Cadence.WEEKLY,
+        {"view": view},
+        name_suffix="vs_sof_view",
+        requires=("fhir_database",),
+    )
+
+
+def _with_sof_view_reconciliation(subjects: list[DqaSubject]) -> list[DqaSubject]:
+    """Add ``_reconcile_vs_sof_view`` to every child-grain table, creating a subject where none exists.
+
+    A child-grain view's key is not its resource id alone. A created subject carries only
+    this check; its lineage references are not checked.
+    """
+    by_table = {s.table: s for s in subjects}
+    if len(by_table) != len(subjects):
+        raise ValueError("FHIR DQA subjects must have one subject per table")
+    added: list[DqaSubject] = []
+    for view, cfg in SOF_RESOURCE_CONFIGS.items():
+        if cfg["primary_keys"] == [cfg["id_column"]] or view in _SOF_VIEW_RECONCILIATION_DEFERRED:
+            continue
+        table = f"fhir.{cfg['mssql_table']}"
+        spec = _reconcile_vs_sof_view(view)
+        if table in by_table:
+            by_table[table] = replace(by_table[table], checks=(*by_table[table].checks, spec))
+        else:
+            added.append(
+                DqaSubject(
+                    name=f"fhir_{view.removesuffix('_view')}",
+                    track=Track.FHIR,
+                    table=table,
+                    resource_key=_RES,
+                    identity_column=cfg["id_column"],
+                    checks=(spec,),
+                    deleted_column="dw_is_deleted",
+                )
+            )
+    return [by_table[s.table] for s in subjects] + added
+
+
+_DECLARED_SUBJECTS: list[DqaSubject] = [
     _fhir(
         "fhir_encounter",
         "fhir.Encounter",
@@ -563,9 +614,6 @@ FHIR_SUBJECTS: list[DqaSubject] = [
                 name_suffix="grain",
             ),
         ],
-        extra_weekly=[
-            _reconcile_vs_fhir_server("encounter", report_missing_in_flat=False),
-        ],
         deleted_column="dw_is_deleted",
     ),
     _fhir(
@@ -581,24 +629,15 @@ FHIR_SUBJECTS: list[DqaSubject] = [
                 name_suffix="grain",
             ),
         ],
-        extra_weekly=[
-            _reconcile_vs_fhir_server("encounter", report_missing_in_flat=False),
-        ],
         deleted_column="dw_is_deleted",
     ),
-    # Derived table: referential checks (composite PK; inherits its keys) + the
-    # FHIR-server reconciliation (same Encounter resource, finer grain -> rows go
-    # stale when an encounter is deleted on the server, just like fhir.Encounter).
+    # Derived table: referential checks (composite PK; inherits its keys) and the
+    # SoF view comparison that _with_sof_view_reconciliation adds.
     _fhir(
         "fhir_encounter_location",
         "fhir.Encounter_Location",
         "encounter_id",
         [],
-        extra_weekly=[
-            # Same Encounter resource at a finer grain: not every encounter has a
-            # location row, so a server id with no flat row is expected (not a finding).
-            _reconcile_vs_fhir_server("encounter", report_missing_in_flat=False),
-        ],
         deleted_column="dw_is_deleted",
     ),
     # Multi-source flat table: DIAGNOSE + PAS_DIAGNOSE are DFM-backed (vs_arc per
@@ -945,8 +984,7 @@ FHIR_SUBJECTS: list[DqaSubject] = [
     ),
     # Finer-grain projection of the same CarePlan resource (one row per activity),
     # like Encounter_Location is to Encounter: no daily checks of its own; weekly
-    # lineage refs, arc reconciliation per marker + server reconciliation on the
-    # parent resource id.
+    # lineage refs, arc reconciliation per marker and the SoF view comparison.
     _fhir(
         "fhir_careplan_activity",
         "fhir.CarePlan_Activity",
@@ -964,13 +1002,6 @@ FHIR_SUBJECTS: list[DqaSubject] = [
                 target_filter="[dw_is_deleted] = 0",
                 severity=Severity.WARN,
             ),
-            # Same as the parent: the cleanup retires this table's rows on the
-            # PARENT careplan_id, so the check must not re-count them.
-            _reconcile_vs_fhir_server(
-                "careplan",
-                severity=Severity.WARN,
-                report_missing_in_flat=False,
-            ),
         ],
     ),
     # Finer-grain projection of Patient (one row per address period).
@@ -979,13 +1010,6 @@ FHIR_SUBJECTS: list[DqaSubject] = [
         "fhir.Patient_Address",
         "patient_id",
         [],
-        extra_weekly=[
-            _reconcile_vs_fhir_server(
-                "patient",
-                severity=Severity.WARN,
-                report_missing_in_flat=False,
-            ),
-        ],
         deleted_column="dw_is_deleted",
     ),
     _fhir(
@@ -1025,3 +1049,5 @@ FHIR_SUBJECTS: list[DqaSubject] = [
         ],
     ),
 ]
+
+FHIR_SUBJECTS: list[DqaSubject] = _with_sof_view_reconciliation(_DECLARED_SUBJECTS)

@@ -22,6 +22,7 @@ rather than pulled into Python; the diff/update then runs in MSSQL.
 from __future__ import annotations
 
 import uuid
+from collections.abc import Iterable, Iterator
 
 from dqa.checks.helpers import COLLATE_DB_DEFAULT
 
@@ -39,53 +40,83 @@ def _stage_ddl(stage: str) -> str:
     return f"CREATE TABLE {stage} ([id] NVARCHAR(255){COLLATE_DB_DEFAULT} NOT NULL)"
 
 
-def stage_fhir_server_ids(conn, cur, fhir_database, resource_table: str) -> tuple[str, int]:
-    """Stream live ids from Aidbox ``resource_table`` into a new ``##temp`` table.
+def bulk_load(conn, cur, stage: str, columns: list[str], batches: Iterable[list[tuple]]) -> int:
+    """Load ``batches`` into the existing ``stage`` table; returns the row count.
 
-    Returns ``(stage_table_name, loaded_count)``. The temp lives on ``conn`` (keep
-    it open until the diff/update runs); it auto-drops when ``conn`` closes.
+    Commits first: ``bulkcopy()`` reads the staging metadata on its own connection,
+    which blocks on the CREATE TABLE schema lock until it is released.
     """
-    stage = f"##dqa_fhir_ids_{uuid.uuid4().hex}"
-    cur.execute(_stage_ddl(stage))
-    # Release the schema lock before bulkcopy()'s own connection reads the
-    # staging metadata, else that connection blocks indefinitely.
     conn.commit()
-
     used_bulkcopy = hasattr(cur, "bulkcopy")
     bulkcopy_disabled = False
-    insert_sql = f"INSERT INTO {stage} (id) VALUES (?)"
+    column_list = ", ".join(f"[{c}]" for c in columns)
+    placeholders = ", ".join("?" for _ in columns)
+    insert_sql = f"INSERT INTO {stage} ({column_list}) VALUES ({placeholders})"
 
     loaded = 0
-    with fhir_database.get_connection() as pg:
-        # Server-side cursor: don't buffer the whole id set in client memory.
-        with pg.cursor(name=f"dqa_fhir_ids_{uuid.uuid4().hex}") as pgcur:
-            pgcur.execute(f"SELECT id FROM {resource_table}")
-            while True:
-                rows = pgcur.fetchmany(_BATCH)
-                if not rows:
-                    break
-                batch = [(str(r[0]),) for r in rows if r[0] is not None]
-                if not batch:
-                    continue
-                if used_bulkcopy and not bulkcopy_disabled:
-                    try:
-                        cur.bulkcopy(
-                            stage,
-                            batch,
-                            batch_size=0,
-                            timeout=_BULK_TIMEOUT,
-                            table_lock=True,
-                            column_mappings=["id"],
-                        )
-                    except Exception:  # noqa: BLE001 -- fall back, don't fail
-                        bulkcopy_disabled = True
-                        cur.executemany(insert_sql, batch)
-                else:
-                    cur.executemany(insert_sql, batch)
-                loaded += len(batch)
+    for batch in batches:
+        if not batch:
+            continue
+        if used_bulkcopy and not bulkcopy_disabled:
+            try:
+                cur.bulkcopy(
+                    stage,
+                    batch,
+                    batch_size=0,
+                    timeout=_BULK_TIMEOUT,
+                    table_lock=True,
+                    column_mappings=columns,
+                )
+            except Exception:  # noqa: BLE001 -- fall back, don't fail
+                bulkcopy_disabled = True
+                cur.executemany(insert_sql, batch)
+        else:
+            cur.executemany(insert_sql, batch)
+        loaded += len(batch)
+    return loaded
 
+
+def stage_ids(conn, cur, batches: Iterable[list[tuple]]) -> tuple[str, int]:
+    """Stage ``(id,)`` batches into a new, indexed ``##temp`` id table on ``conn``."""
+    stage = f"##dqa_fhir_ids_{uuid.uuid4().hex}"
+    cur.execute(_stage_ddl(stage))
+    loaded = bulk_load(conn, cur, stage, ["id"], batches)
     cur.execute(f"CREATE CLUSTERED INDEX IX_dqa_fhir_ids ON {stage} (id)")
     return stage, loaded
+
+
+def stage_fhir_server_ids(
+    conn, cur, fhir_database, resource_table: str, *, since: str | None = None
+) -> tuple[str, int]:
+    """Stream live ids from Aidbox ``resource_table`` into a new ``##temp`` table.
+
+    With ``since``, only resources with ``ts >= since`` are staged. Returns
+    ``(stage_table_name, loaded_count)``. The temp lives on ``conn`` (keep it open
+    until the diff/update runs); it auto-drops when ``conn`` closes.
+    """
+    sql = f"SELECT id FROM {resource_table}"
+    params: list[str] | None = None
+    if since:
+        sql += " WHERE ts >= %s"
+        params = [since]
+
+    def _batches() -> Iterator[list[tuple]]:
+        with fhir_database.get_connection() as pg:
+            # Server-side cursor: don't buffer the whole id set in client memory.
+            with pg.cursor(name=f"dqa_fhir_ids_{uuid.uuid4().hex}") as pgcur:
+                pgcur.execute(sql, params)
+                while rows := pgcur.fetchmany(_BATCH):
+                    yield [(str(r[0]),) for r in rows if r[0] is not None]
+
+    return stage_ids(conn, cur, _batches())
+
+
+def drop_stage(cur, stage: str) -> None:
+    """Best-effort drop; a global temp also auto-drops when its connection closes."""
+    try:
+        cur.execute(f"IF OBJECT_ID('tempdb..{stage}') IS NOT NULL DROP TABLE {stage}")
+    except Exception:  # noqa: BLE001
+        pass
 
 
 def not_deleted_pred(col: str, alias: str = "f") -> str:

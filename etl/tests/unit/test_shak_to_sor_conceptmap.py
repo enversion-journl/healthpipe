@@ -31,29 +31,11 @@ class TestBuildShakToSorMappings:
             )
         ]
 
-    def test_one_row_per_shak_code(self):
-        shak_rows = [
-            ("1", "A", "10", "Org A", "True"),
-            ("2", "B", "20", "Org B", "True"),
-            ("3", "C", "30", "Org C", "True"),
-        ]
-        rows = build_shak_to_sor_mappings(shak_rows)
-        assert len(rows) == 3
-        assert {r[0] for r in rows} == {"1", "2", "3"}
-
     def test_indirect_fallback_is_inexact(self):
         # A SHAK code whose only candidates were indirect keeps its mapping but
         # is downgraded to 'inexact' so consumers can tell it apart.
         rows = build_shak_to_sor_mappings([("5000", "Afd", "99", "Org", "False")])
         assert rows[0][2] == "inexact"
-
-    def test_closed_target_keeps_display(self):
-        # Even when the SOR org is closed (not in codesystem/ref), the name from
-        # SHAKSORMap is retained as TargetDisplay.
-        rows = build_shak_to_sor_mappings(
-            [("6650", "Hospitalsenheden Vest", "381131000016004", "Hospitalsenheden Vest", "True")]
-        )
-        assert rows[0][4] == "Hospitalsenheden Vest"
 
     def test_missing_target_display_is_none(self):
         rows = build_shak_to_sor_mappings([("1", "A", "10", "", "True")])

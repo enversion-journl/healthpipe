@@ -80,7 +80,7 @@ def _changed_persons_query(
     group_name="cpr",
     compute_kind="fhir",
     # The delivery's number changes must be in the union before the resources are built.
-    deps=["arc_cpr", "ref_patient_identity"],
+    deps=["arc_cpr", "ref_patient_identity", "ref_cpr_vejadresse"],
     tags={"domain": "cpr", "layer": "dsa", "source": "cpr", "dagster/concurrency_key": "cpr"},
     description=(
         "Rebuild the persons the latest CPR delivery has changed: EPJ's row and the "

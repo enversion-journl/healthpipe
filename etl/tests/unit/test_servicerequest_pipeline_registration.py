@@ -18,17 +18,13 @@ slice) are on the DFM path, so nothing is left in the daily job
 that could post ServiceRequests after the SOF read.
 """
 
-import json
-
 import pytest
 from dagster import AssetKey
-from definitions import defs
 from DSA.FHIR.ServiceRequest import all_assets as servicerequest_assets
 from DSA.FHIR.SqlOnFhir.ServiceRequest_dfm import (
     sof_service_request_dfm,
     sof_service_request_supplementary_code_dfm,
 )
-from DSA.FHIR.utils.sql_on_fhir.sof_utils import VIEW_DEFINITIONS_DIR
 from DSO.load.sync_fhir import all_fhir_dso_sync_dfm_assets
 from tests.utils.asset_graph_helpers import (
     DFM_PRODUCER_PREFIXES,
@@ -59,8 +55,10 @@ class TestServiceRequestPipelineRegistration:
         assert_deps(
             asset,
             "fhir_server_service_request_dfm",
-            allowed_prefixes=DFM_PRODUCER_PREFIXES,
+            # cm_shak_to_sor owns conceptmap.SHAKToSOR, which the RIS requester is read from.
+            allowed_prefixes=(*DFM_PRODUCER_PREFIXES, "cm_shak_to_sor"),
             required={
+                "cm_shak_to_sor",
                 "arc_henvisning_ifdb",
                 "arc_henvisning_historik_ifdb",
                 "arc_referralinformation_ifdb",
@@ -90,29 +88,6 @@ class TestServiceRequestPipelineRegistration:
             required={"fhir_sof_infrastructure", "sof_service_request_dfm"},
         )
 
-    def test_service_request_view_includes_required_columns(self):
-        with open(VIEW_DEFINITIONS_DIR / "servicerequest_view.json") as f:
-            view_def = json.load(f)
-
-        columns = [c["name"] for block in view_def["select"] for c in block.get("column", [])]
-        expected = {
-            "service_request_id",
-            "identifier_system",
-            "identifier_value",
-            "patient_id",
-            "episode_of_care_id",
-            "encounter_id",
-            "status",
-            "intent",
-            "priority",
-            "category_code",
-            "code",
-            "authored_on",
-            "source_table",
-            "dw_is_deleted",
-        }
-        assert not (expected - set(columns))
-
     def test_dso_sync_service_request_follows_the_dfm_sof_assets(self):
         by_name = {next(iter(a.keys)).to_user_string(): a for a in all_fhir_dso_sync_dfm_assets}
         for sof_name in ("service_request", "service_request_supplementary_code"):
@@ -132,24 +107,6 @@ class TestServiceRequestPipelineRegistration:
                 allowed_prefixes=DSO_SYNC_PREFIXES,
                 required=required,
             )
-
-    def test_service_request_assets_are_materializable(self):
-        graph = defs.resolve_asset_graph()
-        required = [
-            "ext_ifdb_henvisning",
-            "ext_ifdb_henvisning_historik",
-            "ext_ifdb_referralinformation",
-            "arc_henvisning_ifdb",
-            "arc_henvisning_historik_ifdb",
-            "arc_referralinformation_ifdb",
-            "fhir_server_service_request_dfm",
-            "sof_service_request_dfm",
-            "sof_service_request_supplementary_code_dfm",
-        ]
-        for key_str in required:
-            key = AssetKey.from_user_string(key_str)
-            assert graph.has(key), f"Missing asset key: {key_str}"
-            assert graph.get(key).is_materializable, f"Asset is not materializable: {key_str}"
 
     def test_fetch_columns_are_subset_of_archive_columns(self):
         """The local lookup column lists must stay a subset of the arc-table

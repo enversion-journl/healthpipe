@@ -120,11 +120,18 @@ BEGIN
         -- Hospital with population responsibility for the version's municipality
         -- (from ref.KommuneToPopulationsansvar). Last, as on a migrated table.
         [populationsansvar]             NVARCHAR(50) NULL,
-        -- Parish is intentionally unknown until a source is agreed.
+        -- Parish of the version's address; CPR delivers it for the current address only.
         [sogn_id] VARCHAR(4) NULL,
         [sognenavn] NVARCHAR(60) NULL,
         -- Staging converts this to a persisted expression; DSO receives the source key.
         [dw_ek_BorgerDemografi] CHAR(64) NULL,
+        -- CPR status code and the date it took effect; doedsdato is that date for status 90.
+        [statuskode] NVARCHAR(2) NULL,
+        [statusdato] DATE NULL,
+        [doedsdato] DATE NULL,
+        [juridisk_koensskifte_dato] DATE NULL,
+        -- Current spouse or registered partner.
+        [aegtefaelle_cpr_nummer] VARCHAR(10) NULL,
         CONSTRAINT [PK_Dim_Borger] PRIMARY KEY CLUSTERED ([dw_sk_Borger] ASC),
         CONSTRAINT [CK_Dim_Borger_CurrentNotDeleted] CHECK (
             [dw_is_deleted] = 0 OR [dw_is_current] = 0
@@ -176,7 +183,8 @@ BEGIN
 END
 GO
 
--- Temporal lookup index for dim.Borger (used by GetBorgerSK_TVF)
+-- Temporal lookup index for dim.Borger (used by GetBorgerSK_TVF and the borger keys on the
+-- fct/dm tables; kept in sync with migrations/20261118_04_dim_borger_indeks_borger_keys.sql)
 IF NOT EXISTS (SELECT * FROM sys.indexes WHERE object_id = OBJECT_ID(N'[dim].[Borger]') AND name = N'IX_Dim_Borger_Temporal')
 BEGIN
     CREATE NONCLUSTERED INDEX [IX_Dim_Borger_Temporal]
@@ -185,7 +193,7 @@ BEGIN
         [dw_valid_from] ASC,
         [dw_valid_to] ASC
     )
-    INCLUDE ([dw_sk_Borger])
+    INCLUDE ([dw_sk_Borger], [dw_is_deleted], [populationsansvar])
     ON [PRIMARY];
 END
 GO
@@ -209,7 +217,7 @@ IF OBJECT_ID(N'[dim].[Borger]', 'U') IS NOT NULL
 BEGIN
     CREATE NONCLUSTERED INDEX [IX_Dim_Borger_TimestampUpdate]
     ON [dim].[Borger] ([dw_timestamp_update] ASC)
-    INCLUDE ([fhir_Patient_id])
+    INCLUDE ([fhir_Patient_id], [dw_ek_Borger])
     ON [PRIMARY];
 END
 GO

@@ -65,7 +65,7 @@ def _resolve_fk_target(col_name: str, fk_target: str | None, all_table_names: se
 
     If *fk_target* is set (from the YAML ``FK-Target`` field), return it,
     canonicalized to the casing in *all_table_names* when a case-insensitive
-    match exists. Otherwise strip the ``DW_EK_``/``dw_ek_`` prefix (both casings
+    match exists. Otherwise strip the ``DW_EK_``/``dw_ek_``/``dw_sk_`` prefix (both casings
     are recognized — legacy columns use uppercase, new/renamed columns use
     lowercase per navngivningsstandard.md), try a full remainder match against
     ``dim.{Remainder}`` (eg. ``BudgetEgenskaber``), then fall back to the first
@@ -75,7 +75,7 @@ def _resolve_fk_target(col_name: str, fk_target: str | None, all_table_names: se
     if fk_target:
         return _canonicalize(fk_target, all_table_names)
 
-    if col_name.startswith("DW_EK_") or col_name.startswith("dw_ek_"):
+    if col_name.startswith(("DW_EK_", "dw_ek_", "DW_SK_", "dw_sk_")):
         remainder = col_name[6:]
     else:
         remainder = col_name
@@ -312,7 +312,8 @@ def extract_relationships(table: dict, all_tables: list[dict]) -> list[dict]:
       - dim  -> other dim = ``dim_to_dim``
 
     For FHIR tables, an explicit ``FK-Target`` wins; otherwise relationships are
-    inferred from ``*_id`` column naming conventions.
+    inferred from ``*_id`` column naming conventions. ``Type: FK`` columns named
+    ``dw_ek_*`` or ``dw_sk_*`` resolve to their dimension like the DWH tables.
     """
     all_table_names = {t["name"] for t in all_tables}
     all_fhir_names = {t["name"] for t in all_tables if t["type"] == "fhir"}
@@ -326,6 +327,9 @@ def extract_relationships(table: dict, all_tables: list[dict]) -> list[dict]:
             target = _resolve_fhir_target(
                 col["name"], table_id, all_fhir_names, col.get("fk_target")
             )
+            if target is None and col["fk"] and col["name"].startswith(("dw_ek_", "dw_sk_")):
+                dw_target = _resolve_fk_target(col["name"], col.get("fk_target"), all_table_names)
+                target = dw_target if dw_target in all_table_names else None
             if target:
                 col["fk"] = True
                 col["target"] = target

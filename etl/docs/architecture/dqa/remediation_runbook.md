@@ -8,14 +8,16 @@
 
 # DQA remediation runbook
 
-Four **operator-triggered** assets fix problems the weekly DQA checks detect. All
-are manual (never scheduled), all mutate production data, and all take a
-`dry_run` flag — **always run `dry_run: true` first** and review the counts.
+Four assets fix problems the weekly DQA checks detect. All mutate production data
+and take a `dry_run` flag. An operator triggers them, except `dqa_arc_remediation`,
+which also runs automatically for MySupply after its weekly check (see its section
+below). When you run one by hand, **always run `dry_run: true` first** and review the
+counts.
 
 | Asset / job | Fixes | Detected by |
 |---|---|---|
 | `dqa_remediation_replay` | Dangling FHIR references; arc rows never posted/delete-propagated | `referential_integrity` + `archive_fhir_reconciliation` |
-| `dqa_fhir_server_cleanup` | Flat rows whose resource was deleted on the FHIR server | `fhir_server_reconciliation` (`stale_in_flat`) |
+| `dqa_fhir_server_cleanup` | Flat rows whose resource was deleted on the FHIR server | `fhir_server_reconciliation` (`stale_in_flat`); on child-grain tables (key not the resource id alone, e.g. `fhir.Encounter_Location`) `sof_view_reconciliation` (`stale_parent_deleted`) |
 | `dqa_patient_delete_propagation` | Patient rows deleted in arc with no active CPR sibling | `patient_arc_integrity` (`delete_mismatch`) |
 | `dqa_arc_remediation` | `arc.*` keys of IFDB and MySupply: replays keys missing or soft-deleted in arc, soft-deletes keys gone from the source | `source_archive_reconciliation` (`missing_in_arc`, `vanished_not_marked_deleted`, `present_but_marked_deleted`, all captured to the queue) |
 
@@ -44,7 +46,8 @@ ifdb_dfm_daily_job                (Oracle → arc → FHIR server posts →
         │                          SQL-on-FHIR projection + DSO sync → flat fhir.*)
         │
         ▼
-dqa_fhir_weekly_job               (detection: referential_integrity + fhir_server_reconciliation)
+dqa_fhir_weekly_job               (detection: referential_integrity + fhir_server_reconciliation
+        │                          + sof_view_reconciliation)
         │
         ▼
 ►  dqa_remediation_replay_job / dqa_fhir_server_cleanup_job / dqa_patient_delete_propagation_job  ◄  (operator, dry_run first)
@@ -183,8 +186,10 @@ ops:
 
 `dry_run: true` reports `would_soft_delete` per table and makes no changes. Unlike
 the replay, this asset does **not** re-check — confirm afterwards by re-running the
-`fhir_server_reconciliation` check (or `dqa_fhir_weekly_job`); `stale_in_flat`
-should drop to 0.
+`fhir_server_reconciliation` check, or `sof_view_reconciliation` for a child-grain
+table (or `dqa_fhir_weekly_job`). `stale_in_flat` of `fhir_server_reconciliation` and
+`stale_parent_deleted` of `sof_view_reconciliation` should drop to 0; the cleanup does
+not touch `stale_child_gone`.
 
 Soft-delete is reversible (`dw_is_deleted = 0`). Consumers of `fhir.Encounter` /
 `fhir.Encounter_Location` must filter `dw_is_deleted` (or join to the active parent),
@@ -238,7 +243,16 @@ Fixes all three findings of `source_archive_reconciliation` for an arc source wi
 | `source_archive_reconciliation_vanished` | `vanished_not_marked_deleted` |
 | `source_archive_reconciliation_present_but_marked_deleted` | `present_but_marked_deleted` |
 
-One run handles one entity. It looks the pending keys up in the source and in arc
+One run handles one entity. For a source with `ArchiveSource.auto_remediation`
+(MySupply) the sensor `dqa_arc_mysupply_remediation_after_check` runs it for every
+entity after the weekly check: when a `dqa_arc_mysupply_weekly_job` run that
+`dqa_arc_mysupply_after_archive` started succeeds, it requests one
+`dqa_arc_remediation_job` run per entity, with replay and soft-delete and no dry run.
+A failed check run, one you start by hand, or a re-execution of a check run triggers
+nothing: the keys stay pending for the next week, unless you run the remediation by
+hand (`dry_run: true` first). IFDB is operator-triggered only.
+
+Each run looks the pending keys up in the source and in arc
 **now**, in IN-list chunks (`ArchiveSource.in_list_chunk_size`), and never copies the
 whole source:
 
@@ -257,15 +271,27 @@ whole source:
 - a key whose state changed since the check is marked `resolved` without being
   touched.
 
-The run refuses before anything changes when:
+The run refuses when:
 
-- the queue holds an `overflow` marker for the entity: the check found more keys of
-  one kind than the capture guard (`DQA_REMEDIATION_MAX_KEYS`, default 100 000)
-  allows, so the queue is incomplete. Investigate the gap; to queue the keys anyway,
-  rerun the entity's check with a higher `max_keys` in its run config.
-- the source table has no rows, which would send every queued key to soft-delete.
+- (before anything changes) the queue holds an `overflow` marker for the entity: the
+  check found more keys of one kind than the capture guard
+  (`DQA_REMEDIATION_MAX_KEYS`, default 100 000) allows, so the queue is incomplete.
+  Investigate the gap; to queue the keys anyway, rerun the entity's check with a
+  higher `max_keys` in its run config.
+- (before anything changes) the source table has no rows, which would send every
+  queued key to soft-delete.
+- another active run (from the last 24 hours, in any code location) writes the
+  entity's `ext_*`/`arc_*` replay assets, e.g. `erp_daily_dfm_job` or
+  `mysupply_archive_job`, or remediates the same entity. The run checks this before
+  its first change and again before each replay chunk, and stops before the next
+  change. Its own replay chunks do not count. A full-load entity has no replay
+  assets, so for it only a remediation of the same entity counts.
 
-Review the dry run's `to_replay` and `to_soft_delete` counts before executing.
+Every refusal fails the run with the reason in its log; the keys it has not yet
+handled stay pending. When the check finds 0 keys of a kind, it clears that kind's
+`overflow` marker, so a drained backlog does not keep the automatic run failing.
+
+Before a manual run, review the dry run's `to_replay` and `to_soft_delete` counts.
 
 ```yaml
 ops:
@@ -284,6 +310,7 @@ deleted (`DELETED = 1`) reaches FHIR through the normal delta. A row hard-delete
 is soft-deleted only in the archive (`dw_is_deleted = 1`, while `DELETED` stays 0), and
 that does not reach FHIR on its own: the FHIR transforms (e.g. Encounter, EpisodeOfCare)
 take the delete status from `DELETED`.
-Don't run this concurrently with the
-source's daily job (`ifdb_dfm_daily_job` or `erp_daily_dfm_job`): both write the
-entity's ext/arc tables.
+The source's daily job (`ifdb_dfm_daily_job` or `erp_daily_dfm_job`) writes the
+entity's ext/arc tables too. The run refuses while it is active (for a full-load
+entity, see above), but the daily job does not wait for a remediation that is already
+running, so start a manual run outside the daily job's window.

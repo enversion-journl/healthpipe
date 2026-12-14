@@ -15,13 +15,17 @@ ended and which job it was.
 replaced without the reader noticing. A failed run writes nothing, so the reader
 waits for the next success.
 
+The reader builds on ``dim.Dato``, whose relative columns ``dim_dato_daily_job``
+refreshes at midnight. The marker therefore waits until that job has succeeded
+for the day the reader serves: the day after, for a run that ends in the evening.
+
 A plain sensor rather than a run-status sensor: a run-status sensor advances its
 cursor past a run even when the evaluation raises, so one failed write would
 lose that night's marker. Here the cursor holds the run id last written and only
 moves after the write commits, so a failed write is retried on the next tick.
 """
 
-from datetime import UTC, datetime
+from datetime import UTC, date, datetime, timedelta
 
 import dagster as dg
 from core.resources import MSSQLResource
@@ -29,6 +33,7 @@ from dagster._core.definitions.unresolved_asset_job_definition import (
     UnresolvedAssetJobDefinition,
 )
 from schedules.schedule_default_status import get_sensor_default_status
+from utils.business_time import DW_TIMEZONE
 
 SENSOR_NAME = "completion_marker_sensor"
 MARKER_TABLE = "[meta].[CompletionMarker]"
@@ -74,8 +79,37 @@ def run_end_utc(record) -> datetime:
     return datetime.fromtimestamp(record.end_time, UTC).replace(tzinfo=None)
 
 
-def evaluate(context, *, job_name: str, marker_name: str, mssql: MSSQLResource):
-    """Write the marker for the latest successful run of ``job_name`` once."""
+def dato_refresh_date(end_time: float, night_start_hour: int) -> date:
+    """The Europe/Copenhagen date dim.Dato must be refreshed for: the next day when
+    the run ended at or after ``night_start_hour``, else the day it ended."""
+    ended = datetime.fromtimestamp(end_time, DW_TIMEZONE)
+    if ended.hour >= night_start_hour:
+        return ended.date() + timedelta(days=1)
+    return ended.date()
+
+
+def dato_refreshed_for(instance: dg.DagsterInstance, dato_job_name: str, day: date) -> bool:
+    """True if the latest successful run of ``dato_job_name`` started on ``day`` or later."""
+    records = instance.get_run_records(
+        filters=dg.RunsFilter(job_name=dato_job_name, statuses=[dg.DagsterRunStatus.SUCCESS]),
+        limit=1,
+    )
+    if not records or not records[0].start_time:
+        return False
+    return datetime.fromtimestamp(records[0].start_time, DW_TIMEZONE).date() >= day
+
+
+def evaluate(
+    context,
+    *,
+    job_name: str,
+    marker_name: str,
+    dato_job_name: str,
+    night_start_hour: int,
+    mssql: MSSQLResource,
+):
+    """Write the marker for the latest successful run of ``job_name`` once, after
+    ``dato_job_name`` has refreshed dim.Dato for the day the reader serves."""
     records = context.instance.get_run_records(
         filters=dg.RunsFilter(job_name=job_name, statuses=[dg.DagsterRunStatus.SUCCESS]),
         limit=1,
@@ -91,6 +125,13 @@ def evaluate(context, *, job_name: str, marker_name: str, mssql: MSSQLResource):
             f"{SENSOR_NAME}: marker '{marker_name}' already points at {job_name} run {run_id}."
         )
 
+    refresh_date = dato_refresh_date(record.end_time, night_start_hour)
+    if not dato_refreshed_for(context.instance, dato_job_name, refresh_date):
+        return dg.SkipReason(
+            f"{SENSOR_NAME}: {job_name} run {run_id} waits for {dato_job_name} to "
+            f"refresh dim.Dato for {refresh_date}."
+        )
+
     write_marker(mssql, marker_name, run_end_utc(record), job_name, run_id)
     context.update_cursor(run_id)
     context.log.info(f"{SENSOR_NAME}: marker '{marker_name}' set for {job_name} run {run_id}.")
@@ -100,8 +141,14 @@ def evaluate(context, *, job_name: str, marker_name: str, mssql: MSSQLResource):
 def build_completion_marker_sensor(
     monitored_job: dg.JobDefinition | UnresolvedAssetJobDefinition,
     marker_name: str,
+    dato_job: dg.JobDefinition | UnresolvedAssetJobDefinition,
+    night_start_hour: int,
 ) -> dg.SensorDefinition:
-    """Build the sensor against the postfixed job, so it reads the deployed job's runs."""
+    """Build the sensor against the postfixed jobs, so it reads the deployed jobs' runs.
+
+    A monitored run that ends at or after ``night_start_hour`` (Europe/Copenhagen)
+    waits for the next day's ``dato_job`` run.
+    """
 
     @dg.sensor(
         name=SENSOR_NAME,
@@ -110,7 +157,8 @@ def build_completion_marker_sensor(
         description=(
             f"After each {monitored_job.name} SUCCESS: set marker '{marker_name}' in "
             f"{MARKER_TABLE} on staging, which the datamart code location polls "
-            f"to start its own load."
+            f"to start its own load. Waits until {dato_job.name} has refreshed dim.Dato: "
+            f"for the next day when the run ended at {night_start_hour}:00 or later."
         ),
     )
     def completion_marker_sensor(
@@ -121,6 +169,8 @@ def build_completion_marker_sensor(
             context,
             job_name=monitored_job.name,
             marker_name=marker_name,
+            dato_job_name=dato_job.name,
+            night_start_hour=night_start_hour,
             mssql=mssql_target_staging,
         )
 
@@ -132,6 +182,8 @@ __all__ = [
     "MARKER_TABLE",
     "SENSOR_NAME",
     "build_completion_marker_sensor",
+    "dato_refresh_date",
+    "dato_refreshed_for",
     "evaluate",
     "write_marker",
 ]

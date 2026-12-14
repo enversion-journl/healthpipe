@@ -33,7 +33,6 @@ from adhoc.sfi_genkoersel_nulstilling import (
     pg_truncate_statement,
     sfi_genkoersel_nulstilling,
 )
-from definitions import defs
 
 pytestmark = pytest.mark.unit
 
@@ -48,14 +47,6 @@ FREMMEDE_SPOR = (
     "appointment",
     "careplan",
 )
-
-
-def test_aidbox_arbejdsliste_er_grund_plus_history():
-    liste = aidbox_arbejdsliste()
-    assert len(liste) == 2 * len(AIDBOX_RESSOURCETABELLER)
-    for t in AIDBOX_RESSOURCETABELLER:
-        assert t in liste
-        assert f"{t}_history" in liste
 
 
 def test_truncate_statement_citerer_og_udelader_cascade():
@@ -77,20 +68,13 @@ def test_allowlist_daekker_praecis_aidbox_tabellerne():
     assert "urn:source:ifdb:sengeenhed_kapacitet" in IDENTIFIER_ALLOWLIST["observation"]
 
 
-def test_dfmstate_where_rammer_begge_scopes_og_alle_poster():
-    where = dfmstate_where()
+@pytest.mark.parametrize("kun_sof", [False, True])
+def test_dfmstate_where_rammer_begge_scopes_og_kun_sof_freder_de_seedbare_poster(kun_sof):
+    where = dfmstate_where(kun_sof=kun_sof)
     assert "N'staging'" in where
     # DSO-syncens vandmærker bor i stagings DFMState under scope 'dso' —
     # overlever de, ser DSO-synken de genopbyggede rækker som allerede synkede.
     assert "[scope] = N'dso'" in where
-    for navn in FHIR_SERVER_CHECKPOINTS:
-        assert f"N'{navn}'" in where
-    for navn in FHIR_SERVER_CHECKPOINTS_UDEN_SEED:
-        assert f"N'{navn}'" in where
-    # ServiceRequest er med som leverandør af condition-tabellens femte
-    # diagnosevej — glemmes dens full_load, redder det slettede checkpoint
-    # genopbygningen ved næste delta.
-    assert "N'ServiceRequest'" in where
     for navn in FLADE_FAMILIETABELLER:
         assert f"N'{navn}'" in where
     # Et tømt SFI-lager uden checkpoint genopbygges ved næste refresh.
@@ -98,23 +82,20 @@ def test_dfmstate_where_rammer_begge_scopes_og_alle_poster():
         f"[scope] = N'sfi_store' AND [schema_name] = N'fhir' AND [table_name] = N'{SFI_STORE_TABEL}'"
         in where
     )
-    assert "Patient" not in where
-    assert "Encounter" not in where
-
-
-def test_dfmstate_where_kun_sof_freder_de_seedbare_fhir_server_poster():
-    # Ved seeding slettes SOF- og DSO-rækkerne; de seedbare fhir_server-rækker
-    # MERGE's til seed-værdien, så der aldrig findes et vindue uden checkpoint.
-    where = dfmstate_where(kun_sof=True)
-    for navn in FLADE_FAMILIETABELLER:
-        assert f"N'{navn}'" in where
-    assert "[scope] = N'dso'" in where
-    for navn in FHIR_SERVER_CHECKPOINTS:
-        assert f"N'{navn}'" not in where
     # Kapacitets-checkpointet er ikke vores spor og seedes aldrig: observation-
     # tabellen tømmes med, så sporet skal læse hele sit arkiv igen.
     for navn in FHIR_SERVER_CHECKPOINTS_UDEN_SEED:
         assert f"N'{navn}'" in where
+    # Ved seeding (kun_sof) MERGE's de seedbare fhir_server-rækker til seed-værdien
+    # i stedet for at slettes, så der aldrig findes et vindue uden checkpoint.
+    for navn in FHIR_SERVER_CHECKPOINTS:
+        assert (f"N'{navn}'" in where) is not kun_sof
+    # ServiceRequest er med som leverandør af condition-tabellens femte
+    # diagnosevej — glemmes dens full_load, redder det slettede checkpoint
+    # genopbygningen ved næste delta.
+    assert ("N'ServiceRequest'" in where) is not kun_sof
+    assert "Patient" not in where
+    assert "Encounter" not in where
 
 
 def test_uden_seed_posterne_er_ikke_blandt_de_seedbare():
@@ -154,9 +135,3 @@ def test_server_pind_skelner_miljoeer():
 
     # Korrekt pind passerer, uafhængigt af store/små bogstaver.
     _kraev_server_pind(log, {"staging": "devsrv1", "dso": "DEVSRV2"}, identiteter, dry_run=False)
-
-
-def test_asset_er_registreret_i_definitions():
-    graph = defs.resolve_asset_graph()
-    noegler = {key.to_user_string() for key in graph.get_all_asset_keys()}
-    assert any("sfi_genkoersel_nulstilling" in noegle for noegle in noegler)

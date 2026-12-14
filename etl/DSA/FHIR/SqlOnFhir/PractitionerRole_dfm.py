@@ -16,7 +16,6 @@ from DSA.FHIR.utils.sql_on_fhir.sof_dfm_factory import create_sof_dfm_asset
 sof_practitioner_role_dfm = create_sof_dfm_asset(
     asset_name="sof_practitioner_role_dfm",
     config_key="practitionerrole_view",
-    checkpoint_resource="PractitionerRole",
     deps=["fhir_sof_infrastructure", "fhir_server_practitioner_role_dfm"],
     # See Practitioner_dfm.py for why this is not in the shared fhir_sof_dfm.
     group_name="fhir_practitioner_sof",

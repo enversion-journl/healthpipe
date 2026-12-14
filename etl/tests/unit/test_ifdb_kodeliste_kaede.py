@@ -6,136 +6,17 @@
 
 """Kodeteksten staar i kodesystemet; koden bliver paa raekken og baerer joinet.
 
-Kaeden skal hænge sammen i alle led: byggeren laeser feltet, projektionen
-udelader teksten men beholder koden, tabellen har ingen tekstkolonne, og
-vw_fhir joiner teksten paa igen under sit oprindelige navn. Ét led alene er
-ikke nok — udelades teksten uden joinet, bliver aftagerfladen tavst fattigere.
+Her testes byggeren, der hoester kodelisterne fra arkivet, og at kodesystemet
+synkroniseres til DSO.
 """
 
-import json
-import re
-from pathlib import Path
-
 import pytest
-import yaml
 from DSA.CodeSystem.ifdb.ifdb import (
-    CODESYSTEM_NAVN,
     KODELISTE_FELTER,
     byg_ifdb_kodelister,
 )
-from DSA.CodeSystem.utils import codesystem_table_name
-from tests.utils.ddl_text import read_ddl
-
-ETL = Path(__file__).resolve().parents[2]
-VIEWS = ETL / "DSA/FHIR/SqlOnFhir/view_definitions"
-VW = (ETL / "infrastructure/ddl/views/fhir/01_vw_fhir.sql").read_text()
-DDL = (ETL / "infrastructure/ddl/tables/fhir/01_tables.sql").read_text()
-MIGRATION = (
-    ETL / "infrastructure/ddl/migrations/20260918_fhir_kodetekster_til_kodesystem.sql"
-).read_text()
 
 pytestmark = pytest.mark.unit
-
-# (kildefelt, flad tabel, view, kodekolonne der bliver, tekstkolonne der forsvinder)
-LOEFTEDE = (
-    ("STATUS_KODE", "ServiceRequest", "servicerequest", "status_kode", "status_kodetekst"),
-    (
-        "HENVISNINGSMAADE_KODE",
-        "ServiceRequest",
-        "servicerequest",
-        "henvisningsmaade_kode",
-        "henvisningsmaade_kodetekst",
-    ),
-    (
-        "INDKALDELSESPRIORIT_KODE",
-        "ServiceRequest",
-        "servicerequest",
-        "prioritet_kode",
-        "prioritet_kodetekst",
-    ),
-    (
-        "HENVIST_TIL_MUNI_KODE",
-        "ServiceRequest",
-        "servicerequest",
-        "henvist_til_muni_kode",
-        "henvist_til_muni_kodetekst",
-    ),
-    (
-        "INDICATION_OF_SIDE_CODE",
-        "Procedure",
-        "procedure",
-        "body_site_code",
-        "body_site_display",
-    ),
-    (
-        "STAFF_CATEGORY_CODE",
-        "Procedure",
-        "procedure",
-        "staff_category_code",
-        "staff_category_text",
-    ),
-)
-
-
-def _view_kolonner(navn: str) -> set[str]:
-    view = json.loads((VIEWS / f"{navn}_view.json").read_text())
-    return {c["name"] for del_ in view["select"] for c in del_.get("column", [])}
-
-
-def _tabel_blok(tabel: str) -> str:
-    start = DDL.index(f"CREATE TABLE [fhir].[{tabel}]")
-    return DDL[start : DDL.index("GO", start)]
-
-
-def _vw_blok(tabel: str) -> str:
-    start = VW.index(f"CREATE OR ALTER VIEW [vw_fhir].[{tabel}]")
-    return VW[start : VW.index("\nGO", start)]
-
-
-@pytest.mark.parametrize("kildefelt,tabel,view,kodekolonne,tekstkolonne", LOEFTEDE)
-def test_teksten_er_loeftet_og_koden_bliver(kildefelt, tabel, view, kodekolonne, tekstkolonne):
-    kolonner = _view_kolonner(view)
-    assert tekstkolonne not in kolonner, "projektionen maa ikke skrive teksten ud igen"
-    assert kodekolonne in kolonner, "koden er joinets noegle og skal blive"
-    blok = _tabel_blok(tabel)
-    assert f"[{tekstkolonne}]" not in blok
-    assert f"[{kodekolonne}]" in blok
-    assert kildefelt in {kode for _, kode, _ in KODELISTE_FELTER}
-
-
-@pytest.mark.parametrize("kildefelt,tabel,view,kodekolonne,tekstkolonne", LOEFTEDE)
-def test_vw_fhir_joiner_teksten_paa_igen(kildefelt, tabel, view, kodekolonne, tekstkolonne):
-    blok = _vw_blok(tabel)
-    assert f"AS [{tekstkolonne}]" in blok, "aftageren skal se kolonnen under samme navn"
-    alias = re.search(
-        rf"\[codesystem\]\.\[IFDBConcept\] AS (\w+)\s*\n\s*ON \1\.\[code\] = \w+\.\[{kodekolonne}\]",
-        blok,
-    )
-    assert alias, f"mangler join paa {kodekolonne}"
-    # Teksten skal komme fra netop det join, ikke fra et vilkaarligt andet.
-    assert re.search(
-        rf"{alias.group(1)}\.\[display\]\s+AS \[{tekstkolonne}\]", blok
-    ), f"{tekstkolonne} hentes ikke fra joinet paa {kodekolonne}"
-
-
-def test_migrationen_fjerner_praecis_de_loeftede_kolonner():
-    droppede = set(re.findall(r"DROP COLUMN \[(\w+)\];", MIGRATION))
-    assert droppede == {t for *_, t in LOEFTEDE}
-
-
-def test_lineage_beskriver_ikke_de_fjernede_kolonner():
-    for fil, tabel in (
-        ("fhir_servicerequest.yml", "ServiceRequest"),
-        ("fhir_procedure.yml", "Procedure"),
-    ):
-        kolonner = yaml.safe_load((ETL / "data_lineage/fhir" / fil).read_text())["dso_lineage"][
-            "Columns"
-        ]
-        for _, t, _, kode, tekst in LOEFTEDE:
-            if t != tabel:
-                continue
-            assert tekst not in kolonner
-            assert kode in kolonner
 
 
 def test_byggeren_udleder_listenavnet_af_koden():
@@ -163,16 +44,6 @@ def test_byggeren_afviser_en_kode_med_flere_tekster():
         {"arc.ifdb_henvisning.STATUS_KODE": [("a.b.C", "Første ordlyd", 2)]}
     )
     assert flertydige == ["arc.ifdb_henvisning.STATUS_KODE"]
-
-
-def test_kodesystemets_navn_peger_paa_de_tabeller_ddl_opretter():
-    # Navnet slaas op i et register; en manglende nøgle opdages ellers foerst,
-    # naar assettet koerer mod databasen.
-    ddl = read_ddl(ETL / "infrastructure/ddl/tables/codesystem/01_codesystem_tables.sql")
-    for kind in ("concept", "properties"):
-        tabel = codesystem_table_name(CODESYSTEM_NAVN, kind)
-        assert re.search(rf"CREATE TABLE codesystem\.{tabel}\b", ddl), f"DDL opretter ikke {tabel}"
-    assert codesystem_table_name(CODESYSTEM_NAVN, "concept") == "IFDBConcept"
 
 
 def test_kodesystemet_synkroniseres_til_dso():

@@ -47,6 +47,7 @@ Reference Resolution:
     - EpisodeOfCare (extension.valueReference) - optional
 """
 
+from collections.abc import Sequence
 from typing import Any
 
 import dagster as dg
@@ -69,22 +70,27 @@ from DSA.FHIR.utils.ifdb.posting_config import (
     TAG_CHUNK_SIZE,
     TAG_MAX_WORKERS,
 )
-from DSA.FHIR.utils.ifdb.ris_ydelse_xml import (
-    extract_ris_services_from_xml,
+from DSA.FHIR.utils.ifdb.ris_ydelse_archive import (
+    XML_UNPACK_ASSET,
+    load_ris_xml_from_archive,
+    ris_xml_unpack_bound,
 )
-from DSA.FHIR.utils.ifdb.ris_ydelse_xml import (
-    str_or_none as _str_or_none,
+from DSA.FHIR.utils.ifdb.transforms import (
+    ifdb_datetime_to_fhir,
+    normalize_oracle_id,
 )
 from DSA.FHIR.utils.ifdb.transforms import is_true_flag as _is_true_flag
-from DSA.FHIR.utils.ifdb.transforms import (
-    normalize_oracle_id,
-    parse_clob_datetime_safe,
-)
+from DSA.FHIR.utils.ifdb.xml_archive_guard import capped_read_bound
 from DSA.FHIR.utils.ifdb.xml_child_reconcile import FAMILY_RIS_PROCEDURE, reconcile_ris_xml_children
 from DSA.FHIR.utils.reference_resolver import (
     NestedReferenceFieldConfig,
     ReferenceFieldConfig,
     ResolveValuesFn,
+)
+from DSI.oracle.ifdb_xml.read_switch import RIS_YDELSE, reads_archive
+from DSI.oracle.ifdb_xml.ris_ydelse_codec import InlineRisYdelseXml, RisYdelseXml
+from DSI.oracle.ifdb_xml.ris_ydelse_parser import (
+    str_or_none as _str_or_none,
 )
 from fhir.resources.R4B.codeableconcept import CodeableConcept
 from fhir.resources.R4B.coding import Coding
@@ -244,15 +250,15 @@ def _build_ris_source_meta_extensions(
     _add("type", row_dict.get("TYPE"))
     _add("rtee", row_dict.get("RTEE"))
 
-    opdateret = parse_clob_datetime_safe(row_dict.get("OPDATERET_TID"))
+    opdateret = ifdb_datetime_to_fhir(row_dict.get("OPDATERET_TID"))
     if opdateret:
         parts.append(Extension.construct(url="opdateretTid", valueString=opdateret))
 
-    period_start = parse_clob_datetime_safe(row_dict.get("PERIOD_START"))
+    period_start = ifdb_datetime_to_fhir(row_dict.get("PERIOD_START"))
     if period_start:
         parts.append(Extension.construct(url="periodStart", valueString=period_start))
 
-    period_end = parse_clob_datetime_safe(row_dict.get("PERIOD_END"))
+    period_end = ifdb_datetime_to_fhir(row_dict.get("PERIOD_END"))
     if period_end:
         parts.append(Extension.construct(url="periodEnd", valueString=period_end))
 
@@ -311,6 +317,7 @@ def _transform_ris_ydelse_to_fhir(
     *,
     strict_source_validation: bool = False,
     skipped_total: dict[str, int] | None = None,
+    ris_xml: Sequence[RisYdelseXml | InlineRisYdelseXml] | None = None,
 ) -> list[Procedure]:
     """Transform RIS_YDELSE rows to FHIR Procedure resources.
 
@@ -322,11 +329,17 @@ def _transform_ris_ydelse_to_fhir(
 
     ``skipped_total`` akkumulerer på tværs af batches, så asset'et kan lægge
     tallene i sin metadata. Uden den tælles der stadig, bare kun pr. batch.
+
+    ``ris_xml`` er den udpakkede XML pr. række (samme rækkefølge som ``rows``),
+    læst fra arkivet, når læsekontakten står på archive. Uden den parses rækkens
+    XML her; resultatet er det samme.
     """
+    if ris_xml is not None and len(ris_xml) != len(rows):
+        raise ValueError(f"ris_xml has {len(ris_xml)} records for {len(rows)} rows")
     procedures: list[Procedure] = []
     skipped_states: dict[str, int] = {}
 
-    for row_dict in rows:
+    for idx, row_dict in enumerate(rows):
         # Normalize OBJEKT_ID up front: Oracle NUMBER columns arrive as floats,
         # and the raw value feeds both the Procedure identifier and the
         # ServiceRequest basedOn key. The ServiceRequest pipeline normalizes the
@@ -357,8 +370,8 @@ def _transform_ris_ydelse_to_fhir(
             continue
 
         # One RIS row may contain multiple procedure groups in XML.
-        service_groups = extract_ris_services_from_xml(
-            xml_raw,
+        xml_source = ris_xml[idx] if ris_xml is not None else InlineRisYdelseXml(xml_raw)
+        service_groups = xml_source.services(
             objekt_id=objekt_id,
             context=context,
             strict_source_validation=strict_source_validation,
@@ -404,8 +417,8 @@ def _transform_ris_ydelse_to_fhir(
                 ]
             )
 
-            p_start = parse_clob_datetime_safe(row_dict.get("PERIOD_START"))
-            p_end = parse_clob_datetime_safe(row_dict.get("PERIOD_END"))
+            p_start = ifdb_datetime_to_fhir(row_dict.get("PERIOD_START"))
+            p_end = ifdb_datetime_to_fhir(row_dict.get("PERIOD_END"))
             performed_dt = None
             performed_period = None
             if p_start or p_end:
@@ -414,7 +427,7 @@ def _transform_ris_ydelse_to_fhir(
                     end=p_end or None,
                 )
             else:
-                performed_dt = parse_clob_datetime_safe(udfoert_tidspunkt)
+                performed_dt = ifdb_datetime_to_fhir(udfoert_tidspunkt)
 
             extensions: list[Extension] = []
 
@@ -433,7 +446,7 @@ def _transform_ris_ydelse_to_fhir(
                     )
                 )
 
-            modtidspunkt_dt = parse_clob_datetime_safe(modtidspunkt)
+            modtidspunkt_dt = ifdb_datetime_to_fhir(modtidspunkt)
             if modtidspunkt_dt:
                 extensions.append(
                     Extension.construct(url=EXTENSION_MODTIDSPUNKT, valueDateTime=modtidspunkt_dt)
@@ -645,6 +658,7 @@ def _post_ris_ydelse_to_fhir(
     compute_kind="fhir",
     deps=[
         "arc_ris_ydelse_ifdb",
+        XML_UNPACK_ASSET,
         "fhir_server_patient_dfm",
         "fhir_server_encounter_dfm",
         "fhir_server_eoc_dfm",
@@ -689,8 +703,16 @@ def fhir_server_procedure_ris_ydelse_dfm(
     try:
         # include_deleted=True so deleted RIS-ydelser are tomb-stoned (isDeleted
         # extension updated) rather than left active.
+        # With the read switch on archive, the parsed XML comes from the unpacked
+        # archive and a delta read never goes past the unpack checkpoint.
+        read_archive = reads_archive(dfm, RIS_YDELSE)
+        unpack_bound = ris_xml_unpack_bound(dfm, config, read_archive)
         query = build_fhir_archive_query(
-            "arc.ifdb_ris_ydelse", run_ctx.checkpoint, config, include_deleted=True
+            "arc.ifdb_ris_ydelse",
+            run_ctx.checkpoint,
+            config,
+            include_deleted=True,
+            delta_upper_bound=unpack_bound,
         )
         context.log.info(f"Querying arc.ifdb_ris_ydelse (mode={config.mode})")
 
@@ -717,10 +739,16 @@ def fhir_server_procedure_ris_ydelse_dfm(
                         f"(total so far: {total_fetched})"
                     )
 
+                    ris_xml = (
+                        load_ris_xml_from_archive(batch, mssql_target_staging)
+                        if read_archive
+                        else None
+                    )
                     procedures = _transform_ris_ydelse_to_fhir(
                         batch,
                         context,
                         skipped_total=skipped_total,
+                        ris_xml=ris_xml,
                     )
                     if procedures:
                         _post_ris_ydelse_to_fhir(
@@ -742,6 +770,11 @@ def fhir_server_procedure_ris_ydelse_dfm(
                         rows=batch,
                         procedures=procedures,
                         logger=context.log,
+                        malformed=(
+                            [record.is_malformed for record in ris_xml]
+                            if ris_xml is not None
+                            else None
+                        ),
                     )
             finally:
                 cursor.close()
@@ -751,7 +784,12 @@ def fhir_server_procedure_ris_ydelse_dfm(
         )
 
         new_checkpoint = advance_fhir_checkpoint(
-            dfm, run_ctx, "Procedure_RisYdelse", config, total_fetched
+            dfm,
+            run_ctx,
+            "Procedure_RisYdelse",
+            config,
+            total_fetched,
+            read_bound=capped_read_bound(run_ctx.started_at, unpack_bound, run_ctx.checkpoint),
         )
 
         dfm.complete_dfm_run(

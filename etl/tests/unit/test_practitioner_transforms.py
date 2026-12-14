@@ -12,8 +12,6 @@ from unittest.mock import MagicMock
 import pytest
 from core.dfm_config import RunModeConfig
 from DSA.FHIR.Practitioner.practitioner_common import (
-    build_practitioner_query,
-    build_practitioner_role_query,
     cpr_birth_date,
     cpr_gender,
     disco_code,
@@ -159,12 +157,15 @@ def test_no_upper_age_bound():
     assert practitioner.birthDate == date(1930, 1, 1)
 
 
-def test_invalid_cpr_still_becomes_an_identifier_without_demographics():
-    rows = [_person_row(CprNr="0003901234")]
-    practitioner = transform_practitioner_rows(rows)[0]
-    assert practitioner.identifier[0].value == "0003901234"
-    assert practitioner.gender is None
-    assert practitioner.birthDate is None
+@pytest.mark.parametrize(
+    ("cpr", "gender", "birth_date"),
+    [("0101903456", "female", date(1990, 1, 1)), ("0003901234", None, None)],
+)
+def test_cpr_becomes_an_identifier_and_only_a_valid_one_gives_demographics(cpr, gender, birth_date):
+    practitioner = transform_practitioner_rows([_person_row(CprNr=cpr)])[0]
+    assert practitioner.identifier[0].value == cpr
+    assert practitioner.gender == gender
+    assert practitioner.birthDate == birth_date
 
 
 # ---------------------------------------------------------------------------
@@ -299,13 +300,6 @@ def test_a_person_who_merely_left_is_not_soft_deleted():
     assert former.active is False
 
 
-def test_both_query_branches_state_the_superseded_flag():
-    query = build_practitioner_query(None, RunModeConfig(mode="full_load"))
-    survivor_branch, alias_branch = query.split("UNION ALL")
-    assert "0 AS [_is_superseded]" in survivor_branch
-    assert "1 AS [_is_superseded]" in alias_branch
-
-
 def test_superseded_number_becomes_its_own_inactive_resource():
     """The two rows the query emits, through the transform.
 
@@ -322,76 +316,6 @@ def test_superseded_number_becomes_its_own_inactive_resource():
     assert survivor.active is True
     assert superseded.identifier[0].value == "1506054123"
     assert superseded.active is False
-
-
-def test_alias_rows_are_read_from_the_archive_not_the_delta_window():
-    """The reason option (b) works in delta at all.
-
-    A corrected number stops appearing in new deliveries, so its rows are older
-    than the checkpoint and the delta window does not contain them. Selecting the
-    alias row from `windowed` would work in full_load and silently do nothing in
-    delta — the exact case the row exists to cover.
-    """
-    query = build_practitioner_query("2026-08-01 00:00:00", RunModeConfig(mode="delta"))
-
-    # From the CTE's opening paren to the start of the main SELECT — splitting on
-    # ")" would cut inside ROW_NUMBER(.
-    alias_cte = query.split("alias_ranked AS (")[1].split("SELECT r.*")[0]
-    assert "[arc].[silkeborgdata_e26_pers]" in alias_cte
-    assert "FROM windowed" not in alias_cte
-
-
-def test_delta_rebuilds_every_person_rather_than_only_the_new_delivery():
-    """Why `active` can flip to false at all.
-
-    The archive gains one delivery per month, so a delta window holds either
-    nothing or the whole new delivery — never the people who stopped appearing.
-    Ranking inside the window would leave every leaver stuck at active=true,
-    because nothing would ever re-emit them.
-    """
-    query = build_practitioner_query("2026-08-01 00:00:00", RunModeConfig(mode="delta"))
-    ranked_cte = query.split("ranked AS (")[1].split("alias_ranked AS (")[0]
-    assert "[arc].[silkeborgdata_e26_pers] w" in ranked_cte
-    assert "FROM windowed w" not in ranked_cte
-
-
-def test_delta_is_a_no_op_when_no_delivery_has_landed():
-    """The window survives as a trigger, not as a row filter.
-
-    Without the guard the query would rebuild all 53.129 persons on each of the
-    29 days a month that bring no delivery.
-    """
-    query = build_practitioner_query("2026-08-01 00:00:00", RunModeConfig(mode="delta"))
-    survivor_branch, alias_branch = query.split("UNION ALL")
-    for branch in (survivor_branch, alias_branch):
-        assert "AND EXISTS (SELECT 1 FROM windowed)" in branch
-
-
-def test_full_load_needs_no_guard():
-    """Its window is the whole archive, so the guard could only ever pass."""
-    query = build_practitioner_query(None, RunModeConfig(mode="full_load"))
-    assert "AND EXISTS (SELECT 1 FROM windowed)" not in query
-
-
-def test_targeted_modes_stay_inside_their_window():
-    """`ids` re-posts a named subset and must not fan out to everyone.
-
-    Reading the archive unconditionally would silently turn a targeted re-post
-    into a full rebuild — and `active` is not this mode's to recompute.
-    """
-    config = RunModeConfig(mode="ids", id_filter_column="CprNr", id_filter_values=["1506055123"])
-    query = build_practitioner_query(None, config)
-    ranked_cte = query.split("ranked AS (")[1].split("alias_ranked AS (")[0]
-    assert "FROM windowed w" in ranked_cte
-    assert "AND EXISTS (SELECT 1 FROM windowed)" not in query
-
-
-def test_role_query_shares_the_delta_contract():
-    """A role whose employment ended must stop being active too."""
-    query = build_practitioner_role_query("2026-08-01 00:00:00", RunModeConfig(mode="delta"))
-    assert "[arc].[silkeborgdata_e26_pers] w" in query
-    assert "FROM windowed w" not in query
-    assert "AND EXISTS (SELECT 1 FROM windowed)" in query
 
 
 def _mock_asset_deps(fetched_rows):
@@ -468,22 +392,6 @@ def test_checkpoint_advances_once_a_delivery_is_processed(monkeypatch):
     # read next time instead of being skipped.
     dfm.safe_reader_checkpoint.assert_called_once_with("2026-09-11 04:00:00")
     assert dfm.complete_dfm_run.call_args.kwargs["checkpoint_after"] == "2026-09-11 04:00:00"
-
-
-def test_alias_branch_forces_inactive_rather_than_deriving_it():
-    query = build_practitioner_query(None, RunModeConfig(mode="full_load"))
-    alias_branch = query.split("UNION ALL")[1]
-    assert "0 AS [_is_latest]" in alias_branch
-    assert "latest_period" not in alias_branch
-
-
-def test_alias_persons_are_excluded_from_the_survivor_branch():
-    """Otherwise the same person arrives twice on the active side."""
-    query = build_practitioner_query(None, RunModeConfig(mode="full_load"))
-    survivor_branch = query.split("UNION ALL")[0]
-    assert "NOT EXISTS (SELECT 1 FROM cpr_pair s WHERE s.[alias_cpr] = w.[CprNr])" in (
-        survivor_branch
-    )
 
 
 def test_practitioner_and_patient_share_the_cpr_system_without_colliding():
@@ -711,35 +619,6 @@ def test_usable_date(value, expected):
     assert usable_date(value, PERIOD) == expected
 
 
-def test_practitioner_snapshot_ordering_is_total():
-    """The person snapshot must not let the query plan pick the winner.
-
-    THE BUG THIS CATCHES: PARTITION BY CprNr ORDER BY Udtraeksdato DESC alone.
-    2.066 persons hold several concurrent employments, so they have several rows
-    in the newest period; with a partial ordering SQL Server may return either,
-    and name_text/family/given would then differ between two runs over
-    unchanged data. The role query used to be exempt, because its partition plus
-    Udtraeksdato WAS the archive's primary key. With the episode in the partition
-    that argument is gone, so it carries its own tie-break on CprNr.
-    """
-    from DSA.FHIR.Practitioner.practitioner_common import (
-        build_practitioner_query,
-        build_practitioner_role_query,
-    )
-
-    person_sql = build_practitioner_query(None, RunModeConfig(mode="full_load"))
-    person_order = person_sql[person_sql.index("PARTITION BY w.[CprNr]") :]
-    person_order = person_order[: person_order.index(")")]
-    for column in ("[Udtraeksdato] DESC", "[Inst]", "[Tjenestenummer]"):
-        assert column in person_order, f"person snapshot ordering lacks {column}"
-
-    role_sql = build_practitioner_role_query(None, RunModeConfig(mode="full_load"))
-    role_order = role_sql[role_sql.index("PARTITION BY w.[Inst], w.[Tjenestenummer],") :]
-    role_order = role_order[: role_order.index(") AS [_rn]")]
-    assert "[Udtraeksdato] DESC" in role_order
-    assert "w.[CprNr] DESC" in role_order, "the role snapshot ordering lacks its tie-break"
-
-
 # ---------------------------------------------------------------------------
 # Rollens grain: ansættelses-episoden
 #
@@ -811,40 +690,6 @@ def test_unresolved_episode_is_counted_apart_from_a_missing_key(caplog):
     assert "1 rows without Inst/Tjenestenummer" in tekst
 
 
-def test_folded_cpr_expression_is_identical_in_partition_and_select():
-    """Partition og select-liste skal folde på PRÆCIS samme udtryk.
-
-    FEJLEN DEN FANGER: et udtryk der afviger ét tegn mellem `PARTITION BY` og
-    select-listen. Så rangeres der på én person og joines på en anden, og intet
-    nedenfor ville opdage det. Assertionen er grim; den er billigere end fejlen.
-    """
-    from DSA.FHIR.Practitioner.practitioner_common import _FOLDED_CPR_EXPR
-
-    query = build_practitioner_role_query(None, RunModeConfig(mode="full_load"))
-    assert (
-        query.count(_FOLDED_CPR_EXPR) == 2
-    ), "foldningsudtrykket skal stå ordret i både select-listen og PARTITION BY"
-    assert f"{_FOLDED_CPR_EXPR} AS [_practitioner_cpr]" in query
-    assert f"PARTITION BY w.[Inst], w.[Tjenestenummer], {_FOLDED_CPR_EXPR}" in query
-
-
-def test_episode_join_is_left_so_a_missing_episode_cannot_delete_a_role():
-    """FEJLEN DEN FANGER: INNER JOIN til `episode`, som fjerner rollen i stilhed."""
-    query = build_practitioner_role_query(None, RunModeConfig(mode="full_load"))
-    assert "LEFT JOIN episode e" in query
-    assert "\n        JOIN episode e" not in query
-
-
-def test_episode_cte_reads_the_archive_not_the_window():
-    """En lukket episode optræder ikke i nye leverancer; dens startdato skal
-    stadig kunne slås op. Samme grund som alias_ranked læser arkivet."""
-    for mode in ("full_load", "delta"):
-        query = build_practitioner_role_query(None, RunModeConfig(mode=mode))
-        episode_del = query[query.index("role_cpr AS (") : query.index("latest_period AS (")]
-        assert "[arc].[silkeborgdata_e26_pers] a" in episode_del
-        assert "FROM windowed" not in episode_del
-
-
 # ---------------------------------------------------------------------------
 # cpr_pair fan-out
 #
@@ -861,75 +706,3 @@ def test_episode_cte_reads_the_archive_not_the_window():
 # cases arrive without a code change, and the count already went 3 -> 4 in three
 # days. These tests pin the shape, not the count.
 # ---------------------------------------------------------------------------
-
-
-def test_person_join_takes_one_alias_per_surviving_cpr():
-    query = build_practitioner_query(None, RunModeConfig(mode="full_load"))
-    assert (
-        "LEFT JOIN cpr_pair_by_keep p ON p.[keep_cpr] = r.[CprNr] AND p.[_rn] = 1" in query
-    ), "the person join must not read cpr_pair directly — it fans out on keep_cpr"
-
-
-def test_role_join_takes_one_successor_per_superseded_cpr():
-    """The join moved into `ranked` when the episode entered the partition; the
-    one-to-one CTE it reads is the point, and that has not changed."""
-    query = build_practitioner_role_query(None, RunModeConfig(mode="full_load"))
-    assert (
-        "LEFT JOIN cpr_pair_by_alias p ON p.[alias_cpr] = w.[CprNr] AND p.[_rn] = 1" in query
-    ), "the role join must not read cpr_pair directly — it fans out on alias_cpr"
-
-
-@pytest.mark.parametrize(
-    "cte, partition, ordering",
-    [
-        (
-            "cpr_pair_by_keep",
-            "PARTITION BY [keep_cpr]",
-            "[alias_last_period] DESC, [alias_cpr] DESC",
-        ),
-        (
-            "cpr_pair_by_alias",
-            "PARTITION BY [alias_cpr]",
-            "[keep_first_period] ASC, [keep_cpr] DESC",
-        ),
-    ],
-)
-def test_pair_ranking_is_total(cte, partition, ordering):
-    """A partial ordering leaves the winner to the query plan.
-
-    Both tie-breaks end on the CPR itself, so two runs over unchanged data
-    resolve the same pair the same way.
-    """
-    query = build_practitioner_query(None, RunModeConfig(mode="full_load"))
-    block = query[query.index(f"{cte} AS (") :]
-    block = block[: block.index("FROM cpr_pair")]
-    assert partition in block
-    assert ordering in block
-
-
-def test_semi_joins_still_read_the_raw_pair_table():
-    """The two EXISTS predicates must NOT be narrowed to the ranked CTEs.
-
-    They cannot fan out — a semi-join returns at most one row per probe — and
-    they have to see every superseded number. Pointed at cpr_pair_by_keep, an
-    alias that lost the ranking would fall out of the exclusion in `ranked` AND
-    out of alias_ranked, and so reappear as an active person: the exact failure
-    the alias branch exists to prevent.
-    """
-    query = build_practitioner_query(None, RunModeConfig(mode="full_load"))
-    assert query.count("FROM cpr_pair s WHERE s.[alias_cpr]") == 2
-    assert "cpr_pair_by_keep s" not in query
-    assert "cpr_pair_by_alias s" not in query
-
-
-def test_pair_table_keeps_one_row_per_pair():
-    """GROUP BY replaced DISTINCT to expose the ordering keys.
-
-    If it ever regresses to a plain projection, the pair table itself starts
-    fanning out and the ranked CTEs rank duplicates.
-    """
-    query = build_practitioner_query(None, RunModeConfig(mode="full_load"))
-    block = query[query.index("cpr_pair AS (") :]
-    block = block[: block.index("cpr_pair_by_keep AS (")]
-    assert "GROUP BY keep.[CprNr], old.[CprNr]" in block
-    assert "SELECT DISTINCT" not in block

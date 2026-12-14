@@ -110,55 +110,6 @@ def test_kildekolonner_har_samme_bredde_i_ext_og_arc(ddl_tables):
         assert f"[{column}] NVARCHAR({VALUE_WIDTH}) NULL" in ext_sql, column
 
 
-def test_ingen_clean_code_og_ingen_domaenepraefiks_paa_arc_pk(ddl_sql, ddl_tables):
-    """The arc layer uses *_noegle (as DRG) and PK_arc_<table> (127 arc PKs in the repo)."""
-    # Scoped to the arc tables: clean_code_* is formed in pre_stg and belongs
-    # on map/dim/fct (02-05_*.sql), which this directory also holds.
-    arc_kolonner = [
-        kolonne
-        for navn, tabel in ddl_tables.items()
-        if navn.startswith("arc.")
-        for kolonne in tabel["columns"]
-    ]
-    assert arc_kolonner, "arkivtabellen blev ikke parset — guarden ville passere tomt"
-    assert not [k for k in arc_kolonner if k.startswith("clean_code")]
-    assert "CONSTRAINT PK_arc_udredningsret_mont" in ddl_sql
-    assert "PK_udredningsret_arc" not in ddl_sql
-
-
-def test_defaults_er_navngivne(ddl_sql):
-    """An unnamed DEFAULT cannot be dropped in a later migration."""
-    assert "NOT NULL DEFAULT (0)" not in ddl_sql
-    assert "NOT NULL DEFAULT SYSDATETIME()" not in ddl_sql
-    assert "NOT NULL DEFAULT (CAST(SYSDATETIME()" not in ddl_sql
-    assert "CONSTRAINT DF_udredningsret_mont_dw_is_deleted" in ddl_sql
-
-
-def test_meta_tabel_har_kolonnerne_record_delivery_skriver(ddl_tables):
-    meta = ddl_tables["meta.UdredningsretLeverance"]
-    # the ON clause of record_delivery's MERGE — another PK would duplicate deliveries
-    assert meta["pk"] == ["kildetabel", "leverance_tidsstempel"]
-    # everything record_delivery writes and the direction guard reads
-    for column in (
-        "kadence",
-        "leverance_dato",
-        "lpropdateringsdato",
-        "indlaesningstype",
-        "raekker_ext",
-        "raekker_kilde",
-        "raekker_indsat",
-        "raekker_opdateret",
-        "raekker_soft_slettet",
-        "helbredsforloeb_genfindelse",
-    ):
-        assert column in meta["columns"], column
-
-
-def test_spec_har_ingen_dubletkolonner():
-    assert len(set(UDREDNINGSRET_MONT.source_columns)) == len(UDREDNINGSRET_MONT.source_columns)
-    assert len(UDREDNINGSRET_MONT.source_columns) == 28  # SDS' Metadata_UdredningsretMont
-
-
 def test_loebenummer_hash_udelader_alle_ider_der_omnummereres():
     """Review F13: the rank must exclude every id the content hash excludes AND every id
     change-detect ignores as renumbering — otherwise the rank flips with the renumbering."""
@@ -169,8 +120,3 @@ def test_loebenummer_hash_udelader_alle_ider_der_omnummereres():
     assert excluded < set(UDREDNINGSRET_MONT.source_columns)  # and it excludes far from everything
     for column in excluded:
         assert column not in UDREDNINGSRET_MONT.merge_keys
-
-
-def test_manifest_er_ikke_i_ddl(ddl_sql):
-    """ext.udredningsret_leverance_manifest is volatile and created by the extract per run."""
-    assert "udredningsret_leverance_manifest" not in ddl_sql

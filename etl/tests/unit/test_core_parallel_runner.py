@@ -48,16 +48,11 @@ def _add(x: int, y: int = 1) -> int:
     return x + y
 
 
-def test_env_int_falls_back_on_malformed_value(monkeypatch) -> None:
-    monkeypatch.setenv("CORE_PARALLEL_TEST_INT", "abc")
+@pytest.mark.parametrize(("raw", "expected"), [("abc", 7), ("-5", 1)])
+def test_env_int_falls_back_on_malformed_value_and_enforces_minimum(monkeypatch, raw, expected):
+    monkeypatch.setenv("CORE_PARALLEL_TEST_INT", raw)
 
-    assert env_int("CORE_PARALLEL_TEST_INT", 7, minimum=1) == 7
-
-
-def test_env_int_enforces_minimum(monkeypatch) -> None:
-    monkeypatch.setenv("CORE_PARALLEL_TEST_INT", "-5")
-
-    assert env_int("CORE_PARALLEL_TEST_INT", 7, minimum=1) == 1
+    assert env_int("CORE_PARALLEL_TEST_INT", 7, minimum=1) == expected
 
 
 def test_env_bool_accepts_common_values(monkeypatch) -> None:
@@ -112,24 +107,17 @@ def test_configure_spawn_import_paths_for_file_is_idempotent(monkeypatch, tmp_pa
     assert sys.path == list(dict.fromkeys(sys.path))
 
 
-def test_resolve_worker_count_no_tasks() -> None:
-    workers, reason = resolve_worker_count(
+@pytest.mark.parametrize(
+    ("task_count", "threshold", "reason"), [(0, 1, "no_tasks"), (99, 100, "below_threshold")]
+)
+def test_resolve_worker_count_stays_sequential(task_count, threshold, reason) -> None:
+    workers, actual_reason = resolve_worker_count(
         configured_max_workers=8,
-        task_count=0,
-        parallel_threshold=1,
+        task_count=task_count,
+        parallel_threshold=threshold,
     )
     assert workers == 1
-    assert reason == "no_tasks"
-
-
-def test_resolve_worker_count_below_threshold() -> None:
-    workers, reason = resolve_worker_count(
-        configured_max_workers=8,
-        task_count=99,
-        parallel_threshold=100,
-    )
-    assert workers == 1
-    assert reason == "below_threshold"
+    assert actual_reason == reason
 
 
 def test_run_parallel_map_thread_mode_parallel() -> None:
@@ -280,16 +268,6 @@ def test_run_parallel_map_process_fallback_to_sequential() -> None:
     assert summary.mode == "sequential"
     assert summary.reason == "parallel_failed"
     assert logger.warnings, "Expected fallback warning log entry"
-
-
-def test_kill_pool_workers_handles_empty_processes() -> None:
-    """_kill_pool_workers must not raise when the pool has no child processes."""
-    from core.parallel.runner import _kill_pool_workers
-
-    class _FakePool:
-        _processes: dict = {}
-
-    _kill_pool_workers(_FakePool(), timeout=0.1)
 
 
 def test_kill_pool_workers_handles_missing_attribute() -> None:

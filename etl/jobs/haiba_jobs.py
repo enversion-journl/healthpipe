@@ -17,7 +17,7 @@ A HAIBA case resolves its dw_ek_Borger through ref.PatientToBorger, and for a
 CPR the FHIR server has never seen that key does not exist yet. The ingest job
 creates a stub Patient in Aidbox for those (DSA/FHIR/Patient/Patient_HAIBA.py),
 but the projection Aidbox -> fhir.Patient -> ref.PatientToBorger is owned by the
-nightly DFM pipeline: ifdb_dfm_daily_job at 06:00.
+nightly DFM pipeline: ifdb_dfm_daily_job at 23:00.
 
 Running the whole thing as one job would therefore publish the new cases with
 dw_ek_Borger = -1 (and match_kvalitet_* = 'ingen_borger', so no FHIR contact
@@ -27,9 +27,9 @@ nightly mint, so the -1 never reaches DSO.
 
 Cadence
 -------
-The ingest job is scheduled daily at 05:00 CET (schedules/haiba_schedules.py),
-one hour before the DFM base job, so a delivery that landed overnight has its
-stubs in Aidbox before the chain that projects them runs. A run against a
+The ingest job is scheduled daily at 05:00 CET (schedules/haiba_schedules.py).
+A delivery that landed overnight has its stubs in Aidbox that morning, and
+ifdb_dfm_daily_job (23:00) projects them the following night. A run against a
 delivery already in the archive is a fast no-op: the extract compares the
 newest file per HAI type against its delivery checkpoint and streams no CSV
 rows into ext (DSI/csv_files/haiba.py), and the archive declares a no-op off

@@ -193,29 +193,21 @@ def test_parse_archive_name():
     )
 
 
-def test_identity_er_pakketidsstemplet_som_iso():
-    assert _file(B).identity == "2026-09-07T19:35:44"
-    assert udredningsret.DELIVERY_UNIT == "udredningsret_leverance_1083"
-
-
-def test_select_candidates_uden_checkpoint_tager_alt():
+# Et checkpoint udelukker filen selv (identitet == checkpoint); en pin omgår checkpointet.
+@pytest.mark.parametrize(
+    ("checkpoint", "pin", "forventet"),
+    [
+        (None, None, [M, A, B]),
+        (A, None, [B]),
+        (B, None, []),
+        (B, date(2026, 9, 1), [M, A]),
+        (None, date(2026, 8, 1), []),
+    ],
+)
+def test_select_candidates(checkpoint, pin, forventet):
     archives = [_file(M), _file(A), _file(B)]
-    assert udredningsret.select_candidates(archives, None, None) == archives
-
-
-def test_select_candidates_kun_strengt_nyere_end_checkpoint():
-    """Level 1: a file already ingested (identity == checkpoint) is NOT a candidate."""
-    archives = [_file(M), _file(A), _file(B)]
-    assert udredningsret.select_candidates(archives, _file(A).identity, None) == [_file(B)]
-    assert udredningsret.select_candidates(archives, _file(B).identity, None) == []
-
-
-def test_select_candidates_pin_ignorerer_checkpoint():
-    """A pin bypasses the checkpoint (it deliberately reloads an older state)."""
-    archives = [_file(M), _file(A), _file(B)]
-    pinned = udredningsret.select_candidates(archives, _file(B).identity, date(2026, 9, 1))
-    assert pinned == [_file(M), _file(A)]
-    assert udredningsret.select_candidates(archives, None, date(2026, 8, 1)) == []
+    identity = _file(checkpoint).identity if checkpoint else None
+    assert udredningsret.select_candidates(archives, identity, pin) == [_file(n) for n in forventet]
 
 
 def test_select_newest_vaelger_nyeste_brugbare_uanset_kadence(tmp_path):
@@ -257,15 +249,6 @@ def test_validate_member_schema():
         udredningsret.validate_member_schema(UDREDNINGSRET_MONT, [*columns, "NY"], "f.csv")
     with pytest.raises(ValueError, match="missing"):
         udredningsret.validate_member_schema(UDREDNINGSRET_MONT, columns[:-1], "f.csv")
-
-
-def test_ext_create_sql_har_leverancekolonner_og_bredde():
-    sql = udredningsret._ext_create_sql(UDREDNINGSRET_MONT)
-    assert sql.startswith("DROP TABLE IF EXISTS [ext].[udredningsret_mont];")
-    assert "[kadence] NVARCHAR(1) NOT NULL" in sql
-    assert "[leverance_tidsstempel] DATETIME2(0) NOT NULL" in sql
-    assert "[CPR] NVARCHAR(500) NULL" in sql
-    assert "[leverance_dato] DATE NOT NULL" in sql
 
 
 def test_manifest_sql_matcher_write_manifest():

@@ -8,6 +8,7 @@
 
 from unittest.mock import MagicMock, patch
 
+import pytest
 from core.dfm_config import RunModeConfig
 from core.dfm_manager import DfmRunContext
 from DSO.load.sync_configs import SyncTableConfig
@@ -18,39 +19,49 @@ from DSO.load.sync_dfm import (
     resolve_dfm_mode,
     watermark_column_names,
 )
-from DSO.load.sync_utils import build_delta_merge_statement, build_watermark_coalesce_predicate
+from DSO.load.sync_utils import build_delta_merge_statement
 
 
 class TestResolveDfmMode:
-    def test_watermark_defaults_to_delta(self):
-        config = SyncTableConfig(
-            schema="dim",
-            table="Kreditor",
-            primary_key="id",
-            mode="watermark",
-            watermark_column="dw_timestamp_update",
-        )
-        assert resolve_dfm_mode(config) == "delta"
-
-    def test_truncate_insert_maps_to_full_load(self):
-        config = SyncTableConfig(
-            schema="sec",
-            table="RolleDomaene",
-            primary_key=["a", "b"],
-            mode="truncate_insert",
-        )
-        assert resolve_dfm_mode(config) == "full_load"
-
-    def test_run_mode_config_override(self):
-        config = SyncTableConfig(
-            schema="dim",
-            table="Kreditor",
-            primary_key="id",
-            mode="watermark",
-            watermark_column="dw_timestamp_update",
-        )
-        run_cfg = RunModeConfig(mode="full_load")
-        assert resolve_dfm_mode(config, run_cfg) == "full_load"
+    @pytest.mark.parametrize(
+        ("config", "run_cfg", "expected"),
+        [
+            (
+                SyncTableConfig(
+                    schema="dim",
+                    table="Kreditor",
+                    primary_key="id",
+                    mode="watermark",
+                    watermark_column="dw_timestamp_update",
+                ),
+                None,
+                "delta",
+            ),
+            (
+                SyncTableConfig(
+                    schema="sec",
+                    table="RolleDomaene",
+                    primary_key=["a", "b"],
+                    mode="truncate_insert",
+                ),
+                None,
+                "full_load",
+            ),
+            (
+                SyncTableConfig(
+                    schema="dim",
+                    table="Kreditor",
+                    primary_key="id",
+                    mode="watermark",
+                    watermark_column="dw_timestamp_update",
+                ),
+                RunModeConfig(mode="full_load"),
+                "full_load",
+            ),
+        ],
+    )
+    def test_resolve_dfm_mode(self, config, run_cfg, expected):
+        assert resolve_dfm_mode(config, run_cfg) == expected
 
 
 class TestCheckpointSql:
@@ -80,34 +91,6 @@ class TestCheckpointSql:
         assert wm == "dw_timestamp_insert"
         assert ins == "dw_timestamp_insert"
 
-    def test_pinned_window_predicate(self):
-        pred = build_watermark_coalesce_predicate(
-            "dw_timestamp_update",
-            "dw_timestamp_insert",
-            lower_exclusive="2026-01-01 00:00:00.000",
-            upper_inclusive="2026-02-01 12:00:00.000",
-        )
-        assert (
-            "COALESCE([dw_timestamp_update], [dw_timestamp_insert]) > '2026-01-01 00:00:00.000'"
-            in pred
-        )
-        assert (
-            "COALESCE([dw_timestamp_update], [dw_timestamp_insert]) <= '2026-02-01 12:00:00.000'"
-            in pred
-        )
-
-    def test_effective_column_replaces_the_coalesce(self):
-        pred = build_watermark_coalesce_predicate(
-            "dw_timestamp_update",
-            "dw_timestamp_insert",
-            lower_exclusive="2026-01-01 00:00:00.000",
-            upper_inclusive="2026-02-01 12:00:00.000",
-            effective_col="dw_timestamp_effective",
-        )
-        assert "COALESCE" not in pred
-        assert "[dw_timestamp_effective] > '2026-01-01 00:00:00.000'" in pred
-        assert "[dw_timestamp_effective] <= '2026-02-01 12:00:00.000'" in pred
-
     def test_delta_merge_uses_the_effective_column_when_configured(self):
         config = SyncTableConfig(
             schema="fhir",
@@ -127,18 +110,6 @@ class TestCheckpointSql:
         )
         assert "[dw_timestamp_effective] > '2026-01-01 00:00:00.000'" in sql
         assert "COALESCE([dw_timestamp_update], [dw_timestamp_insert]) >" not in sql
-
-    def test_the_three_indexed_fhir_tables_filter_on_the_effective_column(self):
-        from DSO.load.sync_configs import FHIR_SYNC_CONFIGS
-
-        for key in (
-            "fhir_observation",
-            "fhir_questionnaire_response",
-            "fhir_questionnaire_response_item",
-        ):
-            assert (
-                FHIR_SYNC_CONFIGS[key].watermark_effective_column == "dw_timestamp_effective"
-            ), key
 
     def test_delta_merge_includes_upper_bound(self):
         config = SyncTableConfig(

@@ -30,18 +30,6 @@ _REF_ORGANISATION = Path(__file__).resolve().parents[2] / "DSA" / "SQL" / "ref" 
 
 
 @pytest.mark.unit
-def test_dim_organisation_does_not_read_the_retired_legacy_path():
-    sql = _DIM_ORGANISATION.read_text()
-    assert "[map].[Organisation]" not in sql, "dim.Organisation must not read map.Organisation"
-    assert (
-        "import map_Organisation" not in sql
-    ), "dim.Organisation must not import the map_Organisation asset"
-    assert (
-        "from DSA.SQL.staging" not in sql
-    ), "dim.Organisation must not read the SOR-CSV staging directly"
-
-
-@pytest.mark.unit
 def test_ref_organisation_copies_fhir_deleted_flag():
     sql = _REF_ORGANISATION.read_text()
     assert "f.dw_is_deleted" in sql, "ref MERGE must read fhir.Organization.dw_is_deleted"

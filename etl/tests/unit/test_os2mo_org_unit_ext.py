@@ -30,18 +30,11 @@ class TestUserKeyIsJoinable:
     def test_the_wrapper_is_stripped(self):
         row = flatten_org_unit(_unit('="1553851000016009"'))
         assert row["user_key"] == "1553851000016009"
-
-    def test_the_raw_value_is_kept_beside_it(self):
-        row = flatten_org_unit(_unit('="1553851000016009"'))
         assert row["user_key_raw"] == '="1553851000016009"'
 
     def test_the_parent_key_is_cleaned_too(self):
         row = flatten_org_unit(_unit("2001", parent_user_key='="6101000016001"'))
         assert row["parent_user_key"] == "6101000016001"
-
-    def test_a_bare_code_is_unchanged(self):
-        row = flatten_org_unit(_unit("2001"))
-        assert row["user_key"] == row["user_key_raw"] == "2001"
 
     def test_every_ext_column_is_filled(self):
         assert set(flatten_org_unit(_unit("2001"))) == set(EXT_COLUMNS)

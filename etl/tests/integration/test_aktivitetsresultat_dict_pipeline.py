@@ -23,7 +23,7 @@ from core.resources import _transform_references_for_aidbox
 from DSA.FHIR.Aktivitetsresultat import orchestrator as akt_orchestrator
 from DSA.FHIR.Aktivitetsresultat.references import ResolvedRefLookup
 from DSA.FHIR.Observation.observation_dict_builder import _build_observation_lossless_dict
-from DSA.FHIR.utils.ifdb.xml_aktivitetsresultat import (
+from DSI.oracle.ifdb_xml.aktivitetsresultat_parser import (
     parse_aktivitetsresultat_xml,
 )
 from utils.fhir.identifier_systems import (
@@ -149,8 +149,7 @@ class TestResolvedRefLookup:
 
     def test_observation_id_new(self):
         lookup = self._make_lookup()
-        # Cache miss falls back to a fresh uuid4 — Aidbox assigns the
-        # persisted UUID on first insert and the cache picks it up next run.
+        # A cache miss gets a new id; that id is persisted on first insert.
         oid = lookup.observation_id(888)
         assert len(oid) == 36 and oid.count("-") == 4
 

@@ -96,11 +96,11 @@ The grouping rules are in `data_lineage/dim/dim_Personale.yml`.
 
 ## Scheduling
 
-Borger runs as part of `ifdb_dfm_daily_job` (06:00 CET), after `sof_patient_dfm` / `sof_patient_address_dfm` in the same run. Selection is by explicit asset keys so Organisation assets sharing the `ref` / `shared_dimensions_dso_sync` groups are not included.
+Borger runs as part of `ifdb_dfm_daily_job` (23:00 CET), after `sof_patient_dfm` / `sof_patient_address_dfm` in the same run. Selection is by explicit asset keys so Organisation assets sharing the `ref` / `shared_dimensions_dso_sync` groups are not included.
 
 Personale runs as part of `practitioner_daily_job` (10:00 Europe/Copenhagen), after `sof_practitioner_dfm`, `arc_epji_practitioner` and `arc_epji_practitioner_identifier` in the same run. No other job selects the `personale_*` groups.
 
-Organisation remains on `organisation_cs_job` (`organization_daily_schedule`, 01:00).
+Organisation remains on `organisation_cs_job` (`organization_daily_schedule`, 21:00), so `dim.Organisation` is rebuilt before `ifdb_dfm_daily_job` reads it.
 
 ---
 

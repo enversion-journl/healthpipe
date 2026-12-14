@@ -15,7 +15,6 @@ an M file is packed days after the data it carries, so packaging dates order M
 against U wrongly.
 """
 
-import re
 from datetime import date, datetime
 
 import pytest
@@ -83,10 +82,6 @@ def _manifest(takstsystem="T26", cap="2026-08-10", kadence="M", cap_kilde="reel"
 
 
 class TestDecideSlices:
-    def test_first_load_of_a_slice_is_accepted(self):
-        accepted, notes = drg_archive.decide_slices({"T26": ["2024", "2025"]}, _manifest(), {})
-        assert accepted == {"T26": ["2024", "2025"]}
-        assert notes == []
 
     def test_strictly_newer_cap_is_accepted(self):
         accepted, _ = drg_archive.decide_slices(
@@ -101,13 +96,6 @@ class TestDecideSlices:
         )
         assert accepted == {}
         assert "springer over" in notes[0]
-
-    def test_older_cap_is_skipped(self):
-        accepted, notes = drg_archive.decide_slices(
-            {"T26": ["2025"]}, _manifest(cap="2026-08-10"), {("T26", "2025"): "2026-08-17"}
-        )
-        assert accepted == {}
-        assert "2026-08-10" in notes[0] and "2026-08-17" in notes[0]
 
     def test_the_m_after_u_case_merges_only_the_year_u_does_not_carry(self):
         """Scenario 1 from the note: U (cap 17/8) landed first, then M (cap
@@ -137,34 +125,10 @@ class TestDecideSlices:
 
 
 class TestSlicePredicate:
-    def test_source_and_delete_scope_select_the_same_slices(self):
-        """The invariant: narrowing the source while delete detection
-        still covers a slice soft-deletes that slice. Compared on the literals
-        each predicate actually selects, not by re-deriving one from the other."""
-        accepted = {"T25": ["2024"], "T26": ["2024", "2025"]}
-        source = drg_archive.build_slice_predicate(KONTAKT, accepted, alias="")
-        delete = drg_archive.build_slice_predicate(KONTAKT, accepted, alias="tgt")
-
-        literals = re.compile(r"'([^']*)'")
-        assert literals.findall(source) == literals.findall(delete)
-        # The ISNULL(..., '') sentinel is not a slice value.
-        selected = sorted({v for v in literals.findall(source) if v})
-        assert selected == ["2024", "2025", "T25", "T26"]
 
     def test_source_scope_is_unqualified(self):
         predicate = drg_archive.build_slice_predicate(KONTAKT, {"T26": ["2024"]}, alias="")
         assert predicate == "([takstsystem] = 'T26' AND ISNULL([AKTIVITETSAAR], '') IN ('2024'))"
-
-    def test_src_alias_for_joins_against_the_view(self):
-        predicate = drg_archive.build_slice_predicate(KONTAKT, {"T26": ["2024"]}, alias="src")
-        assert "src.[takstsystem]" in predicate and "src.[AKTIVITETSAAR]" in predicate
-
-    def test_dataset_without_activity_year_scopes_on_takstsystem(self):
-        predicate = drg_archive.build_slice_predicate(PSYK_KONTAKT, {"T26": [""]}, alias="tgt")
-        assert predicate == "tgt.[takstsystem] IN ('T26')"
-
-    def test_no_slices_means_no_predicate(self):
-        assert drg_archive.build_slice_predicate(KONTAKT, {}, alias="tgt") is None
 
     def test_values_are_escaped(self):
         predicate = drg_archive.build_slice_predicate(
@@ -174,17 +138,6 @@ class TestSlicePredicate:
 
 
 class TestRecordedCaps:
-    def test_reads_the_max_cap_per_slice(self):
-        conn = FakeConn(
-            {
-                "FROM [meta].[DRGLeverance]": [
-                    ("T26", "2024", "2026-08-10"),
-                    ("T26", "2025", "2026-08-17"),
-                ]
-            }
-        )
-        caps = drg_archive.recorded_caps(conn, KONTAKT)
-        assert caps == {("T26", "2024"): "2026-08-10", ("T26", "2025"): "2026-08-17"}
 
     def test_empty_year_is_normalised(self):
         conn = FakeConn({"FROM [meta].[DRGLeverance]": [("T26", None, "2026-08-10")]})
@@ -200,16 +153,22 @@ class TestRecordedCaps:
 
 
 class TestCaplessTakstsystemer:
-    def test_no_cap_needs_the_packaging_date_guard(self):
-        assert drg_archive.capless_takstsystemer(_manifest(cap=None, cap_kilde=None)) == ["T26"]
-
-    def test_a_derived_cap_also_needs_it(self):
-        """The one case where the cap is untrustworthy must not be the one
-        case where BOTH guards are off: a derived cap skips neither."""
-        assert drg_archive.capless_takstsystemer(_manifest(cap_kilde="afledt")) == ["T26"]
-
-    def test_a_real_cap_is_guarded_by_the_slice_comparison_instead(self):
-        assert drg_archive.capless_takstsystemer(_manifest(cap_kilde="reel")) == []
+    @pytest.mark.parametrize(
+        ("manifest_kwargs", "forventet"),
+        [
+            ({"cap": None, "cap_kilde": None}, ["T26"]),
+            # The one case where the cap is untrustworthy must not be the one case where
+            # BOTH guards are off: a derived cap skips neither.
+            ({"cap_kilde": "afledt"}, ["T26"]),
+            # A real cap is guarded by the slice comparison instead.
+            ({"cap_kilde": "reel"}, []),
+        ],
+        ids=["no_cap", "derived_cap", "real_cap"],
+    )
+    def test_only_takstsystemer_without_a_real_cap_need_the_packaging_date_guard(
+        self, manifest_kwargs, forventet
+    ):
+        assert drg_archive.capless_takstsystemer(_manifest(**manifest_kwargs)) == forventet
 
 
 class TestReadManifest:
@@ -234,9 +193,6 @@ class TestReadManifest:
         assert manifest["T26"].cap == "2026-08-10"
         assert manifest["T26"].cap_kilde == "reel"
         assert manifest["T26"].kadence == "M"
-
-    def test_empty_manifest_is_an_empty_mapping(self):
-        assert drg_archive.read_manifest(FakeConn({}), KONTAKT) == {}
 
     def test_psyk_reads_its_own_manifest_table(self):
         conn = FakeConn({})

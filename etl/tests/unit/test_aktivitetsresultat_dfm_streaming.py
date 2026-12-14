@@ -19,12 +19,14 @@ from __future__ import annotations
 import json
 from pathlib import Path
 from types import SimpleNamespace
+from typing import Any
 
 import dagster as dg
 import pytest
 from core.dfm_config import RunModeConfig
 from core.extract.batched_rows import BatchedExtractRows
 from DSA.FHIR.Aktivitetsresultat import Aktivitetsresultat_IFDB_dfm as mod
+from DSI.oracle.ifdb_xml.read_switch import READ_SCOPE
 
 
 class _FakeCursor:
@@ -75,11 +77,20 @@ class _FakeMSSQL:
 
 
 class _StubDfmManager:
-    def __init__(self) -> None:
+    def __init__(self, unpack_checkpoint: str | None = "2099-01-01 00:00:00") -> None:
         self.checkpoints: list[tuple[str, str, str, str]] = []
         self.completed: list[dict] = []
         self.failed: list[str] = []
         self.reader_bounds: list[str | None] = []
+        self.unpack_checkpoint = unpack_checkpoint
+        self.checkpoint_reads: list[tuple[str, str]] = []
+        self.read_switch: str | None = "1"
+
+    def get_checkpoint(self, schema: str, table: str, *, scope: str = "staging") -> str | None:
+        if scope == READ_SCOPE:
+            return self.read_switch
+        self.checkpoint_reads.append((schema, table))
+        return self.unpack_checkpoint
 
     def start_dfm_run(self, _schema: str, _table: str, **_kwargs) -> SimpleNamespace:
         return SimpleNamespace(checkpoint=None, log_id=42, started_at="2026-08-11 05:59:00")
@@ -387,3 +398,149 @@ def test_full_load_is_one_slice_and_keeps_the_read_start(monkeypatch) -> None:
 
     assert "<=" not in spool_cursor.executed[0]
     assert stub.reader_bounds == ["2026-08-11 05:59:00"]
+
+
+# ---------------------------------------------------------------------------
+# The SFI path reads unpacked XML from the archive: a delta read never passes
+# the unpack checkpoint, so the FHIR checkpoint never passes what is unpacked.
+# ---------------------------------------------------------------------------
+
+
+def _sfi_pipeline(*, extracted_data, **_kwargs):
+    def _result(count: int) -> dg.MaterializeResult:
+        return dg.MaterializeResult(metadata={"posted_count": dg.MetadataValue.int(count)})
+
+    return (_result(len(extracted_data)), _result(0), _result(0))
+
+
+@pytest.mark.unit
+def test_sfi_delta_slices_are_capped_at_the_unpack_checkpoint(monkeypatch) -> None:
+    unpacked_to = "2026-08-11 04:00:00"
+    stub = _StubDfmManager(unpack_checkpoint=unpacked_to)
+    monkeypatch.setattr(mod, "DfmManager", lambda *_a, **_k: stub)
+    monkeypatch.setattr(mod, "_sfi_mode_enabled", lambda: True)
+    monkeypatch.setattr(mod, "_run_aktivitetsresultat_pipeline_chunked", _sfi_pipeline)
+    lookups = _slices(monkeypatch, unpacked_to)
+    mssql = _FakeMSSQL(
+        [
+            _FakeCursor([], _DESCRIPTION),
+            _FakeCursor(_rows(2), _DESCRIPTION),
+            _FakeCursor([], _DESCRIPTION),
+        ]
+    )
+
+    list(_asset_fn()(_fake_context(), mssql, object(), RunModeConfig(mode="delta")))
+
+    assert stub.checkpoint_reads == [("dfm", "ifdb_aktivitetsresultat_xml")]
+    # The read start (05:59) is later than the unpack checkpoint, so the latter caps.
+    assert lookups == [(None, unpacked_to), (unpacked_to, unpacked_to)]
+    assert [c[2] for c in stub.checkpoints] == [unpacked_to]
+
+
+@pytest.mark.unit
+def test_sfi_delta_ceiling_keeps_the_read_start_when_it_is_earlier(monkeypatch) -> None:
+    stub = _StubDfmManager(unpack_checkpoint="2026-08-11 06:30:00.1234567")
+    monkeypatch.setattr(mod, "DfmManager", lambda *_a, **_k: stub)
+    monkeypatch.setattr(mod, "_sfi_mode_enabled", lambda: True)
+    monkeypatch.setattr(mod, "_run_aktivitetsresultat_pipeline_chunked", _sfi_pipeline)
+    lookups = _slices(monkeypatch)
+    mssql = _FakeMSSQL([_FakeCursor([], _DESCRIPTION)])
+
+    list(_asset_fn()(_fake_context(), mssql, object(), RunModeConfig(mode="delta")))
+
+    assert lookups == [(None, "2026-08-11 05:59:00")]
+
+
+@pytest.mark.unit
+def test_sfi_delta_without_unpack_checkpoint_fails_before_reading(monkeypatch) -> None:
+    stub = _StubDfmManager(unpack_checkpoint=None)
+    monkeypatch.setattr(mod, "DfmManager", lambda *_a, **_k: stub)
+    monkeypatch.setattr(mod, "_sfi_mode_enabled", lambda: True)
+
+    def _no_read(*_args, **_kwargs):
+        raise AssertionError("nothing may be read before the XML is unpacked")
+
+    monkeypatch.setattr(mod, "next_delta_slice_bound", _no_read)
+    monkeypatch.setattr(mod, "_run_aktivitetsresultat_pipeline_chunked", _no_read)
+
+    with pytest.raises(RuntimeError, match="arc_aktivitetsresultat_xml_ifdb"):
+        list(_asset_fn()(_fake_context(), _FakeMSSQL([]), object(), RunModeConfig(mode="delta")))
+
+    assert stub.checkpoints == []
+    assert stub.failed and "arc_aktivitetsresultat_xml_ifdb" in stub.failed[0]
+
+
+@pytest.mark.unit
+def test_sfi_lookback_delta_reads_and_advances_up_to_the_unpack_checkpoint(monkeypatch) -> None:
+    unpacked_to = "2026-08-11 04:00:00"
+    stub = _StubDfmManager(unpack_checkpoint=unpacked_to)
+    monkeypatch.setattr(mod, "DfmManager", lambda *_a, **_k: stub)
+    monkeypatch.setattr(mod, "_sfi_mode_enabled", lambda: True)
+    monkeypatch.setattr(mod, "_run_aktivitetsresultat_pipeline_chunked", _sfi_pipeline)
+    spool_cursor = _FakeCursor(_rows(2), _DESCRIPTION)
+    mssql = _FakeMSSQL([spool_cursor])
+
+    list(
+        _asset_fn()(_fake_context(), mssql, object(), RunModeConfig(mode="delta", lookback_days=3))
+    )
+
+    assert f"<= '{unpacked_to}'" in spool_cursor.executed[0]
+    assert [c[2] for c in stub.checkpoints] == [unpacked_to]
+
+
+@pytest.mark.unit
+@pytest.mark.parametrize(
+    "sfi, config",
+    [
+        (False, RunModeConfig(mode="delta")),
+        (True, RunModeConfig(mode="full_load")),
+        (True, RunModeConfig(mode="delta", delta_column="OPDATERET_TID")),
+    ],
+)
+def test_unpack_checkpoint_not_consulted_outside_sfi_delta_on_the_archive_column(
+    monkeypatch, sfi: bool, config: RunModeConfig
+) -> None:
+    """Legacy runs, non-delta modes and a delta-column override keep today's bounds;
+    the archive loader's per-row guard protects the SFI ones."""
+    stub = _StubDfmManager(unpack_checkpoint=None)
+    monkeypatch.setattr(mod, "DfmManager", lambda *_a, **_k: stub)
+    monkeypatch.setattr(mod, "_sfi_mode_enabled", lambda: sfi)
+    monkeypatch.setattr(mod, "_run_aktivitetsresultat_pipeline_chunked", _sfi_pipeline)
+    _slices(monkeypatch)
+    spool_cursor = _FakeCursor([], _DESCRIPTION)
+    mssql = _FakeMSSQL([spool_cursor, _FakeCursor([], _DESCRIPTION)])
+
+    list(_asset_fn()(_fake_context(), mssql, object(), config))
+
+    assert stub.checkpoint_reads == []
+    assert all("<=" not in query for query in spool_cursor.executed)
+
+
+@pytest.mark.unit
+@pytest.mark.parametrize("switch", [None, "0"])
+def test_on_parse_the_delta_ignores_the_unpack_checkpoint(monkeypatch, switch) -> None:
+    stub = _StubDfmManager(unpack_checkpoint=None)
+    stub.read_switch = switch
+    seen: dict[str, Any] = {}
+
+    def _pipeline(*, extracted_data, **kwargs):
+        seen.update(kwargs)
+        return _sfi_pipeline(extracted_data=extracted_data, **kwargs)
+
+    monkeypatch.setattr(mod, "DfmManager", lambda *_a, **_k: stub)
+    monkeypatch.setattr(mod, "_sfi_mode_enabled", lambda: True)
+    monkeypatch.setattr(mod, "_run_aktivitetsresultat_pipeline_chunked", _pipeline)
+    lookups = _slices(monkeypatch, "2026-08-11 05:59:00")
+    mssql = _FakeMSSQL(
+        [
+            _FakeCursor([], _DESCRIPTION),
+            _FakeCursor(_rows(2), _DESCRIPTION),
+            _FakeCursor([], _DESCRIPTION),
+        ]
+    )
+
+    list(_asset_fn()(_fake_context(), mssql, object(), RunModeConfig(mode="delta")))
+
+    assert stub.checkpoint_reads == []
+    assert lookups[0] == (None, "2026-08-11 05:59:00")
+    assert seen["read_xml_from_archive"] is False

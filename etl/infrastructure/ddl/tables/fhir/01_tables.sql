@@ -66,6 +66,13 @@ CREATE TABLE [fhir].[Patient] (
     -- Family relations (region-internal extensions)
     [mother_ssn] NVARCHAR(10) NULL,
     [father_ssn] NVARCHAR(10) NULL,
+    -- CPR status code and the date it took effect (CPR gives no date for 01-07).
+    [person_status_code] NVARCHAR(2) NULL,
+    [person_status_date] DATE NULL,
+    [legal_gender_change_date] DATE NULL,
+    -- Parish of the current address; NULL when name and address are masked.
+    [parish_code] NVARCHAR(4) NULL,
+    [parish_name] NVARCHAR(60) NULL,
     -- Privacy / context flags
     [address_protection] BIT NOT NULL CONSTRAINT [DF_Patient_address_protection] DEFAULT 0,
     -- Municipality of the current address; NULL when name and address are masked.
@@ -115,6 +122,35 @@ END
 GO
 
 -- ============================================================================
+-- RelatedPerson (from related_person_view)
+-- The person's current spouse or registered partner (relationship SPS), one row
+-- per person. The resource id follows the Patient id, so a new spouse replaces
+-- the former one; without a spouse the row is marked deleted and has no number.
+-- ============================================================================
+IF NOT EXISTS (SELECT * FROM sys.objects WHERE object_id = OBJECT_ID(N'[fhir].[RelatedPerson]') AND type = 'U')
+BEGIN
+    CREATE TABLE [fhir].[RelatedPerson] (
+        [related_person_id] NVARCHAR(255) NOT NULL,
+        [patient_id] NVARCHAR(255) NULL,
+        [relationship_code] NVARCHAR(20) NULL,
+        [related_ssn] NVARCHAR(10) NULL,
+        [dw_is_deleted] INT NOT NULL CONSTRAINT [DF_RelatedPerson_dw_is_deleted] DEFAULT 0,
+        [last_updated] DATETIME2 NULL,
+        [created_at] DATETIME2 NULL,
+        [dw_timestamp_insert] DATETIME2 NOT NULL CONSTRAINT [DF_RelatedPerson_dw_timestamp_insert] DEFAULT SYSUTCDATETIME(),
+        [dw_timestamp_update] DATETIME2 NOT NULL CONSTRAINT [DF_RelatedPerson_dw_timestamp_update] DEFAULT SYSUTCDATETIME(),
+        CONSTRAINT [PK_FHIR_RelatedPerson] PRIMARY KEY CLUSTERED ([related_person_id])
+    ) ON [PRIMARY];
+
+    CREATE NONCLUSTERED
+    INDEX [IX_FHIR_RelatedPerson_LastUpdated] ON [fhir].[RelatedPerson] ([last_updated] ASC) ON [PRIMARY];
+
+    CREATE NONCLUSTERED
+    INDEX [IX_FHIR_RelatedPerson_Patient] ON [fhir].[RelatedPerson] ([patient_id] ASC) ON [PRIMARY];
+END
+GO
+
+-- ============================================================================
 -- Patient_Address (from patient_address_view)
 -- Type 2 sidecar for FHIR Patient.address — one row per address period
 -- per patient. Powers ref.Patient_Address_To_Borger which derives the
@@ -147,6 +183,9 @@ CREATE TABLE [fhir].[Patient_Address] (
     [municipality_code] NVARCHAR(8) NULL,
     [region_code] NVARCHAR(8) NULL,
     [kvhx] NVARCHAR(64) NULL,
+    -- Parish of residence; CPR delivers it for the current address only.
+    [parish_code] NVARCHAR(4) NULL,
+    [parish_name] NVARCHAR(60) NULL,
     [last_updated] DATETIME2 NULL,
     [created_at] DATETIME2 NULL,
     -- Warehouse-managed: patient_address_view does not project the field --
@@ -1090,6 +1129,10 @@ CREATE TABLE [fhir].[ServiceRequest] (
     [henvisningsdato] DATETIME2 NULL,
     [slutdato] DATETIME2 NULL,
     [faellesvisitation] NVARCHAR(512) NULL,
+    [sender_afdeling_kode] NVARCHAR(512) NULL,
+    [sender_afdeling_kodetekst] NVARCHAR(100) NULL,
+    [plan_version] NVARCHAR(50) NULL,
+    [notification_identifier] NVARCHAR(50) NULL,
     -- Projected from the resource's urn:fhir:isDeleted extension.
     -- NOT NULL DEFAULT 0; a missing extension coalesces to 0 at load
     -- (boolean_false_default_columns in sof_utils.py).

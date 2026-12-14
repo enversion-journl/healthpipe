@@ -25,6 +25,5 @@ _PRODUCERS = [
 sof_location_dfm = create_sof_dfm_asset(
     asset_name="sof_location_dfm",
     config_key="location_view",
-    checkpoint_resource="Location",
     deps=_PRODUCERS,
 )

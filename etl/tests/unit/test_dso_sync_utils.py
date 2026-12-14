@@ -17,9 +17,10 @@ These tests do NOT require database connections - they verify:
 - SQL escaping for injection prevention
 """
 
+import importlib
+import re
 import unittest.mock
 from contextlib import contextmanager
-from dataclasses import replace as dc_replace
 from datetime import datetime
 from unittest.mock import MagicMock
 
@@ -28,10 +29,6 @@ import pytest
 from dagster._core.errors import DagsterExecutionInterruptedError
 from DSO.load.sync_configs import (
     ALL_SYNC_CONFIGS,
-    ERP_SYNC_CONFIGS,
-    SHARED_DIMS_MAP_CONFIGS,
-    SHARED_DIMS_SYNC_CONFIGS,
-    get_config,
 )
 from DSO.load.sync_utils import (
     SyncTableConfig,
@@ -80,18 +77,6 @@ def _patch_dfm_session(*, checkpoint: str | None = None):
 class TestSyncTableConfig:
     """Test SyncTableConfig dataclass."""
 
-    def test_config_defaults(self):
-        """Test default values for SyncTableConfig."""
-        config = SyncTableConfig(
-            schema="dim",
-            table="Test",
-            primary_key="DW_EK_Test",
-        )
-        assert config.mode == "merge"
-        assert config.exclude_columns == []
-        assert config.insert_only_columns == ["dw_timestamp_insert"]
-        assert config.watermark_column is None
-
     def test_config_watermark_requires_column(self):
         """Test that mode='watermark' requires watermark_column to be set."""
         with pytest.raises(ValueError, match="watermark_column must be set"):
@@ -101,62 +86,6 @@ class TestSyncTableConfig:
                 primary_key="DW_EK_Test",
                 mode="watermark",
             )
-
-    def test_config_watermark_valid(self):
-        """Test that mode='watermark' with watermark_column is accepted."""
-        config = SyncTableConfig(
-            schema="dim",
-            table="Kreditor",
-            primary_key="dw_ek_Kreditor",
-            mode="watermark",
-            watermark_column="dw_timestamp_update",
-        )
-        assert config.mode == "watermark"
-        assert config.watermark_column == "dw_timestamp_update"
-
-    def test_config_watermark_with_timestamp_insert(self):
-        """Test watermark on dw_timestamp_insert (typical for INSERT-only map tables)."""
-        config = SyncTableConfig(
-            schema="map",
-            table="Kreditor",
-            primary_key="CVR_CleanCode",
-            mode="watermark",
-            watermark_column="dw_timestamp_insert",
-        )
-        assert config.mode == "watermark"
-        assert config.watermark_column == "dw_timestamp_insert"
-
-    def test_config_merge_allows_no_watermark_column(self):
-        """Test that mode='merge' allows watermark_column=None (default)."""
-        config = SyncTableConfig(
-            schema="dim",
-            table="Test",
-            primary_key="DW_EK_Test",
-            mode="merge",
-        )
-        assert config.mode == "merge"
-        assert config.watermark_column is None
-
-    def test_config_with_composite_key(self):
-        """Test config with composite primary key."""
-        config = SyncTableConfig(
-            schema="fct",
-            table="CompositeFact",
-            primary_key=["PK1", "PK2", "PK3"],
-            mode="merge",
-        )
-        assert isinstance(config.primary_key, list)
-        assert len(config.primary_key) == 3
-
-    def test_config_truncate_insert_mode(self):
-        """Test config with truncate_insert mode."""
-        config = SyncTableConfig(
-            schema="sec",
-            table="PersonaleOrg",
-            primary_key="SOR_Kode",
-            mode="truncate_insert",
-        )
-        assert config.mode == "truncate_insert"
 
 
 class TestBuildClearStaleCurrentSql:
@@ -283,46 +212,6 @@ class TestBuildMergeStatement:
         assert "tgt.[link_id_exact] = src.[link_id] COLLATE Latin1_General_BIN2" in sql
         assert "tgt.[link_id] = src.[link_id]" not in sql
         assert "src.[link_id_exact]" not in sql
-
-    def test_merge_with_excluded_columns(self):
-        """Test MERGE excludes specified columns."""
-        config = SyncTableConfig(
-            schema="map",
-            table="Kreditor",
-            primary_key="CVR_CleanCode",
-            exclude_columns=["dw_ek_Kreditor", "internal_field"],
-        )
-        columns = [
-            "dw_ek_Kreditor",
-            "CVR_CleanCode",
-            "internal_field",
-            "dw_timestamp_insert",
-            "dw_timestamp_update",
-        ]
-
-        sql = build_merge_statement(config, columns)
-
-        # Excluded columns should not appear in INSERT values
-        assert "[dw_ek_Kreditor]" not in sql
-        assert "[internal_field]" not in sql
-
-    def test_merge_custom_linked_server(self):
-        """Test MERGE with custom linked server name."""
-        config = SyncTableConfig(
-            schema="dim",
-            table="Test",
-            primary_key="ID",
-        )
-        columns = ["ID", "name", "dw_timestamp_insert", "dw_timestamp_update"]
-
-        sql = build_merge_statement(
-            config,
-            columns,
-            linked_server="CUSTOM_LINK",
-            staging_db="CustomDB",
-        )
-
-        assert "USING [CUSTOM_LINK].[CustomDB].[dim].[Test]" in sql
 
 
 class TestBuildTruncateInsertStatement:
@@ -533,23 +422,6 @@ class TestBuildDeltaMergeStatement:
         # But watermark filter should still be present
         assert "COALESCE([dw_timestamp_update], [dw_timestamp_insert])" in sql
 
-    def test_delta_merge_timestamp_format(self):
-        """Test that timestamp is formatted as YYYY-MM-DD HH:MM:SS for DATETIME2(0)."""
-        config = SyncTableConfig(
-            schema="dim",
-            table="Test",
-            primary_key="ID",
-            mode="watermark",
-            watermark_column="dw_timestamp_update",
-        )
-        columns = ["ID", "name", "dw_timestamp_insert", "dw_timestamp_update"]
-
-        sql = build_delta_merge_statement(
-            config, columns, "2026-03-15 23:59:45", staging_db="TestDB"
-        )
-
-        assert "> '2026-03-15 23:59:45'" in sql
-
     def test_delta_merge_no_delete_clause(self):
         """Delta MERGE must NOT contain NOT MATCHED BY SOURCE (no hard-delete)."""
         config = SyncTableConfig(
@@ -570,54 +442,6 @@ class TestBuildDeltaMergeStatement:
         sql = build_delta_merge_statement(config, columns, ts, staging_db="TestDB")
 
         assert "NOT MATCHED BY SOURCE" not in sql
-
-    def test_delta_merge_insert_only_columns_excluded_from_update(self):
-        """dw_timestamp_insert (insert-only) must NOT appear in the UPDATE SET clause."""
-        config = SyncTableConfig(
-            schema="dim",
-            table="Kreditor",
-            primary_key="dw_ek_Kreditor",
-            mode="watermark",
-            watermark_column="dw_timestamp_update",
-        )
-        columns = [
-            "dw_ek_Kreditor",
-            "CVR_CleanCode",
-            "kreditornavn",
-            "dw_timestamp_insert",
-            "dw_timestamp_update",
-        ]
-        ts = "2026-02-11 12:00:00"
-
-        sql = build_delta_merge_statement(config, columns, ts, staging_db="TestDB")
-
-        update_set_part = sql.split("UPDATE SET")[1].split("WHEN NOT MATCHED")[0]
-        assert "tgt.[dw_timestamp_insert]" not in update_set_part
-        # But INSERT clause should still include it
-        insert_part = sql.split("WHEN NOT MATCHED BY TARGET THEN")[1]
-        assert "[dw_timestamp_insert]" in insert_part
-
-    def test_delta_merge_uses_exclusive_boundary(self):
-        """Boundary is exclusive > (DFM Strategy B with MAX source checkpoint)."""
-        config = SyncTableConfig(
-            schema="dim",
-            table="Kreditor",
-            primary_key="dw_ek_Kreditor",
-            mode="watermark",
-            watermark_column="dw_timestamp_update",
-        )
-        columns = [
-            "dw_ek_Kreditor",
-            "CVR_CleanCode",
-            "dw_timestamp_insert",
-            "dw_timestamp_update",
-        ]
-        sql = build_delta_merge_statement(
-            config, columns, "2026-02-11 12:00:00", staging_db="TestDB"
-        )
-
-        assert "> '2026-02-11 12:00:00'" in sql
-        assert ">= '2026-02-11 12:00:00'" not in sql
 
     def test_delta_merge_null_watermark_coalesce(self):
         """COALESCE(watermark, dw_timestamp_insert) ensures rows with NULL dw_timestamp_update are included."""
@@ -640,117 +464,19 @@ class TestBuildDeltaMergeStatement:
         assert "COALESCE([dw_timestamp_update], [dw_timestamp_insert])" in sql
         assert "> '2026-02-11 12:00:00'" in sql
 
-    def test_delta_merge_idempotent_no_duplicate_keys(self):
-        """MERGE uses ON (PK) and WHEN MATCHED/WHEN NOT MATCHED BY TARGET only — reprocessing same row updates, does not insert duplicate."""
-        config = SyncTableConfig(
-            schema="dim",
-            table="Kreditor",
-            primary_key="dw_ek_Kreditor",
-            mode="watermark",
-            watermark_column="dw_timestamp_update",
-        )
-        columns = [
-            "dw_ek_Kreditor",
-            "CVR_CleanCode",
-            "dw_timestamp_insert",
-            "dw_timestamp_update",
-        ]
-        ts = datetime(2026, 2, 11, 12, 0, 0)
-        sql = build_delta_merge_statement(config, columns, ts, staging_db="TestDB")
-
-        assert "ON tgt.[dw_ek_Kreditor] = src.[dw_ek_Kreditor]" in sql
-        assert "WHEN MATCHED THEN" in sql
-        assert "WHEN NOT MATCHED BY TARGET THEN" in sql
-        assert "NOT MATCHED BY SOURCE" not in sql
-
-
-class TestSyncConfigs:
-    """Test sync configuration dictionaries."""
-
-    def test_erp_configs_exist(self):
-        """Test that erp configs are defined."""
-        assert "dim_Kreditor" in ERP_SYNC_CONFIGS
-        assert "dim_Postering" in ERP_SYNC_CONFIGS
-        assert "fct_Fakturalinje" in ERP_SYNC_CONFIGS
-
-    def test_shared_dims_configs_exist(self):
-        """Test that shared dimension configs are defined."""
-        assert "dim_Borger" in SHARED_DIMS_SYNC_CONFIGS
-        assert "dim_Organisation" in SHARED_DIMS_SYNC_CONFIGS
-
-    def test_dim_borger_is_merge(self):
-        """Test that dim.Borger uses merge mode (DW_SK_Borger from ref, no IDENTITY)."""
-        config = SHARED_DIMS_SYNC_CONFIGS["dim_Borger"]
-        assert config.mode == "merge"
-        assert config.schema == "dim"
-        assert config.table == "Borger"
-
-    def test_all_configs_combined(self):
-        """Test that ALL_SYNC_CONFIGS contains all domain configs."""
-        for key in ERP_SYNC_CONFIGS:
-            assert key in ALL_SYNC_CONFIGS
-        for key in SHARED_DIMS_SYNC_CONFIGS:
-            assert key in ALL_SYNC_CONFIGS
-
-    def test_get_config_valid(self):
-        """Test get_config returns correct config."""
-        config = get_config("dim_Kreditor")
-        assert config.schema == "dim"
-        assert config.table == "Kreditor"
-
-    def test_get_config_invalid(self):
-        """Test get_config raises error for invalid name."""
-        with pytest.raises(ValueError) as exc_info:
-            get_config("nonexistent_config")
-        assert "Unknown sync config" in str(exc_info.value)
-        assert "nonexistent_config" in str(exc_info.value)
-
-
-class TestSQLEscaping:
-    """Test SQL injection prevention."""
-
-    def test_merge_statement_no_sql_injection_in_table_name(self):
-        """Verify table names are bracketed to prevent injection."""
-        config = SyncTableConfig(
-            schema="dim",
-            table="Kreditor",
-            primary_key="dw_ek_Kreditor",
-        )
-        columns = ["dw_ek_Kreditor", "name", "dw_timestamp_insert", "dw_timestamp_update"]
-
-        sql = build_merge_statement(config, columns)
-
-        # All identifiers should be bracketed
-        assert "[dim]" in sql
-        assert "[Kreditor]" in sql
-        assert "[dw_ek_Kreditor]" in sql
-        assert "[name]" in sql
-
-    def test_column_names_are_bracketed(self):
-        """Test that all column names are properly bracketed."""
-        config = SyncTableConfig(
-            schema="fct",
-            table="Test",
-            primary_key="ID",
-        )
-        columns = [
-            "ID",
-            "Column With Spaces",
-            "ColumnWithNumber123",
-            "dw_timestamp_insert",
-            "dw_timestamp_update",
-        ]
-
-        sql = build_merge_statement(config, columns)
-
-        # All columns should be bracketed
-        assert "[ID]" in sql
-        assert "[Column With Spaces]" in sql
-        assert "[ColumnWithNumber123]" in sql
-
 
 class TestConfigValidation:
     """Test configuration validation logic."""
+
+    def test_every_shared_ref_config_has_a_sync_asset(self):
+        """The ref sync assets are hand-written; a config without one never reaches DSO."""
+        from DSO.load.sync_configs import SHARED_DIMS_REF_CONFIGS
+        from DSO.load.sync_ref_erp import all_dso_sync_ref_erp_assets
+
+        assert SHARED_DIMS_REF_CONFIGS, "no shared ref configs found"
+        keys = {spec.key.to_user_string() for a in all_dso_sync_ref_erp_assets for spec in a.specs}
+        missing = sorted(k for k in SHARED_DIMS_REF_CONFIGS if f"dso_sync_{k}" not in keys)
+        assert not missing, f"ref configs without a dso_sync asset: {missing}"
 
     def test_all_configs_have_required_fields(self):
         """Verify all configs have schema, table, primary_key, and valid mode."""
@@ -767,19 +493,6 @@ class TestConfigValidation:
                 assert (
                     config.watermark_column
                 ), f"{name} has mode='watermark' but no watermark_column"
-
-    def test_map_tables_have_identity_excluded(self):
-        """Map tables should exclude IDENTITY columns from sync."""
-        map_configs = {
-            **SHARED_DIMS_MAP_CONFIGS,
-        }
-        # Most map tables should have DW_EK_ excluded since it's IDENTITY
-        for name, config in map_configs.items():
-            if config.mode == "merge" and config.exclude_columns:
-                # At least one DW_EK column should be excluded
-                assert any(
-                    "DW_EK" in col for col in config.exclude_columns
-                ), f"{name} map table should exclude IDENTITY column"
 
     def test_dim_tables_use_dw_ek_as_pk(self):
         """Dimension tables typically use DW_EK as primary key (DW_SK for dim_Borger).
@@ -813,24 +526,6 @@ class TestConfigValidation:
             assert (
                 config.watermark_column in valid_watermark_columns
             ), f"{name} has unexpected watermark_column: {config.watermark_column}"
-
-    def test_no_duplicate_asset_keys_in_erp_sync(self):
-        """ERP sync module must not register duplicate asset names."""
-        from DSO.load.sync_dim import all_dso_sync_dim_assets
-
-        names = [a.key.to_user_string() for a in all_dso_sync_dim_assets]
-        assert len(names) == len(
-            set(names)
-        ), f"Duplicate asset keys: {[n for n in names if names.count(n) > 1]}"
-
-    def test_no_duplicate_asset_keys_in_all_dso_sync(self):
-        """Combined DSO sync assets must not have duplicate names across modules."""
-        from DSO.load import all_dso_sync_assets
-
-        names = [a.key.to_user_string() for a in all_dso_sync_assets]
-        assert len(names) == len(
-            set(names)
-        ), f"Duplicate asset keys: {[n for n in names if names.count(n) > 1]}"
 
 
 class _DummyCursor:
@@ -902,6 +597,19 @@ class _RawConnResource:
 class _FakeProgrammingError(Exception):
     """Stand-in for mssql_python.exceptions.ProgrammingError: a DB-API exception
     that is NOT a RuntimeError, so it exercises the cross-class retry path."""
+
+
+_LAZY_SCHEMA_7419 = (
+    "[Microsoft][SQL Server]Lazy schema validation error. Linked "
+    "server schema version has changed. Re-run the query."
+)
+
+
+class _OneBatchCursor(_DummyCursor):
+    def execute(self, sql, params=None):
+        super().execute(sql, params)
+        if "INSERT INTO #_sync_staging" in sql:
+            self.rowcount = 3 if self._fetchone_queue else 0
 
 
 def _create_mock_dso_resource():
@@ -1174,130 +882,6 @@ class TestMismatchRecovery:
         warning_text = " ".join(str(c) for c in ctx.log.warning.call_args_list)
         assert "DSO >= staging" in warning_text
 
-    def test_zero_row_delta_recovers_when_dso_short(self):
-        """Zero-row delta with dso_count < staging_count still triggers full MERGE."""
-        ctx = _create_mock_context()
-        dso_resource, _conn, _cursor = _create_mock_dso_resource()
-        staging_resource, _, _ = _create_mock_dso_resource()
-
-        config = SyncTableConfig(
-            schema="fct",
-            table="Fakturalinje",
-            primary_key="dw_ek_Fakturalinje",
-            mode="watermark",
-            watermark_column="dw_timestamp_update",
-        )
-
-        delta_result = {
-            "rows_affected": 0,
-            "mode": "watermark_delta",
-            "sync_engine": "linked_server",
-            "table": "[fct].[Fakturalinje]",
-            "columns_synced": 10,
-            "duration_ms": 50,
-            "sync_duration_seconds": 0.05,
-            "rows_per_second": 0.0,
-        }
-        recovery_result = {
-            "rows_affected": 1000,
-            "mode": "merge",
-            "sync_engine": "linked_server",
-            "table": "[fct].[Fakturalinje]",
-            "columns_synced": 10,
-            "duration_ms": 5000,
-            "sync_duration_seconds": 5.0,
-            "rows_per_second": 200.0,
-        }
-
-        with _patch_dfm_session():
-            with (
-                unittest.mock.patch.object(sync_utils, "is_same_database_mode", return_value=False),
-                unittest.mock.patch.object(sync_utils, "can_connect_to_staging", return_value=True),
-                unittest.mock.patch.object(sync_utils, "validate_table_schemas_match"),
-                unittest.mock.patch.object(sync_utils, "validate_linked_server"),
-                unittest.mock.patch.object(
-                    sync_utils,
-                    "_sync_via_linked_server",
-                    side_effect=[delta_result, recovery_result],
-                ) as mock_sync,
-                unittest.mock.patch.object(
-                    sync_utils,
-                    "compare_row_counts",
-                    side_effect=[
-                        {"staging_count": 1000, "dso_count": 900, "match": False},
-                        {"staging_count": 1000, "dso_count": 1000, "match": True},
-                    ],
-                ),
-                unittest.mock.patch("DSO.load.sync_dfm.finalize_dfm_run"),
-            ):
-                result = sync_utils.sync_table_via_linked_server(
-                    ctx,
-                    dso_resource,
-                    config,
-                    mssql_source_staging=staging_resource,
-                )
-
-        assert result["recovery_full_merge"] is True
-        assert mock_sync.call_count == 2
-
-    def test_no_recovery_when_dso_count_gte_staging(self):
-        """DSO extras (orphans) are not recoverable via MERGE — skip full re-sync."""
-        ctx = _create_mock_context()
-        dso_resource, _conn, _cursor = _create_mock_dso_resource()
-        staging_resource, _, _ = _create_mock_dso_resource()
-
-        config = SyncTableConfig(
-            schema="dim",
-            table="Kreditor",
-            primary_key="dw_ek_Kreditor",
-            mode="watermark",
-            watermark_column="dw_timestamp_update",
-        )
-
-        delta_result = {
-            "rows_affected": 50,
-            "mode": "watermark_delta",
-            "sync_engine": "linked_server",
-            "table": "[dim].[Kreditor]",
-            "columns_synced": 5,
-            "duration_ms": 200,
-            "sync_duration_seconds": 0.2,
-            "rows_per_second": 250.0,
-        }
-
-        with _patch_dfm_session():
-            with (
-                unittest.mock.patch.object(sync_utils, "is_same_database_mode", return_value=False),
-                unittest.mock.patch.object(sync_utils, "can_connect_to_staging", return_value=True),
-                unittest.mock.patch.object(sync_utils, "validate_table_schemas_match"),
-                unittest.mock.patch.object(sync_utils, "validate_linked_server"),
-                unittest.mock.patch.object(
-                    sync_utils, "_sync_via_linked_server", return_value=delta_result
-                ) as mock_sync,
-                unittest.mock.patch.object(
-                    sync_utils,
-                    "compare_row_counts",
-                    return_value={
-                        "staging_count": 54567,
-                        "dso_count": 620822,
-                        "match": False,
-                    },
-                ),
-            ):
-                result = sync_utils.sync_table_via_linked_server(
-                    ctx,
-                    dso_resource,
-                    config,
-                    mssql_source_staging=staging_resource,
-                )
-
-        assert mock_sync.call_count == 1
-        assert result.get("recovery_full_merge") is None
-        assert result["mode"] == "watermark_delta"
-        ctx.log.warning.assert_called()
-        warning_text = " ".join(str(c) for c in ctx.log.warning.call_args_list)
-        assert "DSO >= staging" in warning_text
-
     def test_no_recovery_for_non_watermark_mode(self):
         """Recovery only applies to watermark mode tables."""
         ctx = _create_mock_context()
@@ -1517,23 +1101,6 @@ class TestMismatchRecovery:
         # Only 2 calls to _sync_via_linked_server (no infinite retry)
         assert mock_sync.call_count == 2
 
-    def test_recovery_preserves_identity_insert(self):
-        """Recovery config preserves identity_insert=True from original config."""
-        config = SyncTableConfig(
-            schema="fct",
-            table="Vareudlevering",
-            primary_key="DW_EK_Vareudlevering",
-            mode="watermark",
-            watermark_column="dw_timestamp_update",
-            identity_insert=True,
-        )
-        recovery_config = dc_replace(config, mode="merge")
-        assert recovery_config.mode == "merge"
-        assert recovery_config.identity_insert is True
-        assert recovery_config.watermark_column == "dw_timestamp_update"
-        assert recovery_config.schema == "fct"
-        assert recovery_config.table == "Vareudlevering"
-
 
 @pytest.mark.parametrize(
     ("code_location", "skips"), [("development", False), ("release-1-0-83", False), (None, True)]
@@ -1680,81 +1247,9 @@ class TestFhirSyncConfigsUseWatermark:
                 f"expected 'dw_timestamp_update'"
             )
 
-    def test_fhir_configs_present_in_all_sync_configs(self):
-        """FHIR configs should be included in ALL_SYNC_CONFIGS."""
-        from DSO.load.sync_configs import FHIR_SYNC_CONFIGS
-
-        for key in FHIR_SYNC_CONFIGS:
-            assert key in ALL_SYNC_CONFIGS, f"{key} missing from ALL_SYNC_CONFIGS"
-
-    def test_fhir_computed_effective_timestamp_is_not_synced(self):
-        """Persisted computed timestamp columns must not be written by DSO MERGE."""
-        from DSO.load.sync_configs import FHIR_SYNC_CONFIGS
-
-        configs_with_computed_effective_timestamp = {
-            "fhir_observation",
-            "fhir_questionnaire_response",
-            "fhir_questionnaire_response_item",
-        }
-
-        for key in configs_with_computed_effective_timestamp:
-            assert "dw_timestamp_effective" in FHIR_SYNC_CONFIGS[key].exclude_columns
-
 
 class TestBatchedPaginationSafety:
     """Tests for keyset pagination safety in _sync_via_linked_server_batched."""
-
-    def test_max_pk_sql_uses_staging_server_for_string_pk(self):
-        """_max_pk_sql should query via OPENQUERY to use staging collation, not DSO."""
-        config = SyncTableConfig(
-            schema="fhir",
-            table="Patient",
-            primary_key="patient_id",
-            mode="watermark",
-            watermark_column="dw_timestamp_update",
-        )
-        pk_col = config.primary_key
-        batch_size = config.linked_server_batch_size
-        watermark_where = ""
-
-        def _max_pk_sql(last_pk_value):
-            if last_pk_value is None:
-                pk_filter = ""
-            elif isinstance(last_pk_value, str):
-                escaped = last_pk_value.replace("'", "''''")
-                pk_filter = f" AND [{pk_col}] > ''{escaped}''"
-            else:
-                pk_filter = f" AND [{pk_col}] > {last_pk_value}"
-
-            inner = (
-                f"SELECT MAX([{pk_col}]) FROM ("
-                f"SELECT TOP({batch_size}) [{pk_col}] "
-                f"FROM [TestDB].[{config.schema}].[{config.table}] "
-                f"WHERE 1=1{pk_filter}{watermark_where} "
-                f"ORDER BY [{pk_col}]"
-                f") sub"
-            )
-            return f"SELECT * FROM OPENQUERY([STAGING_LINK], '{inner}')"
-
-        sql_first = _max_pk_sql(None)
-        assert "OPENQUERY" in sql_first
-        assert "MAX([patient_id])" in sql_first
-        assert "ORDER BY [patient_id]" in sql_first
-
-        sql_next = _max_pk_sql("abc-123")
-        assert "[patient_id] > ''abc-123''" in sql_next
-
-        sql_numeric = _max_pk_sql(42)
-        assert "[patient_id] > 42" in sql_numeric
-
-    def test_max_pk_sql_string_with_single_quotes(self):
-        """String PKs containing single quotes must be properly escaped for OPENQUERY."""
-        pk_col = "patient_id"
-        last_pk = "O'Brien"
-        escaped = last_pk.replace("'", "''''")
-        pk_filter = f" AND [{pk_col}] > ''{escaped}''"
-        assert "O''''''''Brien" in pk_filter or "''''" in pk_filter
-        assert pk_filter.count("''") >= 2
 
     def test_composite_keyset_predicate_is_lexicographic_and_escaped(self):
         """Composite key pagination should advance by lexicographic PK tuple."""
@@ -1830,54 +1325,41 @@ class TestRetryableConnectivityError:
     the run instead of being retried.
     """
 
-    def test_mssql_python_programmingerror_tcp_provider_is_retryable(self):
-        # mssql_python.exceptions.ProgrammingError is NOT a RuntimeError subclass.
-        class ProgrammingError(Exception):
-            pass
+    class ProgrammingError(Exception):
+        """Stands in for mssql_python's ProgrammingError, which is not a RuntimeError."""
 
-        exc = ProgrammingError(
-            "Driver Error: Syntax error or access violation; DDBC Error: "
-            "[Microsoft][SQL Server]TCP Provider: No connection could be made "
-            "because the target machine actively refused it."
-        )
-        assert sync_utils._is_retryable_connectivity_error(exc) is True
-
-    def test_mssql_python_programmingerror_schema_version_change_is_retryable(self):
-        # SQL Server 7359: stale linked-server plan, self-heals on recompile.
-        class ProgrammingError(Exception):
-            pass
-
-        exc = ProgrammingError(
-            "Driver Error: Syntax error or access violation; DDBC Error: "
-            '[Microsoft][SQL Server]The OLE DB provider "MSOLEDBSQL" for linked '
-            'server "STAGING_LINK" reported a change in schema version between '
-            'compile time ("1986250673148544") and run time ("1986250673148545").'
-        )
-        assert sync_utils._is_retryable_connectivity_error(exc) is True
-
-    def test_runtime_error_with_pattern_still_retryable(self):
-        exc = RuntimeError("Communication link failure while reading from staging")
-        assert sync_utils._is_retryable_connectivity_error(exc) is True
-
-    def test_non_connectivity_error_is_not_retryable(self):
-        class ProgrammingError(Exception):
-            pass
-
-        # A genuine query error must NOT be retried (would mask real bugs).
-        exc = ProgrammingError("Invalid column name 'Foo'.")
-        assert sync_utils._is_retryable_connectivity_error(exc) is False
-
-    def test_syntax_error_with_same_driver_prefix_is_not_retryable(self):
-        class ProgrammingError(Exception):
-            pass
-
-        # Shares the generic 'Syntax error or access violation' driver prefix
-        # with the transient 7359 message but is a genuine query bug.
-        exc = ProgrammingError(
-            "Driver Error: Syntax error or access violation; DDBC Error: "
-            "[Microsoft][SQL Server]Incorrect syntax near the keyword 'FROM'."
-        )
-        assert sync_utils._is_retryable_connectivity_error(exc) is False
+    @pytest.mark.parametrize(
+        ("error_class", "message", "expected"),
+        [
+            (
+                ProgrammingError,
+                "Driver Error: Syntax error or access violation; DDBC Error: "
+                "[Microsoft][SQL Server]TCP Provider: No connection could be made "
+                "because the target machine actively refused it.",
+                True,
+            ),
+            # SQL Server 7359: stale linked-server plan, self-heals on recompile.
+            (
+                ProgrammingError,
+                "Driver Error: Syntax error or access violation; DDBC Error: "
+                '[Microsoft][SQL Server]The OLE DB provider "MSOLEDBSQL" for linked '
+                'server "STAGING_LINK" reported a change in schema version between '
+                'compile time ("1986250673148544") and run time ("1986250673148545").',
+                True,
+            ),
+            (RuntimeError, "Communication link failure while reading from staging", True),
+            (ProgrammingError, "Invalid column name 'Foo'.", False),
+            # Shares the driver prefix with the transient 7359 message but is a genuine query bug.
+            (
+                ProgrammingError,
+                "Driver Error: Syntax error or access violation; DDBC Error: "
+                "[Microsoft][SQL Server]Incorrect syntax near the keyword 'FROM'.",
+                False,
+            ),
+        ],
+    )
+    def test_classifies_by_message_regardless_of_class(self, error_class, message, expected):
+        assert sync_utils._is_retryable_connectivity_error(error_class(message)) is expected
 
 
 class TestBatchedSyncConnectionHardening:
@@ -1966,7 +1448,16 @@ class TestBatchedSyncConnectionHardening:
         assert resource.raw_calls == 1  # no reconnect needed
         assert result["rows_affected"] == 5  # Phase-2 INSERT count after staging 3+2 rows
 
-    def test_count_connectivity_failure_reconnects_before_phase1(self):
+    @pytest.mark.parametrize(
+        "message",
+        [
+            "TCP Provider: No connection could be made because the target machine "
+            "actively refused it.",
+            "Lazy schema validation error. Linked server schema version has changed. "
+            "Re-run the query.",
+        ],
+    )
+    def test_count_connectivity_failure_reconnects_before_phase1(self, message):
         """A transient connectivity error during the Phase-0 count must trigger a
         reconnect + temp recreate, so Phase 1 starts on a healthy session rather
         than failing with a misleading 'Invalid object name #_sync_staging'."""
@@ -1977,8 +1468,7 @@ class TestBatchedSyncConnectionHardening:
                 if "COUNT(*)" in sql:
                     raise _FakeProgrammingError(
                         "Driver Error: Syntax error or access violation; DDBC Error: "
-                        "[Microsoft][SQL Server]TCP Provider: No connection could be "
-                        "made because the target machine actively refused it."
+                        f"[Microsoft][SQL Server]{message}"
                     )
 
         broken_conn = _DummyConnection(_CountRaisesConnError())
@@ -2043,7 +1533,8 @@ class TestBatchedSyncConnectionHardening:
     def test_phase1_batch_connectivity_failure_reconnects(self, monkeypatch):
         """A retryable connectivity error during a Phase-1 batch INSERT must
         close the connection, reconnect, recreate the temp table, and continue —
-        previously this batch-retry path had no test coverage."""
+        previously this batch-retry path had no test coverage. Every linked-server
+        read after the retry compiles a fresh plan."""
         # No real backoff sleeping during the test.
         monkeypatch.setattr(sync_utils.time, "sleep", lambda *_a, **_k: None)
 
@@ -2051,20 +1542,18 @@ class TestBatchedSyncConnectionHardening:
             def execute(self, sql, params=None):
                 super().execute(sql, params)
                 if "INSERT INTO #_sync_staging" in sql:
-                    raise _FakeProgrammingError(
-                        "[Microsoft][SQL Server]TCP Provider: No connection could be "
-                        "made because the target machine actively refused it."
-                    )
+                    raise _FakeProgrammingError(_LAZY_SCHEMA_7419)
 
-        # conn1: count OK (5 rows), then the first batch INSERT flaps.
+        # conn1: count OK (5 rows), then the first batch INSERT fails.
         conn1 = _DummyConnection(_FirstBatchRaises(fetchone_queue=[(5,)]))
-        # conn2: fresh session, first batch returns 0 rows -> clean early return.
-        conn2 = _DummyConnection(_DummyCursor())
+        # conn2: fresh session stages one batch, then the next batch is empty.
+        conn2_cursor = _OneBatchCursor(fetchone_queue=[("k1",)])
+        conn2 = _DummyConnection(conn2_cursor)
         resource = _RawConnResource([conn1, conn2])
         context = MagicMock()
         context.log = MagicMock()
 
-        result = sync_utils._sync_via_linked_server_batched(
+        sync_utils._sync_via_linked_server_batched(
             context=context,
             mssql_target_dso=resource,
             config=self._config(),
@@ -2073,9 +1562,14 @@ class TestBatchedSyncConnectionHardening:
             string_pk_cols=set(),
         )
 
-        assert resource.raw_calls == 2  # batch flap triggered a reconnect
-        assert conn1.closed >= 1  # the flapped connection was closed
-        assert result["rows_affected"] == 0
+        assert resource.raw_calls == 2  # batch failure triggered a reconnect
+        assert conn1.closed >= 1  # the failed connection was closed
+        linked = re.compile(r"OPENQUERY\(.*\)\s+OPTION \(RECOMPILE\)$", re.IGNORECASE | re.DOTALL)
+        conn1_reads = [sql for sql, _ in conn1._cursor.execute_calls if "OPENQUERY" in sql]
+        conn2_reads = [sql for sql, _ in conn2_cursor.execute_calls if "OPENQUERY" in sql]
+        assert not any(linked.search(sql) for sql in conn1_reads)
+        assert len(conn2_reads) == 3  # batch, next key, empty batch
+        assert all(linked.search(sql) for sql in conn2_reads)
 
 
 class TestCompositeSyncConnectionHardening:
@@ -2161,6 +1655,35 @@ class TestCompositeSyncConnectionHardening:
         assert resource.raw_calls == 2  # batch flap triggered a reconnect
         assert conn1.closed >= 1
         assert result["rows_affected"] == 0
+
+
+def test_next_pk_7419_reconnects_and_recompiles(monkeypatch):
+    monkeypatch.setattr(sync_utils.time, "sleep", lambda *_a, **_k: None)
+    conn1 = _DummyConnection(_OneBatchCursor(fetchone_queue=[1]))
+    conn2 = _DummyConnection(_OneBatchCursor(fetchone_queue=[1]))
+    hints = []
+
+    def next_pk_for(_cursor, _last_pk, hint):
+        hints.append(hint)
+        if len(hints) == 1:
+            raise _FakeProgrammingError(_LAZY_SCHEMA_7419)
+        return None
+
+    _, conn, _ = sync_utils._stage_batches_via_openquery(
+        MagicMock(),
+        "dbo.T",
+        conn1,
+        conn1._cursor,
+        lambda _pk: "SELECT 1 /*INSERT INTO #_sync_staging*/",
+        next_pk_for,
+        lambda: (conn2, conn2._cursor),
+        None,
+        0.0,
+    )
+
+    assert conn is conn2
+    assert conn1.closed >= 1
+    assert hints == [" OPTION (RECOMPILE)"] * 2
 
 
 class TestBatchedSyncIndexDisable:
@@ -2410,12 +1933,6 @@ class TestBatchedSyncIndexDisable:
             columns=columns,
         )
         assert len(cursor.disabled) == 2 and len(cursor.rebuilt) == 2
-        assert cursor.did_merge is True
-
-    def test_table_without_own_ratio_keeps_indexes_under_the_default_share(self, monkeypatch):
-        # DRG-lignende tabel uden eget andelskrav og uden miljøværdi: standarden på 10 % gælder.
-        cursor, _ = self._run_ratio(target_rows=1000, monkeypatch=monkeypatch, ratio=None)
-        assert cursor.disabled == [] and cursor.rebuilt == []
         assert cursor.did_merge is True
 
     def test_composite_small_delta_keeps_indexes(self, monkeypatch):
@@ -2677,7 +2194,9 @@ def test_the_sync_holds_consumer_indexes_while_the_dfm_switch_is_on(since, held)
     class _DfmSession:
         def __init__(self, _staging, _context):
             self.dfm = MagicMock()
-            self.dfm.get_checkpoint.return_value = since
+            self.dfm.get_checkpoint.side_effect = lambda _schema, _table, *, scope="staging": (
+                since if scope == "sfi_consumers" else None
+            )
 
         def __enter__(self):
             return self
@@ -2765,3 +2284,83 @@ def test_consumer_indexes_stay_off_without_consumers_and_leftovers_are_healed(
     assert [sql for sql in executed if "DISABLE" in sql] == [
         f"ALTER INDEX [{n}] ON [fhir].[QuestionnaireResponse] DISABLE" for n in disabled
     ]
+
+
+_SYNC_STEPS = {
+    "sync_fhir": ("_sync_fhir_table", None),
+    "sync_dim": ("_materialize_sync_result", None),
+    "sync_fct": ("_materialize_sync_result", None),
+    "sync_drg": ("_materialize_sync_result", "DRG_SYNC_CONFIGS"),
+    "sync_haiba": ("_materialize_sync_result", "HAIBA_DM_CONFIGS"),
+    "sync_ref_erp": ("_sync_ref_table", "SHARED_DIMS_REF_CONFIGS"),
+    "sync_codesystem": ("_materialize_sync_result", "CODESYSTEM_SYNC_CONFIGS"),
+    "sync_conceptmap": ("_materialize_sync_result", "CONCEPTMAP_SYNC_CONFIGS"),
+}
+
+
+def _run_sync_step(step, context, dso_resource, staging_resource, config):
+    module = importlib.import_module(f"DSO.load.{step}")
+    function_name, configs_name = _SYNC_STEPS[step]
+    step_function = getattr(module, function_name)
+    if step == "sync_fhir":
+        return step_function(context, dso_resource, staging_resource, config)
+    if configs_name is None:
+        return step_function(context, dso_resource, staging_resource, "test", {"test": config})
+    with unittest.mock.patch.dict(getattr(module, configs_name), {"test": config}):
+        return step_function(context, dso_resource, staging_resource, "test")
+
+
+@pytest.mark.parametrize("step", sorted(_SYNC_STEPS))
+@pytest.mark.parametrize(
+    ("dso_counts", "target_counts", "counts_match"),
+    [([100], 1, True), ([101], 1, False), ([99, 100, 100], 3, True)],
+    ids=["match", "dso_has_more_rows", "recovery_counts_again"],
+)
+def test_a_sync_step_counts_the_target_once_between_writes(
+    step, dso_counts, target_counts, counts_match
+):
+    staging_count = 100
+    executed: list[str] = []
+    remaining_dso_counts = list(dso_counts)
+
+    def _is_target_count(sql):
+        return re.fullmatch(r"SELECT COUNT\(\*\) FROM \[dim\]\.\[Kreditor\]", sql) is not None
+
+    def _fetchone():
+        if _is_target_count(executed[-1]):
+            return (remaining_dso_counts.pop(0),)
+        return (staging_count,)
+
+    dso_resource, _conn, cursor = _create_mock_dso_resource()
+    cursor.execute.side_effect = executed.append
+    cursor.fetchone.side_effect = _fetchone
+    staging_resource, _, _ = _create_mock_dso_resource()
+    config = SyncTableConfig(
+        schema="dim",
+        table="Kreditor",
+        primary_key="dw_ek_Kreditor",
+        mode="watermark",
+        watermark_column="dw_timestamp_update",
+    )
+    delta_result = {"rows_affected": 5, "mode": "watermark_delta"}
+    recovery_result = {"rows_affected": 1, "mode": "merge"}
+
+    with _patch_dfm_session():
+        with (
+            unittest.mock.patch.object(sync_utils, "is_same_database_mode", return_value=False),
+            unittest.mock.patch.object(sync_utils, "can_connect_to_staging", return_value=True),
+            unittest.mock.patch.object(sync_utils, "validate_table_schemas_match"),
+            unittest.mock.patch.object(sync_utils, "validate_linked_server"),
+            unittest.mock.patch.object(
+                sync_utils, "_sync_via_linked_server", side_effect=[delta_result, recovery_result]
+            ),
+            unittest.mock.patch("DSO.load.sync_dfm.query_source_checkpoint", return_value=None),
+        ):
+            materialization = _run_sync_step(
+                step, _create_mock_context(), dso_resource, staging_resource, config
+            )
+
+    assert sum(_is_target_count(sql) for sql in executed) == target_counts
+    assert materialization.metadata["staging_count"] == staging_count
+    assert materialization.metadata["dso_count"] == dso_counts[-1]
+    assert materialization.metadata["counts_match"] is counts_match

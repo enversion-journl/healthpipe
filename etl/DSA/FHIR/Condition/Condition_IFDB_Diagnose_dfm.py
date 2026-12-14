@@ -41,11 +41,11 @@ from DSA.FHIR.utils.ifdb.posting_config import (
     TAG_CHUNK_SIZE,
     TAG_MAX_WORKERS,
 )
-from DSA.FHIR.utils.ifdb.transforms import is_true_flag as _is_true_flag
 from DSA.FHIR.utils.ifdb.transforms import (
+    ifdb_datetime_to_fhir,
     normalize_oracle_id,
-    parse_clob_datetime_safe,
 )
+from DSA.FHIR.utils.ifdb.transforms import is_true_flag as _is_true_flag
 from DSA.FHIR.utils.reference_resolver import (
     ReferenceFieldConfig,
     ResolveValuesFn,
@@ -181,13 +181,13 @@ def _transform_diagnose_to_fhir(
             text=str(diagnose_kodetekst) if diagnose_kodetekst else None,
         )
 
-        recorded_date = parse_clob_datetime_safe(beslut_tidspunkt)
-        onset_dt = parse_clob_datetime_safe(opret_tidspunkt)
-        abatement_dt = parse_clob_datetime_safe(afslut_tidspunkt)
+        recorded_date = ifdb_datetime_to_fhir(beslut_tidspunkt)
+        onset_dt = ifdb_datetime_to_fhir(opret_tidspunkt)
+        abatement_dt = ifdb_datetime_to_fhir(afslut_tidspunkt)
 
         pid = normalize_oracle_id(patient_id)
         extensions = [build_is_deleted_extension(deleted_int)]
-        modtidspunkt_dt = parse_clob_datetime_safe(row_dict.get("MODTIDSPUNKT"))
+        modtidspunkt_dt = ifdb_datetime_to_fhir(row_dict.get("MODTIDSPUNKT"))
         if modtidspunkt_dt:
             extensions.append(
                 Extension.construct(url=EXTENSION_MODTIDSPUNKT, valueDateTime=modtidspunkt_dt)

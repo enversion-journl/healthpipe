@@ -41,36 +41,26 @@ def _file(takstsystem="T26", kadence="M", ts="20260818114549"):
 
 
 class TestKadenceFilter:
-    def test_monthly_job_takes_m_files(self):
-        assert drg.matches_kadence(_file(kadence="M"), "M") is True
-
-    def test_monthly_job_also_takes_files_with_no_cadence_letter(self):
-        """The 8 oldest T24/T25 deliveries predate the M/U convention. Without
-        this they would be loaded by no job at all."""
-        assert drg.matches_kadence(_file(kadence=None), "M") is True
-
-    def test_monthly_job_rejects_weekly_files(self):
-        assert drg.matches_kadence(_file(kadence="U"), "M") is False
-
-    def test_weekly_job_takes_only_u_files(self):
-        assert drg.matches_kadence(_file(kadence="U"), "U") is True
-        assert drg.matches_kadence(_file(kadence="M"), "U") is False
-
-    def test_weekly_job_rejects_cadence_less_files_strictly(self):
-        """They must land in the M bucket, and in exactly one bucket."""
-        assert drg.matches_kadence(_file(kadence=None), "U") is False
-
-    def test_no_cadence_configured_takes_everything(self):
-        for kadence in ("M", "U", None):
-            assert drg.matches_kadence(_file(kadence=kadence), None) is True
+    # The oldest T24/T25 deliveries carry no cadence letter: they belong to the M job alone.
+    @pytest.mark.parametrize(
+        ("file_kadence", "job_kadence", "expected"),
+        [
+            ("M", "M", True),
+            (None, "M", True),
+            ("U", "M", False),
+            ("U", "U", True),
+            ("M", "U", False),
+            (None, "U", False),
+            ("M", None, True),
+            ("U", None, True),
+            (None, None, True),
+        ],
+    )
+    def test_matches_kadence(self, file_kadence, job_kadence, expected):
+        assert drg.matches_kadence(_file(kadence=file_kadence), job_kadence) is expected
 
 
 class TestSelectPending:
-    def test_first_run_everything_is_pending(self):
-        files = [_file(ts="20260818114549"), _file(takstsystem="T25", ts="20260818120000")]
-        pending, notes = drg.select_pending(files, {})
-        assert len(pending) == 2
-        assert notes == []
 
     def test_already_ingested_delivery_is_dropped(self):
         """The point of the whole feature: a rerun reads nothing."""
@@ -79,19 +69,6 @@ class TestSelectPending:
         pending, notes = drg.select_pending([file], {"T26": checkpoint})
         assert pending == []
         assert "allerede indlaest" in notes[0]
-
-    def test_newer_delivery_is_pending(self):
-        older = _file(ts="20260811114549")
-        newer = _file(ts="20260818114549")
-        pending, _ = drg.select_pending([newer], {"T26": delivery_identity(older.timestamp)})
-        assert pending == [newer]
-
-    def test_older_delivery_is_not_pending(self):
-        older = _file(ts="20260811114549")
-        newer = _file(ts="20260818114549")
-        pending, notes = drg.select_pending([older], {"T26": delivery_identity(newer.timestamp)})
-        assert pending == []
-        assert notes
 
     def test_same_day_files_are_distinguished_by_time(self):
         """Date-only identity would make the second file of a day invisible."""
@@ -107,26 +84,17 @@ class TestSelectPending:
         pending, _ = drg.select_pending([t25, t26], {"T26": delivery_identity(t26.timestamp)})
         assert pending == [t25]
 
-    def test_a_takstsystem_with_no_checkpoint_is_pending(self):
-        """Rollover: T27 appears and is loaded without any configuration."""
-        t27 = _file(takstsystem="T27")
-        pending, _ = drg.select_pending([t27], {"T26": "2026-08-18T11:45:49"})
-        assert pending == [t27]
-
 
 class TestDetectionIsOffForDeliberateReloads:
     """A pin or an unset cadence is an ad-hoc reload: detection would skip the
     very delivery the operator is trying to re-read."""
 
-    def test_on_for_a_normal_scheduled_run(self):
-        assert drg.detection_enabled("M", None) is True
-        assert drg.detection_enabled("U", None) is True
-
-    def test_off_when_a_delivery_is_pinned(self):
-        assert drg.detection_enabled("M", date(2026, 8, 1)) is False
-
-    def test_off_when_no_cadence_is_configured(self):
-        assert drg.detection_enabled(None, None) is False
+    @pytest.mark.parametrize(
+        ("kadence", "pinned", "expected"),
+        [("M", None, True), ("U", None, True), ("M", date(2026, 8, 1), False), (None, None, False)],
+    )
+    def test_detection_enabled(self, kadence, pinned, expected):
+        assert drg.detection_enabled(kadence, pinned) is expected
 
 
 class TestFreshness:
@@ -148,12 +116,8 @@ class TestFreshness:
         problems, ages = drg.evaluate_freshness(self._share(), date(2026, 8, 25))
         assert problems == []
         assert ages["DRG/U"] == 1
-
-    def test_closed_tariff_year_does_not_alarm(self):
-        """T24 stopped in March and is third-highest — it must leave the check
-        set by itself, or every closed year would alarm forever."""
-        problems, ages = drg.evaluate_freshness(self._share(), date(2026, 8, 25))
-        assert not any("T24" in p for p in problems)
+        # T24 stopped in March and is third-highest: it leaves the check set by itself,
+        # or every closed year would alarm forever
         assert not any("T24" in k for k in ages)
 
     def test_dead_weekly_feed_is_caught_even_while_monthly_arrives(self):

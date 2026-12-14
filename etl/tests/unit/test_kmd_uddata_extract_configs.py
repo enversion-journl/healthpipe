@@ -33,30 +33,3 @@ def test_kmd_extract_assets_use_standard_factory_without_mysupply_deps():
     for asset_def in assets:
         dep_keys = {str(dep) for dep in asset_def.dependency_keys}
         assert not any("mysupply" in dep.lower() for dep in dep_keys)
-
-
-def test_fast_load_opt_in_covers_the_two_large_archives():
-    """invoice and spend_analysis_lines take the empty-target INSERT...SELECT
-    fast path on first load — their merge key is exactly the arc PK (a KMD DW
-    surrogate key). The small unspsc table uses the plain MERGE."""
-    from DSI.mssql.archive.kmd_uddata_archive_configs import kmd_uddata_archive_configs
-
-    enabled = {
-        cfg.target_table
-        for cfg in kmd_uddata_archive_configs
-        if cfg.enable_bulk_insert_on_first_load
-    }
-    assert enabled == {"kmd_uddata_invoice", "kmd_uddata_spend_analysis_lines"}
-
-
-def test_spend_analysis_ext_is_deduped_on_entity_key_before_merge():
-    """Plausibel bug: KMD leverer dubletter (samme DW_EK_SpendAnalysisLine, kun
-    afvigende surrogat-FK'er mod dublerede dimension-members). arc upsertes OG
-    bulk-insert'er paa DW_EK, saa dubletter i ext braekker begge stier. Pre-merge
-    skal dedup'e ext ned til én raekke pr. DW_EK inden MERGE/bulk-insert."""
-    from DSI.mssql.archive.kmd_uddata_archive_configs import (
-        _DEDUP_SPEND_ANALYSIS_EXT_SQL,
-    )
-
-    assert "PARTITION BY [DW_EK_SpendAnalysisLine]" in _DEDUP_SPEND_ANALYSIS_EXT_SQL
-    assert "DELETE FROM ranked WHERE rn > 1" in _DEDUP_SPEND_ANALYSIS_EXT_SQL

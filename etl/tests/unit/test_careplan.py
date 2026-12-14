@@ -455,29 +455,6 @@ def test_careplan_without_resolvable_patient_is_dropped():
 
 
 @pytest.mark.unit
-def test_status_always_active():
-    """Status is always 'active' regardless of marker content."""
-    result = _build_alle_markoerer_careplan_dict(
-        patient_id="P600",
-        markers=[_make_marker(), _make_marker()],
-    )
-    assert result["status"] == "active"
-
-
-@pytest.mark.unit
-def test_all_activities_have_completed_status():
-    """Every activity has status 'completed'."""
-    markers = [
-        _make_marker(object_id=f"OBJ{i}", timestamp=f"2025-01-{i + 1:02d} 00:00:00")
-        for i in range(5)
-    ]
-
-    result = _build_alle_markoerer_careplan_dict(patient_id="P700", markers=markers)
-
-    assert all(a["status"] == "completed" for a in result["activities"])
-
-
-@pytest.mark.unit
 def test_staff_reference_is_carried_but_not_resolved_to_practitioner():
     """RESPONSIBLE_STAFF_PERSID stays on the resource; nothing tries to resolve it.
 
@@ -607,15 +584,6 @@ def test_a_sentinel_cpr_does_not_fuse_unrelated_patients():
 
 
 # ─── Chunking ────────────────────────────────────────────────────────
-
-
-@pytest.mark.unit
-def test_careplan_chunk_stage_default_limits_reference_fanout():
-    # Default deliberately raised 1_000 -> 5_000 ("Stabilize CarePlan monthly
-    # execution"). On the DFM path the unit is patients per batch, which is the
-    # same thing: one CarePlan per patient.
-    assert careplan_module.CAREPLAN_CHUNK_STAGE.chunk_size == 5_000
-    assert careplan_module.CAREPLAN_CHUNK_STAGE.cleanup_resource_types == frozenset({"CarePlan"})
 
 
 # ─── CarePlan ID resolution ──────────────────────────────────────────

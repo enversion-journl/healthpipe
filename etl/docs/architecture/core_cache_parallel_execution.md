@@ -307,9 +307,9 @@ Current targeted coverage for this architecture lives in:
 |-----------|----------|
 | `etl/tests/unit/test_core_parallel_runner.py` | Env fallback, threshold gating, streaming consumers, sequential fallback, named calls, spawn path setup |
 | `etl/tests/unit/test_core_chunked_pipeline.py` | Setup-once + per-chunk transform+post + finally cleanup contract for `run_chunked_transform_post` |
-| `etl/tests/unit/test_identifier_cache_optin.py` | Cache facade behavior, dict/SQLite backing changes, safe clear, diagnostics, malformed cache TTL fallback |
-| `etl/tests/unit/test_aktivitetsresultat_parallel_parse.py` | Observation parse parity and stage integration |
-| `etl/tests/unit/test_ris_ydelse_skipped_dependency_pin.py` | Pin: RIS dependency resolution operates on transformed Procedures, never on skipped raw rows |
+| `etl/tests/unit/test_identifier_cache_optin.py` | Cache facade behavior, dict/SQLite backing changes, safe clear, malformed cache TTL fallback |
+| `etl/tests/unit/test_aktivitetsresultat_parallel_parse.py` | Lossless XML parse: parallel output equals sequential, and OPDATERET_TID reaches the parsed rows |
+| `etl/tests/unit/test_aktivitetsresultat_dict_determinism.py` | Dict build parity between parallel and sequential XML parsing, and row order |
 | `etl/tests/unit/test_fhir_database_sharded_dict_upsert.py` | Direct DB post/upsert behavior around FHIR resource posting |
 | `etl/tests/unit/test_fhir_database_batch_upsert_fallback.py` | Batch upsert fallback behavior |
 

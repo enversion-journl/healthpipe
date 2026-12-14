@@ -8,31 +8,20 @@ dso_lineage:
   Type: bridge
   TableName: bridge.AftaleLager
   Domain: [ERP]
-  Description: >
-    Aftale <-> lager/sygehus-styring fra ILS lafthsgh ("Benyttes af", spec
-    2026-08-31-prisloese-linjer-og-aftalelager). Rows kun for STEEREDE aftaler
-    (dim.Aftale.alle_maa_benytte = 0 <=> aftalen har rows her); ingen rows for
-    en aftale betyder at alle sygehuse/lagre maa koebe ind paa den. sgh er
-    kildens sammensatte sygehus+lager-noegle og splittes i staging: 2 tegn
-    naar praefiks '55', ellers 4 tegn = sygehus; resten = lager (NULL = helt
-    sygehus deltager, ingen lager-specifik raekke).
-
-    Kendt begraensning: arc.ils_lafthsgh er upsert-only (detect_deletes=False)
-    — ophaevet styring i ILS forsvinder ikke af sig selv; kraever manuel
-    arc-oprydning eller delete-detektion paa arkivet.
-  Grain: "Én række pr. (clean_code_Aftale, sgh_raw) — aftale x lager/sygehus-styringsraekke fra ILS lafthsgh"
+  Description: "Kobling mellem aftaler og de lagre og sygehuse, aftalen er styret til, fra ILS (Benyttes af). Der er kun rækker for styrede aftaler (dim.Aftale.alle_maa_benytte = 0); har en aftale ingen rækker her, må alle sygehuse og lagre købe ind på den. Sygehus og lager er splittet fra kildens sammensatte nøgle: 2 tegn, når den begynder med 55, ellers 4 tegn er sygehuset, og resten er lageret, når nøglen er længere end 4 tegn (ellers er lageret tomt, og hele sygehuset deltager). Ophævet styring i ILS forsvinder ikke af sig selv fra tabellen."
+  Grain: "Én række pr. aftale og lager eller sygehus, som aftalen er styret til (fra ILS)."
 
   SourceSystems:
     - ils: [dbo.lafthsgh]
 
   Columns:
-    dw_sk_AftaleLager:   { Type: PK, DataType: BIGINT, Expr: "IDENTITY — én pr. styringsraekke" }
-    dw_ek_Aftale:        { Type: FK, DataType: INT, FK-Target: dim.Aftale, Source: [ils.dbo.lafthsgh.lnr, ils.dbo.lafthsgh.aftale] }
-    dw_ek_Lager:         { Type: FK, DataType: BIGINT, FK-Target: dim.Lager, Source: [ils.dbo.lafthsgh.sgh], Expr: "Opslag via map.Lager paa den KANONISKE composite-noegle 'SGH_{sygehus}_LGR_{lager}' (samme format som stg_dim_Lager saetter som clean_code_Lager) — IKKE pre_stg_Vareudlevering_ils's bare 'LGR_'-udtryk, som er dead code og altid ville miss'e", Description: "Sygehus-only raekker (lager IS NULL) falder tilbage til SGH_{sygehus}-konceptet (blandet granularitet; lager IS NULL markerer niveauet) — -1 betyder altid aegte map-miss" }
-    clean_code_Aftale:   { DataType: NVARCHAR(200), Source: [ils.dbo.lafthsgh.lnr, ils.dbo.lafthsgh.aftale], Expr: "AFTALE_{lnr}_{aftale} — samme udtryk som fct.AftaleVarePris" }
-    sgh_raw:              { DataType: NVARCHAR(20), Source: [ils.dbo.lafthsgh.sgh], Description: "Kildens sammensatte sygehus+lager-noegle, ikke splittet" }
-    sygehus:              { DataType: NVARCHAR(10), Source: [ils.dbo.lafthsgh.sgh], Expr: "LEFT(sgh, 2) naar praefiks '55', ellers LEFT(sgh, 4)" }
-    lager:                { DataType: NVARCHAR(10), Source: [ils.dbo.lafthsgh.sgh], Expr: "Rest af sgh efter sygehus-delen; NULL = raekken daekker hele sygehuset" }
-    maa_benyttes:         { DataType: BIT, Source: [ils.dbo.lafthsgh.sw_benyt] }
-    foerste_prioritet:    { DataType: BIT, Source: [ils.dbo.lafthsgh.sw_prioritet] }
-    dw_is_deleted:        { DataType: BIT, Expr: "Pre-delete-sweep over hele tabellen (full staging => full scope) + MERGE, se bridge_AftaleLager" }
+    dw_sk_AftaleLager:   { Type: PK, DataType: BIGINT, Expr: "IDENTITY — én pr. styringsraekke", Description: "Nøgle til rækken; én pr. kombination af aftale og lager eller sygehus." }
+    dw_ek_Aftale:        { Type: FK, DataType: INT, FK-Target: dim.Aftale, Source: [ils.dbo.lafthsgh.lnr, ils.dbo.lafthsgh.aftale], Description: "Nøgle til aftalen." }
+    dw_ek_Lager:         { Type: FK, DataType: BIGINT, FK-Target: dim.Lager, Source: [ils.dbo.lafthsgh.sgh], Expr: "Opslag via map.Lager paa den KANONISKE composite-noegle 'SGH_{sygehus}_LGR_{lager}' (samme format som stg_dim_Lager saetter som clean_code_Lager) — IKKE pre_stg_Vareudlevering_ils's bare 'LGR_'-udtryk, som er dead code og altid ville miss'e", Description: "Sygehus-only rækker (lager IS NULL) falder tilbage til SGH_{sygehus}-konceptet (blandet granularitet; lager IS NULL markerer niveauet) — -1 betyder altid ægte map-miss" }
+    clean_code_Aftale:   { DataType: NVARCHAR(200), Source: [ils.dbo.lafthsgh.lnr, ils.dbo.lafthsgh.aftale], Expr: "AFTALE_{lnr}_{aftale} — samme udtryk som fct.AftaleVarePris", Description: "Forretningsnøgle, der identificerer aftalen entydigt; dannet af leverandørnummer og aftalenummer." }
+    sgh_raw:              { DataType: NVARCHAR(20), Source: [ils.dbo.lafthsgh.sgh], Description: "Kildens sammensatte nøgle, som rummer både sygehus og lager (sgh i ILS); den er her ikke splittet." }
+    sygehus:              { DataType: NVARCHAR(10), Source: [ils.dbo.lafthsgh.sgh], Expr: "LEFT(sgh, 2) naar praefiks '55', ellers LEFT(sgh, 4)", Description: "Kode for det sygehus, aftalen er knyttet til; de første 2 tegn af den sammensatte nøgle, når den begynder med 55, ellers de første 4." }
+    lager:                { DataType: NVARCHAR(10), Source: [ils.dbo.lafthsgh.sgh], Expr: "SUBSTRING(sgh, 3, 20) naar praefiks '55', ellers SUBSTRING(sgh, 5, 20); kun naar sgh er laengere end 4 tegn, ellers NULL", Description: "Kode for det lager, aftalen er knyttet til; tegnene efter sygehusdelen af den sammensatte nøgle, når den er længere end 4 tegn. Tom, når rækken gælder hele sygehuset." }
+    maa_benyttes:         { DataType: BIT, Source: [ils.dbo.lafthsgh.sw_benyt], Description: "1 hvis aftalen må benyttes af sygehuset eller lageret, ellers 0." }
+    foerste_prioritet:    { DataType: BIT, Source: [ils.dbo.lafthsgh.sw_prioritet], Description: "Markering af, at aftalen har første prioritet for sygehuset eller lageret." }
+    dw_is_deleted:        { DataType: BIT, Expr: "Pre-delete-sweep over hele tabellen (full staging => full scope) + MERGE, se bridge_AftaleLager", Description: "1 hvis koblingen ikke længere findes i ILS, ellers 0." }

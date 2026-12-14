@@ -22,9 +22,8 @@ has the short quick-start; this guide goes deeper for day-to-day development.
     works but is slower; for a native alternative override `MSSQL_IMAGE` +
     `MSSQL_PLATFORM` (see [.env.template](.env.template)).
 - **[VS Code](https://code.visualstudio.com/)** with the [Dev Containers extension](https://marketplace.visualstudio.com/items?itemName=ms-vscode-remote.remote-containers).
-- **SSH keys** — your `~/.ssh` is mounted into the container (see `mounts` in
-  [devcontainer.json](devcontainer.json)). Pushing over SSH uses it, and so does commit
-  signing, if you switch it on (see [Commit signing](#commit-signing)).
+- **SSH keys** (optional) — if you push over SSH, your `~/.ssh` is mounted into the
+  container (see `mounts` in [devcontainer.json](devcontainer.json)).
 
 ## Getting started
 
@@ -83,69 +82,7 @@ yields a coherent stack.
 
 ## Commit signing
 
-Signing is **off by default**. Switch it on if your Git host rejects unsigned commits
-(see [Switching signing on](#switching-signing-on)). On the host, signing is usually set up
-in a `~/.gitconfig` `includeIf` with a `/Users/...` key path; neither resolves inside the
-container. With signing on, on every start,
-[startup_scripts/setup-git-signing.sh](startup_scripts/setup-git-signing.sh) turns on SSH
-signing for commits and tags in `/workspaces/healthpipe` only, with your own key from
-the mounted `~/.ssh`. It picks the first of:
-
-1. `GIT_SIGNING_KEY` — the key's file name in `~/.ssh`, set in `.devcontainer/.env`;
-2. the file name of `user.signingkey` in the host `~/.gitconfig` that VS Code / Cursor copies
-   into the container (top-level only, an `includeIf` there is not followed);
-3. the `IdentityFile` of the `Host gitlab.com` block in `~/.ssh/config`.
-
-Without a key it leaves signing required, prints a warning in the container start log, and
-git refuses every commit until you name the key or switch signing off. While signing is on,
-nothing is committed unsigned, and the script never stops the container from starting. The settings live in
-`~/.config/git/devcontainer-signing.inc`, included from your global git config with
-`includeIf "gitdir:/workspaces/healthpipe/"`, for both `vscode` and `root`.
-
-### Once, on the host
-
-1. Register the public key on GitLab for signing (*Preferences → SSH Keys*, usage
-   *Authentication & Signing* or *Signing*).
-2. If that key is not the `IdentityFile` for `gitlab.com` in `~/.ssh/config`, name it:
-   ```bash
-   echo "GIT_SIGNING_KEY=id_ed25519.gitlab.com" >> .devcontainer/.env
-   ```
-   `.devcontainer/.env` is gitignored. A `GIT_SIGNING_KEY` exported in the shell that starts
-   the editor works too.
-3. Rebuild the container (*Dev Containers: Rebuild Container*) so it picks up the variable.
-
-**Passphrase-protected keys:** VS Code / Cursor forward the host ssh-agent into the
-container. With the key loaded in the agent (`ssh-add --apple-use-keychain ~/.ssh/<key>`
-on macOS) signing needs no passphrase. Without it, git falls back to the key file and asks
-for the passphrase on every commit, which works in a terminal but not from the editor's
-commit button. The start log says which of the two is in use.
-
-### Verify
-
-Inside the container:
-
-```bash
-cd /workspaces/healthpipe
-git config --show-origin --get user.signingkey        # your key, from devcontainer-signing.inc
-git switch -c tmp/signing-check
-git commit --allow-empty -m "signing check"
-git cat-file commit HEAD | grep -c gpgsig             # 1 = signed
-git switch - && git branch -D tmp/signing-check
-```
-
-To redo the setup without a restart:
-`bash .devcontainer/startup_scripts/setup-git-signing.sh`.
-
-### Switching signing on
-
-```bash
-echo "GIT_COMMIT_SIGNING=true" >> .devcontainer/.env
-```
-
-Then rebuild the container. `true`, `1` and `yes` (any case) switch signing on; unset or empty
-means off, and any other value keeps it off with a warning in the start log. With signing off,
-the script sets `commit.gpgsign` and `tag.gpgsign` to `false` for `/workspaces/healthpipe`,
-which also overrides signing that the host `~/.gitconfig` turns on globally.
+The devcontainer does not set up commit signing. Each commit needs a DCO sign-off (`git commit -s`), see [CONTRIBUTING.md](../CONTRIBUTING.md#dco-developer-certificate-of-origin).
 
 ## Architecture
 

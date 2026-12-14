@@ -14,7 +14,9 @@ redeliveries update in place and never re-key.
 Reads stg.fct_DRGKontakt (typed measures, resolved Borger/Organisation/Dato
 keys, materialised dimension clean_codes) and resolves the remaining keys
 from the maps. Soft-deleted contacts are staged through and retire their
-fact row via dw_is_deleted — rows are never deleted.
+fact row via dw_is_deleted — rows are never deleted. A new row also gets
+dw_sk_Borger and populationsansvar from dim.Borger; borger_keys_fct_DRGKontakt
+keeps them current afterwards.
 
 Control total (built in): live row counts and SUM(totalpris_drg) in the fact
 must equal the live archive per (leverancetype, takstsystem, aktivitetsaar);
@@ -27,8 +29,15 @@ guarantees.
 import dagster as dg
 from core.dfm_config import RunModeConfig
 from core.dfm_manager import DfmManager
+from core.mssql_application_lock import application_lock
 from core.resources import MSSQLResource
 from dagster import AssetExecutionContext, AssetKey, MaterializeResult, asset
+from DSA.SQL.borger_keys.config import BORGER_KEYS_CONFIG
+from DSA.SQL.borger_keys.engine import (
+    TABLE_LOCK_TIMEOUT_MS,
+    WRITTEN_COLUMNS,
+    new_row_keys_sql,
+)
 from utils.sql.write_timestamp import WRITE_TIMESTAMP_UTC
 
 # Columns carried 1:1 from stg.fct_DRGKontakt into the fact.
@@ -92,8 +101,10 @@ GROUP_FK_COLUMNS: tuple[str, ...] = ("dw_ek_DRGDiagnoseGruppe", "dw_ek_DRGProced
 MERGE_COLUMNS: tuple[str, ...] = tuple(c for c in FACT_COLUMNS if c not in GROUP_FK_COLUMNS)
 
 _staged_selects = ",\n    ".join(f"src.[{c}]" for c in STAGED_COLUMNS)
-_src_cols = ",\n        ".join(f"src.[{c}]" for c in FACT_COLUMNS)
-_insert_cols = ",\n        ".join(f"[{c}]" for c in FACT_COLUMNS)
+# The borger keys are set on INSERT only; borger_keys_fct_DRGKontakt keeps them current afterwards.
+_key_selects, _key_apply = new_row_keys_sql(BORGER_KEYS_CONFIG["drgkontakt"], "src")
+_src_cols = ",\n        ".join(f"src.[{c}]" for c in (*FACT_COLUMNS, *WRITTEN_COLUMNS))
+_insert_cols = ",\n        ".join(f"[{c}]" for c in (*FACT_COLUMNS, *WRITTEN_COLUMNS))
 _cmp_src = ",\n        ".join(f"src.[{c}]" for c in MERGE_COLUMNS)
 _cmp_tgt = ",\n        ".join(f"tgt.[{c}]" for c in MERGE_COLUMNS)
 _updates = ",\n        ".join(f"tgt.[{c}] = src.[{c}]" for c in MERGE_COLUMNS)
@@ -136,7 +147,8 @@ SELECT
     -- staging row and resolves to the -1 empty group.
     COALESCE(diag_grp_map.[dw_ek_DRGDiagnoseGruppe], -1) AS [dw_ek_DRGDiagnoseGruppe],
     COALESCE(proc_grp_map.[dw_ek_DRGProcedureGruppe], -1) AS [dw_ek_DRGProcedureGruppe],
-    {_staged_selects}
+    {_staged_selects},
+    {_key_selects}
 
 INTO #DRGKontakt_Facts
 FROM [stg].[fct_DRGKontakt] src
@@ -157,7 +169,8 @@ LEFT JOIN [map].[DRGDiagnoseGruppe] diag_grp_map
 LEFT JOIN [stg].[DRGKontaktProcedureGruppe] proc_grp
     ON proc_grp.[clean_code_DRGKontakt] = src.[clean_code_DRGKontakt]
 LEFT JOIN [map].[DRGProcedureGruppe] proc_grp_map
-    ON proc_grp_map.[clean_code_DRGProcedureGruppe] = proc_grp.[clean_code_DRGProcedureGruppe];
+    ON proc_grp_map.[clean_code_DRGProcedureGruppe] = proc_grp.[clean_code_DRGProcedureGruppe]
+{_key_apply};
 """
 
 # The MERGE never writes the group FKs (see GROUP_FK_COLUMNS). These refreshes
@@ -332,6 +345,8 @@ WHERE [dw_is_deleted] = 0;
         AssetKey(["drg", "stg_DRGProcedureGruppe"]),
         AssetKey(["map_DRGDiagnoseGruppe"]),
         AssetKey(["map_DRGProcedureGruppe"]),
+        # A new row's dw_sk_Borger and populationsansvar are read from dim.Borger.
+        AssetKey(["dim_Borger"]),
     ],
     tags={
         "domain": "drg",
@@ -356,7 +371,15 @@ def fct_DRGKontakt(
     )
 
     try:
-        with mssql_target_staging.get_connection() as conn:
+        # Shared with the borger-key asset, which writes dw_sk_Borger on the same rows.
+        with (
+            application_lock(
+                mssql_target_staging,
+                BORGER_KEYS_CONFIG["drgkontakt"].lock_name,
+                timeout_ms=TABLE_LOCK_TIMEOUT_MS,
+            ),
+            mssql_target_staging.get_connection() as conn,
+        ):
             cursor = conn.cursor()
             try:
                 cursor.execute("SELECT COUNT(*) FROM [stg].[fct_DRGKontakt]")

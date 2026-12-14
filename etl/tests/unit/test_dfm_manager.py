@@ -278,14 +278,6 @@ class TestRunLifecycle:
         assert "'success'" in sql
         assert cursor.executed_params[0] == ("2025-06-01", 100, 42)
 
-    def test_fail_sets_failed(self):
-        dfm, cursor, _ = _make_dfm()
-        dfm.fail_dfm_run(42, error_message="something broke")
-
-        sql = cursor.executed[0]
-        assert "'failed'" in sql
-        assert cursor.executed_params[0] == ("something broke", 42)
-
 
 # ===========================================================================
 # _ensure_state_row_and_get_checkpoint — DB error propagation

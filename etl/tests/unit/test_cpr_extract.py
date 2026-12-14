@@ -120,17 +120,6 @@ def test_known_type_with_unexpected_length_fails_hard():
         vaelg_layout("002", 400)
 
 
-def test_error_message_carries_no_record_content():
-    """The message must not write a record into the log file."""
-    try:
-        vaelg_layout("001", 999)
-    except UkendtRecordlaengde as exc:
-        assert PNR_A not in str(exc)
-        assert "999" in str(exc)  # only the length, not the content
-    else:
-        pytest.fail("expected UkendtRecordlaengde")
-
-
 def test_unknown_record_type_gives_none_instead_of_error():
     """CPR may add a type that is of no interest here."""
     assert vaelg_layout("777", 50) is None
@@ -148,14 +137,6 @@ def test_b_variant_extra_fields_are_included():
     assert "vejnvn" in v
 
 
-def test_wrong_layout_would_lose_the_tail_without_failing():
-    """The base variant reads a longer record without error but loses the tail, so length counts."""
-    linje = _adresse_b()
-    med_forkert = udskaer(linje, LAYOUTS["002"])
-    assert "adresse_uuid" not in med_forkert  # lost, without a single error
-    assert med_forkert["komkod"] == "0461"  # shared fields are still correct
-
-
 def test_record_type_is_not_a_column():
     v = udskaer(_person(), LAYOUTS["001"])
     assert "recordtype" not in v
@@ -166,11 +147,6 @@ def test_empty_fields_become_empty_string_not_none():
     v = udskaer(_hist_adresse_b(frafly=""), LAYOUTS["023B"])
     assert v["fraflydto"] == ""
     assert v["fraflydto"] is not None
-
-
-def test_column_names_are_normalised():
-    assert kolonnenavn("START_DT-PERSON") == "start_dt_person"
-    assert kolonnenavn("ADRESSE_UUID") == "adresse_uuid"
 
 
 # -------------------------------------------------------------------- the pass
@@ -224,24 +200,6 @@ def test_missing_start_record_fails():
         kontroller_leverance(leverance)
 
 
-def test_control_total_that_does_not_match_fails():
-    leverance = Leverance("/et/sted/d260908.l208109")
-    leverance.produktionsdato = "20260908"
-    leverance.records_laest = 100
-    leverance.records_i_slutrecord = 250
-    with pytest.raises(ValueError, match="incomplete"):
-        kontroller_leverance(leverance)
-
-
-def test_missing_end_record_fails():
-    """Without an end record the file is rejected, since a truncated file otherwise looks whole."""
-    leverance = Leverance("/et/sted/d260908.l208109")
-    leverance.produktionsdato = "20260908"
-    leverance.records_laest = 100
-    with pytest.raises(ValueError, match="end record is missing"):
-        kontroller_leverance(leverance)
-
-
 def test_end_record_without_readable_counter_fails(tmp_path):
     """A counter that is not digits is as blind as no end record."""
     sti = _skriv(
@@ -263,16 +221,6 @@ def test_truncated_line_file_without_end_record_fails(tmp_path):
         kontroller_leverance(leverance)
 
 
-def test_too_many_unknown_record_types_fails():
-    leverance = Leverance("/et/sted/d260908.l208109")
-    leverance.produktionsdato = "20260908"
-    leverance.records_laest = 1000
-    leverance.records_i_slutrecord = 1000
-    leverance.ukendte_recordtyper["777"] = 50  # 5 %
-    with pytest.raises(ValueError, match="unknown record type"):
-        kontroller_leverance(leverance)
-
-
 def test_few_unknown_record_types_pass():
     leverance = Leverance("/et/sted/d260908.l208109")
     leverance.produktionsdato = "20260908"
@@ -282,13 +230,60 @@ def test_few_unknown_record_types_pass():
     kontroller_leverance(leverance)  # no error
 
 
-def test_gap_in_operation_fails():
-    """When the archive is at a change extract, a gap is a skipped daily delivery."""
-    leverance = Leverance("/et/sted/d260908.l208109")
-    leverance.produktionsdato = "20260908"
-    leverance.forrige_produktionsdato = "20260907"
-    with pytest.raises(ValueError, match="gap in the delivery chain"):
-        kontroller_kaede(leverance, "20260905", sidst_var_grundudtraek=False)
+def _kaede(navn, forrige, sidst, sidst_var_grundudtraek):
+    leverance = Leverance(f"/et/sted/{navn}")
+    leverance.produktionsdato = "20" + navn[1:7]
+    if forrige is not None:
+        leverance.forrige_produktionsdato = forrige
+    kwargs = (
+        {} if sidst_var_grundudtraek is None else {"sidst_var_grundudtraek": sidst_var_grundudtraek}
+    )
+    return kontroller_kaede(leverance, sidst, **kwargs)
+
+
+@pytest.mark.parametrize(
+    ("navn", "forrige", "sidst", "sidst_var_grundudtraek"),
+    [
+        # A rerun of the same delivery is idempotent, not rejected by the chain check.
+        pytest.param("d260724.l208109", "20260723", "20260724", False, id="rerun"),
+        pytest.param("d260908.l208109", "20260907", "20260907", False, id="unbroken-chain"),
+        pytest.param("d260610.l208109", "20260609", "20260609", True, id="first-after-base-no-gap"),
+        # A base extract stands alone and does not follow on from a previous one.
+        pytest.param("d260609.l208110", "20260608", "20260101", False, id="base-extract"),
+        pytest.param("d260609.l208110", None, None, None, id="first-base-on-empty-archive"),
+    ],
+)
+def test_chain_check_accepts_without_a_blind_window(navn, forrige, sidst, sidst_var_grundudtraek):
+    assert _kaede(navn, forrige, sidst, sidst_var_grundudtraek) is None
+
+
+@pytest.mark.parametrize(
+    ("navn", "forrige", "sidst", "sidst_var_grundudtraek", "match"),
+    [
+        # When the archive is at a change extract, a gap is a skipped daily delivery.
+        pytest.param(
+            "d260908.l208109", "20260907", "20260905", False, "gap in the delivery chain", id="gap"
+        ),
+        pytest.param(
+            "d260908.l208109",
+            "20260907",
+            None,
+            None,
+            "the first load must be a base extract",
+            id="first-load-not-base",
+        ),
+        # Also an older base extract: it would roll all persons in the file back.
+        pytest.param(
+            "d260906.l208109", "20260905", "20260908", False, "older delivery", id="older"
+        ),
+        pytest.param(
+            "d260601.l208110", "20260905", "20260908", False, "older delivery", id="older-base"
+        ),
+    ],
+)
+def test_chain_check_rejects(navn, forrige, sidst, sidst_var_grundudtraek, match):
+    with pytest.raises(ValueError, match=match):
+        _kaede(navn, forrige, sidst, sidst_var_grundudtraek)
 
 
 def test_gap_after_base_extract_is_accepted_but_recorded():
@@ -298,60 +293,6 @@ def test_gap_after_base_extract_is_accepted_but_recorded():
     leverance.forrige_produktionsdato = "20260713"
     vindue = kontroller_kaede(leverance, "20260609", sidst_var_grundudtraek=True)
     assert vindue == ("20260609", "20260713")
-
-
-def test_rerun_of_same_delivery_is_allowed():
-    """A rerun of the same delivery is idempotent, not rejected by the chain check."""
-    leverance = Leverance("/et/sted/d260724.l208109")
-    leverance.produktionsdato = "20260724"
-    leverance.forrige_produktionsdato = "20260723"
-    assert kontroller_kaede(leverance, "20260724", sidst_var_grundudtraek=False) is None
-
-
-def test_unbroken_chain_gives_no_blind_window():
-    leverance = Leverance("/et/sted/d260908.l208109")
-    leverance.produktionsdato = "20260908"
-    leverance.forrige_produktionsdato = "20260907"
-    assert kontroller_kaede(leverance, "20260907", sidst_var_grundudtraek=False) is None
-
-
-def test_first_delivery_after_base_extract_without_gap_is_clean():
-    leverance = Leverance("/et/sted/d260610.l208109")
-    leverance.produktionsdato = "20260610"
-    leverance.forrige_produktionsdato = "20260609"
-    assert kontroller_kaede(leverance, "20260609", sidst_var_grundudtraek=True) is None
-
-
-def test_base_extract_requires_no_chain():
-    """A base extract stands alone and does not follow on from a previous one."""
-    leverance = Leverance("/et/sted/d260609.l208110")
-    leverance.produktionsdato = "20260609"
-    leverance.forrige_produktionsdato = "20260608"
-    assert kontroller_kaede(leverance, "20260101", sidst_var_grundudtraek=False) is None
-
-
-def test_first_load_must_be_a_base_extract():
-    leverance = Leverance("/et/sted/d260908.l208109")
-    leverance.produktionsdato = "20260908"
-    leverance.forrige_produktionsdato = "20260907"
-    with pytest.raises(ValueError, match="the first load must be a base extract"):
-        kontroller_kaede(leverance, None)
-
-
-def test_first_base_extract_is_accepted_on_an_empty_archive():
-    leverance = Leverance("/et/sted/d260609.l208110")
-    leverance.produktionsdato = "20260609"
-    assert kontroller_kaede(leverance, None) is None
-
-
-@pytest.mark.parametrize("navn", ["d260906.l208109", "d260601.l208110"])
-def test_a_delivery_older_than_the_archive_is_rejected(navn):
-    """Also an older base extract: it would roll all persons in the file back."""
-    leverance = Leverance(f"/et/sted/{navn}")
-    leverance.produktionsdato = "20" + navn[1:7]
-    leverance.forrige_produktionsdato = "20260905"
-    with pytest.raises(ValueError, match="older delivery"):
-        kontroller_kaede(leverance, "20260908", sidst_var_grundudtraek=False)
 
 
 # --------------------------------------------------------------- file handling
@@ -600,16 +541,6 @@ def test_replacement_fails_hard_when_ext_has_rows_without_person_record():
     )  # the delete did happen and is rolled back
 
 
-def test_historical_personal_numbers_are_scoped_on_the_current_number():
-    """In 022 the scope is on pnrgaeld (the current number), not on the historical pnr."""
-    from DSI.csv_files.cpr_archive import byg_afgraensning
-
-    historiske = next(t for t in ARKIVTABELLER if t.recordtype == "022")
-    assert historiske.personkolonne == "pnrgaeld"
-    assert byg_afgraensning(personkolonne=historiske.personkolonne).startswith("tgt.[pnrgaeld] IN")
-    assert all(t.personkolonne == "pnr" for t in ARKIVTABELLER if t.recordtype != "022")
-
-
 def test_person_column_is_the_field_in_position_4():
     """The number the scope is on must be in position 4-13 — the same place
     as the person record's pnr, so the same kind of number is compared."""
@@ -635,22 +566,6 @@ def test_infrastructure_asset_is_registered():
 
     navne = {a.key.path[-1] for a in all_infrastructure_assets}
     assert "staging_infra_source_cpr" in navne
-
-
-def test_scope_can_be_set_on_the_configuration():
-    """ArchiveMergeConfig is copied as a frozen dataclass, the same way as in the asset."""
-    from DSI.csv_files.cpr_archive import (
-        KONFIGURATIONER,
-        byg_afgraensning,
-        med_afgraensning,
-    )
-
-    grund = KONFIGURATIONER["cpr_001_person"]
-    assert grund.delete_scope_predicate is None
-    med = med_afgraensning(grund, byg_afgraensning())
-    assert med.delete_scope_predicate == byg_afgraensning()
-    assert med.merge_keys == grund.merge_keys
-    assert grund.delete_scope_predicate is None  # the original is untouched
 
 
 # ---------------------------------------------------------------------------

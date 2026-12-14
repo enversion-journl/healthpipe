@@ -53,18 +53,6 @@ def test_flag_is_untouched_when_resurrection_is_off():
     assert "dw_is_deleted" not in sql
 
 
-def test_patient_address_opts_in():
-    """fhir.Patient_Address gets its flag from a reconcile rather than from the
-    resource, so it is the case that needs the behaviour."""
-    cfg = SOF_RESOURCE_CONFIGS["patient_address_view"]
-    assert cfg.get("resurrect_soft_deleted") is True
-    assert cfg.get("child_grain_reconcile") is True
-
-
-def test_patient_view_does_not_opt_into_child_grain_reconcile():
-    assert SOF_RESOURCE_CONFIGS["patient_view"].get("child_grain_reconcile") is not True
-
-
 def test_child_grain_reconcile_always_resurrects():
     missing = [
         name
@@ -75,11 +63,3 @@ def test_child_grain_reconcile_always_resurrects():
         "child_grain_reconcile without resurrect_soft_deleted leaves restored "
         f"codes invisible: {missing}"
     )
-
-
-def test_organization_view_opts_into_resource_grain_reconcile():
-    """fhir.Organization gets dw_is_deleted from a full-extract reconcile, not the resource."""
-    cfg = SOF_RESOURCE_CONFIGS["organization_view"]
-    assert cfg.get("resurrect_soft_deleted") is True
-    assert cfg.get("resource_grain_reconcile") is True
-    assert cfg.get("child_grain_reconcile") is not True

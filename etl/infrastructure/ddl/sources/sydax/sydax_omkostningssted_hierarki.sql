@@ -5,7 +5,13 @@
 -- root for the full AGPL-3.0 license text.
 
 -- ----------------------------------------------------------------------------
--- arc.omkostningssted_hierarki_sydax  (1:1 from SydAX [Finans].[OmkostningsstedHierarki])
+-- arc.sydax_omkostningssted_hierarki  (1:1 from SydAX [Finans].[OmkostningsstedHierarki],
+-- plus the derived key blad_noegle)
+--
+-- The RDW renumbers OmkostningsstedHierarkiId on every reload, so it cannot identify a
+-- path. blad_noegle is derived in the extract (DSI/mssql/extract/sydax_extract_configs.py):
+-- the type and typed id of the path's deepest cell, e.g. 'os_123' or 'af_4270'.
+-- dw_is_deleted = 1 marks a path the source no longer delivers (full load, detect_deletes).
 -- ----------------------------------------------------------------------------
 
 IF NOT EXISTS (
@@ -14,12 +20,13 @@ IF NOT EXISTS (
 )
 BEGIN
     CREATE TABLE [arc].[sydax_omkostningssted_hierarki] (
-        -- Merge keys
+        -- Merge keys (StartDateTime below completes the primary key)
         [Kildesystem]              VARCHAR(10)    NOT NULL,
-        [max_OmkostningsstedId]    BIGINT         NULL,
+        [blad_noegle]              VARCHAR(23)    NOT NULL,
 
         -- Source columns (1:1 from [Finans].[OmkostningsstedHierarki], minus merge keys)
         [OmkostningsstedHierarkiId] BIGINT        NOT NULL,
+        [max_OmkostningsstedId]    BIGINT         NULL,
         [jeId1]                    BIGINT         NULL,
         [veId2]                    BIGINT         NULL,
         [afId2]                    BIGINT         NULL,
@@ -132,8 +139,9 @@ BEGIN
         -- DWH audit columns
         [dw_timestamp_insert]      DATETIME2(0)   NOT NULL,
         [dw_timestamp_update]      DATETIME2(0)   NOT NULL,
+        [dw_is_deleted]            BIT            NOT NULL CONSTRAINT [DF_sydax_omkostningssted_hierarki_dw_is_deleted] DEFAULT (0),
 
-        CONSTRAINT [PK_arc_sydax_omkostningssted_hierarki] PRIMARY KEY CLUSTERED ([Kildesystem], [OmkostningsstedHierarkiId], [StartDateTime])
+        CONSTRAINT [PK_arc_sydax_omkostningssted_hierarki] PRIMARY KEY CLUSTERED ([Kildesystem], [blad_noegle], [StartDateTime])
     );
 END
 GO

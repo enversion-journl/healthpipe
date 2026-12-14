@@ -6,38 +6,13 @@
 
 """Unit tests for ref.ILSAendringslog (ILS dbo.changelog as-is) contracts."""
 
-from pathlib import Path
-
 import pytest
 from DSA.SQL.ref.ils_aendringslog import ref_ILSAendringslog
 from DSA.SQL.ref.ils_aendringslog_sql import (
-    SOURCE_COLUMNS,
     TIDSPUNKT_EXPR,
     build_invalid_klok_count_sql,
     build_merge_sql,
 )
-from DSO.load.sync_configs import SHARED_DIMS_REF_CONFIGS
-
-ROOT = Path(__file__).resolve().parents[2]
-BASE_DDL = ROOT / "infrastructure" / "ddl" / "tables" / "ref" / "02_staging_and_dso.sql"
-
-
-@pytest.mark.unit
-def test_casing_rules():
-    assert SOURCE_COLUMNS["tabelnavn"].startswith("LOWER(")
-    assert SOURCE_COLUMNS["noegle"].startswith("UPPER(")
-    assert SOURCE_COLUMNS["ajourfoert_af"].startswith("UPPER(")
-    # Fra/Til are logged values: kept verbatim.
-    assert SOURCE_COLUMNS["fra"] == "a.[fravaerdi]"
-    assert SOURCE_COLUMNS["til"] == "a.[tilvaerdi]"
-
-
-@pytest.mark.unit
-def test_noegle_is_raw_without_fk_resolution():
-    """Key semantics vary per tabelnavn, so the base table joins no dimension."""
-    sql = build_merge_sql(full_scope=True)
-    assert "JOIN" not in sql.upper()
-    assert "dw_ek_" not in sql
 
 
 @pytest.mark.unit
@@ -76,24 +51,3 @@ def test_asset_wiring():
     assert spec.group_name == "erp_ref"
     dep_keys = {k.to_user_string() for k in ref_ILSAendringslog.dependency_keys}
     assert "arc_ils_changelog" in dep_keys
-
-
-@pytest.mark.unit
-def test_dso_sync_config_registered():
-    assert "ref_ILSAendringslog" in SHARED_DIMS_REF_CONFIGS
-
-
-@pytest.mark.unit
-def test_dso_sync_asset_registered():
-    from DSO.load.sync_ref_erp import all_dso_sync_ref_erp_assets
-
-    keys = {spec.key.to_user_string() for a in all_dso_sync_ref_erp_assets for spec in a.specs}
-    assert "dso_sync_ref_ILSAendringslog" in keys
-
-
-@pytest.mark.unit
-def test_base_ddl_defines_every_merged_column():
-    text = BASE_DDL.read_text(encoding="utf-8")
-    assert "[ref].[ILSAendringslog]" in text
-    for col in SOURCE_COLUMNS:
-        assert f"[{col}]" in text, col

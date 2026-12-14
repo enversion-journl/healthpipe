@@ -7,7 +7,6 @@
 """Reference lookup and dependency resolution for AKTIVITETSRESULTAT."""
 
 import time
-import uuid
 from typing import Any, cast
 
 import dagster as dg
@@ -35,6 +34,7 @@ from utils.fhir.identifier_systems import (
     SYSTEM_SOR,
 )
 from utils.fhir.index_config import IDENTIFIER_UNIQUE_INDEX_SET
+from utils.fhir.resource_ids import new_resource_id
 
 
 def resolve_procedure_organizations(
@@ -73,13 +73,12 @@ class ResolvedRefLookup:
     Wraps identifier lookups provided by ``FHIRDatabaseResource`` and provides O(1)
     convenience methods that return Aidbox-native reference dicts.
 
-    Observation, Procedure, Questionnaire and QuestionnaireResponse *self*-id
-    stability is handled by the
-    identifier-cache lookup pattern shared with the rest of the FHIR
-    transforms: existing Aidbox UUIDs are reused on re-runs so
-    ``INSERT ... ON CONFLICT (id) DO UPDATE`` hits the same row;
-    cache misses fall back to a fresh ``uuid4()`` and Aidbox auto-
-    generates the persisted UUID.
+    Observation, Procedure, Condition, Questionnaire and QuestionnaireResponse
+    *self*-id stability is handled by the identifier-cache lookup pattern shared
+    with the rest of the FHIR transforms: existing Aidbox ids are reused on re-runs
+    so ``INSERT ... ON CONFLICT (id) DO UPDATE`` hits the same row; cache misses
+    get a new id from ``_new_id``, and that id is persisted on first insert. A
+    unique-violation on the identifier index keeps the existing row's id instead.
     """
 
     __slots__ = (
@@ -180,6 +179,15 @@ class ResolvedRefLookup:
             }
         }
 
+    @staticmethod
+    def _new_id(minted: dict[str, str] | None = None, key: str | None = None) -> str:
+        """Return a new resource id; with ``minted``, the same id for the same ``key``."""
+        if minted is None or key is None:
+            return new_resource_id()
+        if key not in minted:
+            minted[key] = new_resource_id()
+        return minted[key]
+
     def observation_id(self, objekt_id: Any) -> str:
         if objekt_id is not None:
             oid = _normalize_oracle_id(objekt_id)
@@ -195,7 +203,7 @@ class ResolvedRefLookup:
                     ) from _exc
                 if existing:
                     return existing
-        return str(uuid.uuid4())
+        return self._new_id()
 
     def observation_id_sfi(self, objekt_id: Any, element_nummer: int | None) -> str:
         """Resolve an Aidbox UUID for a per-SFI-element Observation.
@@ -228,9 +236,7 @@ class ResolvedRefLookup:
         key_value = key_value or FAMILY_SFI_OBS.child_value(
             _normalize_oracle_id(objekt_id) or "", element_nummer or ""
         )
-        if key_value not in self._minted_observation_sfi_ids:
-            self._minted_observation_sfi_ids[key_value] = str(uuid.uuid4())
-        return self._minted_observation_sfi_ids[key_value]
+        return self._new_id(self._minted_observation_sfi_ids, key_value)
 
     def release_chunk_scoped_ids(self) -> int:
         """Frigiv chunkens id-tilstand, når chunken er postet.
@@ -238,7 +244,7 @@ class ResolvedRefLookup:
         To ting lever kun chunken ud:
         - id'er mintet for *nye* ressourcer (QuestionnaireResponse, Procedure,
           SFI-observation, XML-diagnose) — de sikrer kun, at gentagne forekomster
-          af samme kildenøgle inden for chunken får samme uuid;
+          af samme kildenøgle inden for chunken får samme id;
         - opslag flettet ind for *eksisterende* ressourcer via
           ``merge_identifiers`` — næste chunk slår sine egne identifikatorer op
           i databasen først, så de gamle behøves ikke.
@@ -313,10 +319,8 @@ class ResolvedRefLookup:
                     ) from _exc
                 if existing:
                     return existing
-                if oid not in self._minted_procedure_ids:
-                    self._minted_procedure_ids[oid] = str(uuid.uuid4())
-                return self._minted_procedure_ids[oid]
-        return str(uuid.uuid4())
+                return self._new_id(self._minted_procedure_ids, oid)
+        return self._new_id()
 
     def condition_id(self, objekt_id: Any) -> str:
         if objekt_id is not None:
@@ -330,12 +334,12 @@ class ResolvedRefLookup:
                     ) from _exc
                 if existing:
                     return existing
-        return str(uuid.uuid4())
+        return self._new_id()
 
     def xml_condition_id(self, objekt_id: Any, element_nummer: Any) -> str:
         oid = _normalize_oracle_id(objekt_id)
         if oid is None or element_nummer is None:
-            return str(uuid.uuid4())
+            return self._new_id()
         identifier_value = FAMILY_XML_CONDITION.child_value(oid, element_nummer)
         try:
             existing = self._condition.get(
@@ -351,9 +355,7 @@ class ResolvedRefLookup:
             ) from _exc
         if existing:
             return existing
-        if identifier_value not in self._minted_xml_condition_ids:
-            self._minted_xml_condition_ids[identifier_value] = str(uuid.uuid4())
-        return self._minted_xml_condition_ids[identifier_value]
+        return self._new_id(self._minted_xml_condition_ids, identifier_value)
 
     def questionnaire_id(self, model_name: Any, model_version: Any) -> str:
         identifier_value = build_questionnaire_identifier_value(
@@ -369,9 +371,7 @@ class ResolvedRefLookup:
             ) from _exc
         if existing:
             return existing
-        if identifier_value not in self._minted_questionnaire_ids:
-            self._minted_questionnaire_ids[identifier_value] = str(uuid.uuid4())
-        return self._minted_questionnaire_ids[identifier_value]
+        return self._new_id(self._minted_questionnaire_ids, identifier_value)
 
     def questionnaire_response_id(self, objekt_id: Any) -> str:
         if objekt_id is not None:
@@ -392,9 +392,7 @@ class ResolvedRefLookup:
                 if existing:
                     return existing
         key = _normalize_oracle_id(objekt_id) or ""
-        if key not in self._minted_questionnaire_response_ids:
-            self._minted_questionnaire_response_ids[key] = str(uuid.uuid4())
-        return self._minted_questionnaire_response_ids[key]
+        return self._new_id(self._minted_questionnaire_response_ids, key)
 
 
 def _as_identifier_lookup(

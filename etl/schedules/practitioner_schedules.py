@@ -24,10 +24,10 @@ anyone arrives — buys nothing here, because nothing outside this run waits on
 Practitioner: dim.Personale is built in the same run, and no other job selects
 these assets.
 
-Nothing else runs at 10:00. The nightly block ends with ifdb_dfm_base at 06:00
-and the evening block starts with linked_server at 22:00, so the run has the SMB
-mount, staging, Aidbox and DSO to itself. HAIBA (05:00) reads the same
-/mnt/ftproot mount and is long finished.
+At 10:00 the run shares staging and Aidbox with the DRG queue (07:00) on the days a
+DRG delivery is loaded; staging, Aidbox and DSO with the IFDB full load while that
+still has history to load; and, on Saturdays, the DQA reconciliations. HAIBA (05:00)
+reads the same /mnt/ftproot mount and is long finished.
 
 The settling window is no longer what decides the hour. The delivery files are
 written ~02:21-02:52, so at 10:00 the newest is about seven hours old against the

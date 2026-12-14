@@ -30,14 +30,12 @@ node_modules/
 **/.env
 
 # Local-only / non-shipping working dirs
-.cursor/
 notebooks/
 data/
 output/
 work/
 nomad_data/
 nomad_stack/
-docs/superpowers/
 
 # OS cruft
 .DS_Store

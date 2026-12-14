@@ -4,7 +4,7 @@
 # This file is part of Healthpipe. See the LICENSE file in the project
 # root for the full AGPL-3.0 license text.
 
-# Sourced by setup-ssh.sh and setup-git-signing.sh: key names in the mounted host ~/.ssh.
+# Sourced by setup-ssh.sh: key names in the mounted host ~/.ssh.
 
 SSH_SOURCE_DIR=/home/vscode/.ssh
 

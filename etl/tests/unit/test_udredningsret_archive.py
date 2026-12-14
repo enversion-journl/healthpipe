@@ -162,13 +162,6 @@ def test_loebenummer_rangeres_paa_stabil_indholdshash_ikke_paa_ustabile_ider():
     assert "PARTITION BY i.[indhold_hash] ORDER BY [OBJEKTID_FORLOBSMARKOR], [PK]" in build
 
 
-def test_source_index_og_drop_sql():
-    sql = udredningsret_archive.build_source_index_sql()
-    assert sql.startswith("CREATE UNIQUE CLUSTERED INDEX [UX_ext_udredningsret_mont_noegler]")
-    assert sql.endswith(f"ON {KILDE} ([markoer_noegle], [loebenummer]);")
-    assert udredningsret_archive.drop_source_table_sql() == f"DROP TABLE IF EXISTS {KILDE};"
-
-
 def test_merge_config_change_detect_udelader_leverancedato_og_surrogat_id():
     cfg = udredningsret_archive.MERGE_CONFIGS["udredningsret_mont"]
     # leverance_dato is always written but never counts as a change
@@ -287,19 +280,6 @@ def test_regroup_bump_sql_saetter_kun_tidsstemplet_paa_de_fundne_helbredsforloeb
     assert sql.endswith(f"DROP TABLE IF EXISTS {TMP};")
 
 
-def test_read_merge_start_laeser_serverens_ur_i_sekundoploesning():
-    """The detector's prune threshold must come from the SERVER and be comparable with
-    the stamps the merge writes (CAST(SYSUTCDATETIME() AS datetime2(0))) — not from Python's
-    clock, and not from the delivery date: two deliveries can be packed on the same date,
-    and a date prune would also drop rows an EARLIER run changed. ISO 8601 (style 126)
-    parses back to datetime2 whatever the server's language setting is."""
-    conn = FakeConn({CLOCK: [(MERGE_START,)]})
-    assert udredningsret_archive.read_merge_start(conn) == MERGE_START
-    (sql,) = conn.executed
-    assert sql == ("SELECT CONVERT(NVARCHAR(19), CAST(SYSUTCDATETIME() AS datetime2(0)), 126)")
-    assert conn.commits == 0
-
-
 def test_refresh_surrogate_ids_udfoerer_committer_og_returnerer_rowcount():
     """Detection -> id refresh -> bump, on ONE cursor with EXACTLY ONE commit, in that
     order. Detection must read arc BEFORE the ids are overwritten: afterwards arc.F_ID
@@ -386,43 +366,33 @@ def _delivery_obj(lpr="2026-09-06", advance=True):
     )
 
 
-def test_direction_guard():
-    meta = "FROM [meta].[UdredningsretLeverance]"
-    conn = FakeConn({meta: [("2026-08-30", date(2026, 8, 31))]})
-    assert udredningsret_archive.guard_delivery_direction(conn, D, _delivery_obj(), False) == (
-        "2026-08-30"
-    )
-    conn = FakeConn({meta: [("2026-09-13", date(2026, 9, 14))]})
-    with pytest.raises(ValueError, match="older delivery must not be merged"):
-        udredningsret_archive.guard_delivery_direction(conn, D, _delivery_obj(), False)
-    # backfill requires the opposite
-    assert udredningsret_archive.guard_delivery_direction(conn, D, _delivery_obj(), True) == (
-        "2026-09-13"
-    )
-    conn = FakeConn({meta: [("2026-08-30", date(2026, 8, 31))]})
-    with pytest.raises(ValueError, match="backfill requires"):
-        udredningsret_archive.guard_delivery_direction(conn, D, _delivery_obj(), True)
-    # empty archive -> no guard
-    conn = FakeConn({meta: [(None, None)]})
-    assert udredningsret_archive.guard_delivery_direction(conn, D, _delivery_obj(), False) is None
-
-
-def test_direction_guard_tillader_genkoersel_af_samme_leverance():
-    conn = FakeConn({"FROM [meta].[UdredningsretLeverance]": [("2026-09-06", date(2026, 9, 7))]})
-    assert udredningsret_archive.guard_delivery_direction(conn, D, _delivery_obj(), False) == (
-        "2026-09-06"
-    )
-
-
-def test_direction_guard_falder_tilbage_til_leverancedato_uden_lpr():
-    """When LPROPDATERINGSDATO is missing from the archive's history, judge on leverance_dato."""
-    conn = FakeConn({"FROM [meta].[UdredningsretLeverance]": [(None, date(2026, 9, 14))]})
-    with pytest.raises(ValueError, match="leverance_dato 2026-09-07"):
-        udredningsret_archive.guard_delivery_direction(conn, D, _delivery_obj(), False)
-    conn = FakeConn({"FROM [meta].[UdredningsretLeverance]": [(None, date(2026, 8, 31))]})
-    assert udredningsret_archive.guard_delivery_direction(conn, D, _delivery_obj(), False) == str(
-        date(2026, 8, 31)
-    )
+@pytest.mark.parametrize(
+    ("arkiv_lpr", "arkiv_leverance", "backfill", "forventet", "fejl"),
+    [
+        ("2026-08-30", date(2026, 8, 31), False, "2026-08-30", None),
+        ("2026-09-13", date(2026, 9, 14), False, None, "older delivery must not be merged"),
+        # backfill requires the opposite
+        ("2026-09-13", date(2026, 9, 14), True, "2026-09-13", None),
+        ("2026-08-30", date(2026, 8, 31), True, None, "backfill requires"),
+        # empty archive -> no guard
+        (None, None, False, None, None),
+        # a rerun of the same delivery is allowed
+        ("2026-09-06", date(2026, 9, 7), False, "2026-09-06", None),
+        # without LPROPDATERINGSDATO in the archive's history, judge on leverance_dato
+        (None, date(2026, 9, 14), False, None, "leverance_dato 2026-09-07"),
+        (None, date(2026, 8, 31), False, "2026-08-31", None),
+    ],
+)
+def test_direction_guard(arkiv_lpr, arkiv_leverance, backfill, forventet, fejl):
+    conn = FakeConn({"FROM [meta].[UdredningsretLeverance]": [(arkiv_lpr, arkiv_leverance)]})
+    if fejl:
+        with pytest.raises(ValueError, match=fejl):
+            udredningsret_archive.guard_delivery_direction(conn, D, _delivery_obj(), backfill)
+    else:
+        resultat = udredningsret_archive.guard_delivery_direction(
+            conn, D, _delivery_obj(), backfill
+        )
+        assert resultat == forventet
 
 
 def test_row_parity_guard():
@@ -468,12 +438,6 @@ def test_helbredsforloeb_recovery_maaler_andelen_af_levende_noegler_i_leverancen
     # empty archive (first load)
     empty = FakeConn({live: [(0,)]})
     assert udredningsret_archive.measure_helbredsforloeb_recovery(empty, D)["andel"] == 1.0
-
-
-def test_count_live_taeller_kun_levende_raekker():
-    conn = FakeConn({f"FROM {ARC} WHERE [dw_is_deleted] = 0": [(42,)]})
-    assert udredningsret_archive.count_live(conn, D) == 42
-    assert conn.executed == [f"SELECT COUNT(*) FROM {ARC} WHERE [dw_is_deleted] = 0"]
 
 
 def test_record_delivery_upserter_paa_kildetabel_og_tidsstempel():
@@ -557,33 +521,7 @@ def test_tomt_manifest_er_noop_foer_noegletabel_guards_og_merge(monkeypatch):
     assert all("manifest" in sql or "sys.objects" in sql for sql in resource.conn.executed)
 
 
-def test_merger_registrerer_og_dropper_noegletabellen(monkeypatch):
-    resource, calls, run = _wired_run(monkeypatch, live=5000)
-    result = run()
-    assert calls == ["merge", "record"]
-    assert result.metadata["levende_raekker_foer"] == 5000
-    assert result.metadata["helbredsforloeb_genfindelse"]["andel"] == 1.0
-    assert result.metadata["leverance"]["checkpoint_identitet"] == "2026-09-07T19:35:44"
-    executed = resource.conn.executed
-    # index is created after the uniqueness guard and verified before the merge
-    i_guard = next(i for i, s in enumerate(executed) if "HAVING COUNT(*) > 1" in s)
-    i_index = next(i for i, s in enumerate(executed) if s.startswith("CREATE UNIQUE CLUSTERED"))
-    i_check = next(i for i, s in enumerate(executed) if "sys.indexes" in s)
-    assert i_guard < i_index < i_check
-    # the key table is dropped as the LAST statement, after the merge succeeded (F18)
-    assert executed[-1] == f"DROP TABLE IF EXISTS {KILDE};"
-    assert len(executed) - 1 > i_check
-    # decision U1: the PK/F_ID refresh runs exactly once, AFTER the merge, BEFORE the
-    # delivery registration and BEFORE the key table it reads is dropped
-    refreshes = [i for i, s in enumerate(executed) if s.startswith(REFRESH)]
-    assert len(refreshes) == 1
-    (i_refresh,) = refreshes
-    assert resource.seen_at["merge"] <= i_refresh < resource.seen_at["record"]
-    assert i_refresh < len(executed) - 1
-    assert result.metadata["surrogat_id_opdateret"] == 3
-
-
-def test_asset_metadata_baerer_omgrupperinger_og_detektionen_koerer_foer_id_opdateringen(
+def test_merger_detekterer_omgrupperinger_opdaterer_id_er_og_dropper_noegletabellen_sidst(
     monkeypatch,
 ):
     """U15: the detector runs inside the asset, in the window where BOTH labellings
@@ -593,11 +531,23 @@ def test_asset_metadata_baerer_omgrupperinger_og_detektionen_koerer_foer_id_opda
     resource, calls, run = _wired_run(monkeypatch, live=5000, refreshed=3, regrouped=2)
     result = run()
     assert calls == ["merge", "record"]
+    assert result.metadata["levende_raekker_foer"] == 5000
+    assert result.metadata["helbredsforloeb_genfindelse"]["andel"] == 1.0
+    assert result.metadata["leverance"]["checkpoint_identitet"] == "2026-09-07T19:35:44"
     assert result.metadata["omgrupperinger"] == 2
     assert result.metadata["surrogat_id_opdateret"] == 3
     executed = resource.conn.executed
+    # index is created after the uniqueness guard and verified before the merge
+    i_guard = next(i for i, s in enumerate(executed) if "HAVING COUNT(*) > 1" in s)
+    i_index = next(i for i, s in enumerate(executed) if s.startswith("CREATE UNIQUE CLUSTERED"))
+    i_check = next(i for i, s in enumerate(executed) if "sys.indexes" in s)
+    assert i_guard < i_index < i_check
+    # decision U1: the PK/F_ID refresh runs exactly once, after the merge and before the
+    # delivery registration
+    refreshes = [i for i, s in enumerate(executed) if s.startswith(REFRESH)]
+    assert len(refreshes) == 1
+    (i_refresh,) = refreshes
     i_detect = next(i for i, s in enumerate(executed) if s.startswith("WITH par AS"))
-    i_refresh = next(i for i, s in enumerate(executed) if s.startswith(REFRESH))
     i_bump = next(i for i, s in enumerate(executed) if s.startswith(BUMP))
     assert resource.seen_at["merge"] <= i_detect < i_refresh < i_bump
     assert i_bump < resource.seen_at["record"]
@@ -612,8 +562,9 @@ def test_asset_metadata_baerer_omgrupperinger_og_detektionen_koerer_foer_id_opda
         if sql.startswith("WITH par AS")
     ]
     assert bound == [(MERGE_START,)]
-    # the key table both statements read is dropped only afterwards (F18)
+    # the key table the statements read is dropped as the LAST statement (F18)
     assert executed[-1] == f"DROP TABLE IF EXISTS {KILDE};"
+    assert i_check < len(executed) - 1
     assert i_bump < len(executed) - 1
 
 

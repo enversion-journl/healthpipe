@@ -721,72 +721,84 @@ def _get_all_references_from_nested_path(
     return results
 
 
+NestedLookupKey = tuple[str, str]
+
+
+def _nested_lookup_target(
+    ref: Reference,
+    config: NestedReferenceFieldConfig,
+) -> tuple[NestedLookupKey, str] | None:
+    """Return ((target_type, identifier_system), value) for a resolvable reference, else None."""
+    if not ref or not hasattr(ref, "identifier") or not ref.identifier:
+        return None
+
+    identifier_value = str(ref.identifier.value) if ref.identifier.value else None
+    if not identifier_value:
+        return None
+
+    identifier_system = ref.identifier.system
+    target_type = ref.type if getattr(ref, "type", None) else None
+    if not target_type and identifier_system:
+        target_type = config.get_target_type_for_system(identifier_system)
+
+    # Typer, som konfigurationen ikke kender, opløses ikke og skal hverken
+    # slås op eller tælles som uopløste. Fx bevares en Practitioner-reference
+    # (identifier + display) uændret, når der kun er mapping for Organization.
+    if not target_type or target_type not in config.get_all_target_types():
+        return None
+
+    # A reference without a system can only be looked up when its type has exactly one system.
+    if not identifier_system:
+        systems = config.get_systems_for_type(target_type)
+        identifier_system = systems[0] if len(systems) == 1 else ""
+
+    return (target_type, identifier_system), identifier_value
+
+
 def collect_nested_reference_identifiers(
     resources: Sequence[Resource],
     config: NestedReferenceFieldConfig,
-) -> dict[str, dict[str, str]]:
+) -> dict[NestedLookupKey, dict[str, str]]:
     """
     Collect all unique identifier values for a nested reference field across resources.
 
-    Groups identifiers by target resource type (determined by Reference.type or identifier system).
-
-    Args:
-        resources: List of FHIR resources
-        config: Nested reference field configuration
+    Groups identifiers by (target resource type, identifier system), so two systems
+    for the same resource type are looked up separately.
 
     Returns:
-        Dict mapping resource_type -> {identifier_value -> ""}
-        Example: {"Organization": {"123": "", "456": ""}, "Practitioner": {"789": ""}}
+        Dict mapping (resource_type, identifier_system) -> {identifier_value -> ""}
     """
-    # Group identifiers by target resource type
-    identifiers_by_type: dict[str, dict[str, str]] = {}
+    identifiers_by_key: dict[NestedLookupKey, dict[str, str]] = {}
+    unconfigured: dict[NestedLookupKey, int] = {}
 
     for resource in resources:
         refs = _get_all_references_from_nested_path(
             resource, config.field_path, config.extension_url
         )
-
         for ref in refs:
-            if not ref or not hasattr(ref, "identifier") or not ref.identifier:
+            target = _nested_lookup_target(ref, config)
+            if target is None:
                 continue
-
-            identifier_value = str(ref.identifier.value) if ref.identifier.value else None
-            if not identifier_value:
+            key, identifier_value = target
+            target_type, identifier_system = key
+            if identifier_system not in config.get_systems_for_type(target_type):
+                unconfigured[key] = unconfigured.get(key, 0) + 1
                 continue
+            identifiers_by_key.setdefault(key, {})[identifier_value] = ""
 
-            # Determine target resource type from Reference.type (preferred) or identifier system
-            target_type = None
+    if unconfigured:
+        dg.get_dagster_logger().warning(
+            f"{config.field_path}: references with an identifier system not configured for "
+            f"their type are left unresolved: {unconfigured}"
+        )
 
-            # First, try to get type from Reference.type
-            if hasattr(ref, "type") and ref.type:
-                target_type = ref.type
-
-            # Fallback: determine type from identifier system
-            if not target_type and ref.identifier.system:
-                target_type = config.get_target_type_for_system(ref.identifier.system)
-
-            if not target_type:
-                # Cannot determine target type - skip this reference
-                continue
-
-            # Typer, som konfigurationen ikke kender, opløses ikke og skal hverken
-            # slås op eller tælles som uopløste. Fx bevares en Practitioner-reference
-            # (identifier + display) uændret, når der kun er mapping for Organization.
-            if target_type not in config.get_all_target_types():
-                continue
-
-            # Add to the correct type bucket
-            if target_type not in identifiers_by_type:
-                identifiers_by_type[target_type] = {}
-            identifiers_by_type[target_type][identifier_value] = ""
-
-    return identifiers_by_type
+    return identifiers_by_key
 
 
 def apply_nested_reference_fhir_ids(
     resources: Sequence[Resource],
     config: NestedReferenceFieldConfig,
-    resolved_ids_by_type: dict[str, dict[str, str]],
+    resolved_ids_by_key: dict[NestedLookupKey, dict[str, str]],
 ) -> NestedReferenceResolutionResult:
     """
     Apply resolved FHIR IDs to nested reference fields across resources.
@@ -794,7 +806,7 @@ def apply_nested_reference_fhir_ids(
     Args:
         resources: List of FHIR resources
         config: Nested reference field configuration
-        resolved_ids_by_type: Dict mapping resource_type -> {identifier_value -> fhir_id}
+        resolved_ids_by_key: Dict mapping (resource_type, identifier_system) -> {value -> fhir_id}
 
     Returns:
         NestedReferenceResolutionResult with statistics per type
@@ -804,7 +816,6 @@ def apply_nested_reference_fhir_ids(
     """
     result = NestedReferenceResolutionResult()
 
-    # Track counts per type
     resolved_per_type: dict[str, int] = {}
     unresolved_per_type: dict[str, list[str]] = {}
 
@@ -814,41 +825,21 @@ def apply_nested_reference_fhir_ids(
         )
 
         for ref in refs:
-            if not ref or not hasattr(ref, "identifier") or not ref.identifier:
+            target = _nested_lookup_target(ref, config)
+            if target is None:
                 continue
+            key, identifier_value = target
+            target_type, _ = key
 
-            identifier_value = str(ref.identifier.value) if ref.identifier.value else None
-            if not identifier_value:
-                continue
-
-            # Determine target resource type
-            target_type = None
-
-            if hasattr(ref, "type") and ref.type:
-                target_type = ref.type
-            elif ref.identifier.system:
-                target_type = config.get_target_type_for_system(ref.identifier.system)
-
-            if not target_type or target_type not in config.get_all_target_types():
-                continue
-
-            # Try to resolve
-            resolved_ids = resolved_ids_by_type.get(target_type, {})
-            fhir_id = resolved_ids.get(identifier_value)
+            fhir_id = resolved_ids_by_key.get(key, {}).get(identifier_value)
 
             if fhir_id:
-                # Apply the resolved ID
                 _apply_fhir_id_to_reference(ref, fhir_id, target_type)
-
-                if target_type not in resolved_per_type:
-                    resolved_per_type[target_type] = 0
-                resolved_per_type[target_type] += 1
+                resolved_per_type[target_type] = resolved_per_type.get(target_type, 0) + 1
             else:
-                # Could not resolve
-                if target_type not in unresolved_per_type:
-                    unresolved_per_type[target_type] = []
-                if identifier_value not in unresolved_per_type[target_type]:
-                    unresolved_per_type[target_type].append(identifier_value)
+                unresolved = unresolved_per_type.setdefault(target_type, [])
+                if identifier_value not in unresolved:
+                    unresolved.append(identifier_value)
 
                 if config.is_required:
                     raise ValueError(
@@ -885,10 +876,7 @@ def resolve_and_apply_nested_references(
     This handles nested paths (e.g., "activity.detail.performer") and mixed-type
     reference lists (e.g., performer containing both Organization and Practitioner).
 
-    Process:
-    1. Collect all identifiers from nested path, grouped by target type
-    2. Batch resolve each type separately
-    3. Apply resolved IDs to references
+    Identifiers are looked up per (target type, identifier system).
 
     Args:
         resources: List of FHIR resources
@@ -904,31 +892,13 @@ def resolve_and_apply_nested_references(
     """
     logger = dg.get_dagster_logger()
 
-    # Step 1: Collect identifiers grouped by target type
-    identifiers_by_type = collect_nested_reference_identifiers(resources, config)
+    identifiers_by_key = collect_nested_reference_identifiers(resources, config)
 
-    if not identifiers_by_type:
-        logger.debug(f"No nested references found at path: {config.field_path}")
-        return NestedReferenceResolutionResult()
+    resolved_ids_by_key: dict[NestedLookupKey, dict[str, str]] = {}
 
-    # Step 2: Batch resolve each type
-    resolved_ids_by_type: dict[str, dict[str, str]] = {}
-
-    for target_type, identifiers in identifiers_by_type.items():
-        if not identifiers:
-            continue
-
-        # Get identifier systems for this type
-        systems = config.get_systems_for_type(target_type)
-        if not systems:
-            logger.warning(f"No identifier system configured for type {target_type}")
-            continue
-
-        # Use the first system (should typically only be one per type)
-        identifier_system = systems[0]
-
+    for (target_type, identifier_system), identifiers in identifiers_by_key.items():
         logger.info(
-            f"Resolving {len(identifiers)} {target_type} references "
+            f"Resolving {len(identifiers)} {target_type} references in {identifier_system} "
             f"(path: {config.field_path}, required: {config.is_required})"
         )
 
@@ -949,10 +919,9 @@ def resolve_and_apply_nested_references(
             fallback_resolve_fn=fallback_resolve_fn,
         )
 
-        resolved_ids_by_type[target_type] = resolved_ids
+        resolved_ids_by_key[(target_type, identifier_system)] = resolved_ids
 
-    # Step 3: Apply resolved IDs
-    return apply_nested_reference_fhir_ids(resources, config, resolved_ids_by_type)
+    return apply_nested_reference_fhir_ids(resources, config, resolved_ids_by_key)
 
 
 # =============================================================================

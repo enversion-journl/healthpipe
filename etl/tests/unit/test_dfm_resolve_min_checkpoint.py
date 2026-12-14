@@ -21,30 +21,23 @@ from core.dfm_manager import resolve_min_checkpoint
 pytestmark = pytest.mark.unit
 
 
-def test_any_none_forces_full_rebuild():
-    # Only fct.Fakturalinje was reset; the other three are still populated.
-    owner_checkpoints = [
-        "2026-01-01 00:00:00",
-        "2026-01-02 00:00:00",
-        "2026-01-03 00:00:00",
-        None,
-    ]
-    assert resolve_min_checkpoint(owner_checkpoints) is None
-
-
-def test_all_none_forces_full_rebuild():
-    assert resolve_min_checkpoint([None, None, None, None]) is None
-
-
-def test_all_present_takes_min():
-    owner_checkpoints = [
-        "2026-01-03 00:00:00",
-        "2026-01-01 00:00:00",  # oldest — no owner may miss a change before this
-        "2026-01-02 00:00:00",
-        "2026-01-04 00:00:00",
-    ]
-    assert resolve_min_checkpoint(owner_checkpoints) == "2026-01-01 00:00:00"
-
-
-def test_empty_forces_full_rebuild():
-    assert resolve_min_checkpoint([]) is None
+@pytest.mark.parametrize(
+    ("owner_checkpoints", "expected"),
+    [
+        # Only fct.Fakturalinje was reset; the other three are still populated.
+        (["2026-01-01 00:00:00", "2026-01-02 00:00:00", "2026-01-03 00:00:00", None], None),
+        ([None, None, None, None], None),
+        ([], None),
+        (
+            [
+                "2026-01-03 00:00:00",
+                "2026-01-01 00:00:00",
+                "2026-01-02 00:00:00",
+                "2026-01-04 00:00:00",
+            ],
+            "2026-01-01 00:00:00",
+        ),
+    ],
+)
+def test_min_of_owners_and_none_forces_full_rebuild(owner_checkpoints, expected):
+    assert resolve_min_checkpoint(owner_checkpoints) == expected

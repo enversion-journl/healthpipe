@@ -19,12 +19,12 @@ dso_lineage:
     - ils: [dbo.ordh]
 
   Columns:
-    dw_ek_Ordre:                 { Type: PK, DataType: INT }
-    clean_code_Ordre:            { DataType: NVARCHAR(100), Source: [ils.dbo.ordh.sgh, ils.dbo.ordh.lgr, ils.dbo.ordh.ordre], Expr: "'ORDRE_' + UPPER(TRIM(sgh)) + '_' + UPPER(TRIM(lgr)) + '_' + ordre; tom sgh/lgr giver et tomt segment, uden ordre ingen række" }
+    dw_ek_Ordre:                 { Type: PK, DataType: INT, Description: "Nøgle til ordren; samme nøgle som i fct.Ordre." }
+    clean_code_Ordre:            { DataType: NVARCHAR(100), Source: [ils.dbo.ordh.sgh, ils.dbo.ordh.lgr, ils.dbo.ordh.ordre], Expr: "'ORDRE_' + UPPER(TRIM(sgh)) + '_' + UPPER(TRIM(lgr)) + '_' + ordre; tom sgh/lgr giver et tomt segment, uden ordre ingen række", Description: "Forretningsnøgle, der identificerer ordren entydigt; dannet af sygehus, lager og ordrenummer." }
     bk_prrowid:                  { DataType: NVARCHAR(100), Source: [ils.dbo.ordh.prrowid], Description: "Kilderækken, der vandt for ordren." }
     ordrenummer:                 { DataType: NVARCHAR(20), Source: [ils.dbo.ordh.ordre], Description: "Ordrenummeret som tekst (ILS 'Ordrenr'). Det identificerer ordren og er ikke en mængde." }
-    sygehus:                     { DataType: NVARCHAR(8), Source: [ils.dbo.ordh.sgh], Expr: "TRIM(sgh); tom værdi → NULL" }
-    lager:                       { DataType: NVARCHAR(8), Source: [ils.dbo.ordh.lgr], Expr: "UPPER(TRIM(lgr)); tom værdi → NULL" }
-    leverandoernummer:           { DataType: NVARCHAR(20), Source: [ils.dbo.ordh.lnr], Expr: "UPPER(TRIM(lnr)); tom værdi → NULL" }
+    sygehus:                     { DataType: NVARCHAR(8), Source: [ils.dbo.ordh.sgh], Expr: "TRIM(sgh); tom værdi → NULL", Description: "Kode for det sygehus, ordren er afgivet til." }
+    lager:                       { DataType: NVARCHAR(8), Source: [ils.dbo.ordh.lgr], Expr: "UPPER(TRIM(lgr)); tom værdi → NULL", Description: "Kode for det lager, ordren er afgivet til." }
+    leverandoernummer:           { DataType: NVARCHAR(20), Source: [ils.dbo.ordh.lnr], Expr: "UPPER(TRIM(lnr)); tom værdi → NULL", Description: "Nummeret på ordrens leverandør i ILS." }
     ordredato:                   { DataType: DATE, Source: [ils.dbo.ordh.orddto], Description: "Ordredato (ILS 'OrdDato'). Rollen dw_ek_Dato_ordre ligger på fct.Ordre." }
-    ordrestatus:                 { DataType: NVARCHAR(4), Source: [ils.dbo.ordh.ordstat], Expr: "UPPER(TRIM(ordstat)); tom værdi → NULL" }
+    ordrestatus:                 { DataType: NVARCHAR(4), Source: [ils.dbo.ordh.ordstat], Expr: "UPPER(TRIM(ordstat)); tom værdi → NULL", Description: "Kode for ordrens status." }

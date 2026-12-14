@@ -36,7 +36,6 @@ concurrency:
 jobs:
   analyze:
     name: analyze (python)
-    if: vars.CODE_SCANNING_ENABLED == 'true'
     runs-on: ubuntu-latest
     permissions:
       security-events: write # upload SARIF to code scanning
@@ -51,6 +50,7 @@ jobs:
         with:
           languages: python
           build-mode: none
+          config-file: ./.github/codeql/codeql-config.yml
 
       - name: Perform CodeQL analysis
         uses: github/codeql-action/analyze@9b3254085494b55a0f7c4c2b3d2d52cc712ce370 # v3

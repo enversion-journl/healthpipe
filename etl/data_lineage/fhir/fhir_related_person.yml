@@ -1,0 +1,42 @@
+# SPDX-FileCopyrightText: 2026 Enversion Journl ApS
+# SPDX-License-Identifier: AGPL-3.0-or-later
+#
+# This file is part of Healthpipe. See the LICENSE file in the project
+# root for the full AGPL-3.0 license text.
+
+dso_lineage:
+  Type: fhir
+  TableName: fhir.RelatedPerson
+  Domain: [FHIR]
+  Description: "Borgerens nuværende ægtefælle eller registrerede partner som FHIR RelatedPerson (DK Core dk-core-related-person). Type 1: en ny ægtefælle erstatter den forrige."
+  Grain: "Én række pr. borger, der har eller har haft en ægtefælle. Uden nuværende ægtefælle er rækken markeret slettet og har intet personnummer."
+  FhirResource: RelatedPerson
+  Privacy: >
+    Tabellen bærer ægtefællens personnummer. For en borger, der får navne- og
+    adressebeskyttelse eller ikke længere har en ægtefælle, er rækken markeret
+    slettet, og personnummeret er fjernet. I vw_fhir.RelatedPerson vises
+    personnummeret kun, når ægtefællen selv er en kendt Patient uden navne- og
+    adressebeskyttelse; tabellen bag viewet bærer det umaskeret.
+
+  Extensions:
+    dw_is_deleted: "urn:fhir:isDeleted"
+
+  SourceSystems:
+    # "datafordeler" er CPR-registerets filudtræk, som i fhir.Patient.
+    - datafordeler: [CPR.Person]
+
+  Columns:
+    related_person_id: { Type: PK, DataType: NVARCHAR(255), FhirPath: "id", Description: "Ressourcens id. Afledt af borgerens patient_id, så borgeren altid har samme række." }
+    patient_id:        { DataType: NVARCHAR(255), FhirPath: "patient.id", FK-Target: fhir.Patient, FK-Key: patient_id, Description: "Den borger, ægtefællen hører til." }
+    relationship_code: { DataType: NVARCHAR(20),  FhirPath: "relationship.coding.code", Expr: "'SPS' ved civilstand gift (G) og registreret partnerskab (P)", Description: "Relationen til borgeren. SPS = ægtefælle eller registreret partner." }
+    related_ssn:       { DataType: NVARCHAR(10),  FhirPath: "identifier.where(system='urn:dk:cpr').value", Source: [datafordeler.CPR.Person.AegtefaelleCPR], Description: "Ægtefællens personnummer. Tomt, når rækken er markeret slettet. I vw_fhir.RelatedPerson også tomt, når ægtefællen ikke er en kendt Patient, eller ægtefællens Patient er slettet eller har navne- og adressebeskyttelse." }
+    dw_is_deleted:     { DataType: INT, FhirPath: "extension('urn:fhir:isDeleted').valueInteger", Description: "1 = borgeren har ikke længere en ægtefælle, eller borgeren er blevet beskyttet. Rækken har da intet personnummer." }
+    last_updated:      { Type: Audit, DataType: DATETIME2 }
+    created_at:        { Type: Audit, DataType: DATETIME2 }
+    dw_timestamp_insert: { Type: Audit, DataType: DATETIME2 }
+    dw_timestamp_update: { Type: Audit, DataType: DATETIME2 }
+
+  Notes:
+    - "Id'et følger borgerens Patient-id og ikke personnummeret, så et personnummerskift ikke giver borgeren en ny række."
+    - "Identifier-systemet er urn:dk:cpr som på fhir.Patient, ikke DK Cores urn:oid:1.2.208.176.1.2."
+    - "En tidligere ægtefælles personnummer findes ikke; CPR's civilstandshistorik (record 029) er ikke indlæst."

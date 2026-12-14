@@ -203,83 +203,101 @@ def _source_report(specs, source_systems=_KREDITOR_SYSTEMS, name="dim.Kreditor")
     return check({name: _ddl(name, list(specs))}, lin)
 
 
-def test_declared_four_part_source_ref_passes():
-    report = _source_report(
-        {"cvrnr": {"Source": ["sydax.Kreditor.Kreditor.JuridiskEnhed"]}},
-    )
+@pytest.mark.parametrize(
+    ("specs", "source_systems"),
+    [
+        pytest.param(
+            {"cvrnr": {"Source": ["sydax.Kreditor.Kreditor.JuridiskEnhed"]}},
+            _KREDITOR_SYSTEMS,
+            id="declared-four-part-ref",
+        ),
+        # Registry-style sources (SOR_registry) are declared without a schema and
+        # give 3-part refs — still resolvable against SourceSystems.
+        pytest.param(
+            {"code_sor": {"Source": ["sor.SOR_registry.CodeSOR"]}},
+            _KREDITOR_SYSTEMS,
+            id="schemaless-registry-ref",
+        ),
+        pytest.param(
+            {"s1": {"Source": ["sydax.Finans.OmkostningsstedHierarki.nummer1..nummer20"]}},
+            {"sydax": ("Finans.OmkostningsstedHierarki",)},
+            id="hierarchy-range-shorthand",
+        ),
+        # Real MySupply columns contain hyphens (e.g. KundeReferenceE-Mail).
+        pytest.param(
+            {"c": {"Source": ["mysupply.dbo.statistic_invoice_header.KundeReferenceE-Mail"]}},
+            {"mysupply": ("dbo.statistic_invoice_header",)},
+            id="hyphenated-column",
+        ),
+    ],
+)
+def test_valid_source_ref_passes(specs, source_systems):
+    report = _source_report(specs, source_systems=source_systems)
     assert report.invalid_source_refs == []
     assert not report.has_findings
 
 
-def test_schemaless_registry_source_ref_passes():
-    # Registry-style sources (SOR_registry) are declared without a schema and
-    # give 3-part refs — still resolvable against SourceSystems.
-    report = _source_report({"code_sor": {"Source": ["sor.SOR_registry.CodeSOR"]}})
-    assert report.invalid_source_refs == []
-
-
-def test_hierarchy_range_shorthand_passes():
-    report = _source_report(
-        {"s1": {"Source": ["sydax.Finans.OmkostningsstedHierarki.nummer1..nummer20"]}},
-        source_systems={"sydax": ("Finans.OmkostningsstedHierarki",)},
-    )
-    assert report.invalid_source_refs == []
-
-
-def test_dwh_layer_prefix_is_rejected():
-    # Seeded defect: Source pointing at a DWH-computed table instead of the source.
-    for ref in (
-        "map.Leverandoervare.bk_kreditor",
-        "dim.Kreditor.cvrnr",
-        "codesystem.LagerHierarchy.parent_code",
-    ):
-        report = _source_report({"c": {"Source": [ref]}})
-        assert len(report.invalid_source_refs) == 1, ref
-        assert "DWH-computed layer" in report.invalid_source_refs[0]
-        assert report.has_findings
-
-
-def test_undeclared_system_is_rejected():
-    report = _source_report({"c": {"Source": ["mysupply.dbo.metadata.LeverandorCVR"]}})
+@pytest.mark.parametrize(
+    ("specs", "source_systems", "reason"),
+    [
+        # Source pointing at a DWH-computed table instead of the source.
+        pytest.param(
+            {"c": {"Source": ["map.Leverandoervare.bk_kreditor"]}},
+            _KREDITOR_SYSTEMS,
+            "DWH-computed layer",
+            id="map-layer",
+        ),
+        pytest.param(
+            {"c": {"Source": ["dim.Kreditor.cvrnr"]}},
+            _KREDITOR_SYSTEMS,
+            "DWH-computed layer",
+            id="dim-layer",
+        ),
+        pytest.param(
+            {"c": {"Source": ["codesystem.LagerHierarchy.parent_code"]}},
+            _KREDITOR_SYSTEMS,
+            "DWH-computed layer",
+            id="codesystem-layer",
+        ),
+        pytest.param(
+            {"c": {"Source": ["mysupply.dbo.metadata.LeverandorCVR"]}},
+            _KREDITOR_SYSTEMS,
+            "not declared in SourceSystems",
+            id="undeclared-system",
+        ),
+        # Table Finans.Kreditor never existed in sydax.
+        pytest.param(
+            {"c": {"Source": ["sydax.Finans.Kreditor.JuridiskEnhed"]}},
+            _KREDITOR_SYSTEMS,
+            "not declared under 'sydax'",
+            id="undeclared-table",
+        ),
+        # Declared 'Finans.Art' but referenced as 'Finans.art' — matching is case-sensitive.
+        pytest.param(
+            {"a1": {"Source": ["sydax.Finans.art.A1"]}},
+            {"sydax": ("Finans.Art",)},
+            "",
+            id="table-casing-drift",
+        ),
+        pytest.param(
+            {"c": {"Source": ["sydax.Kreditor.Kreditor"]}},
+            _KREDITOR_SYSTEMS,
+            "missing column",
+            id="missing-column-part",
+        ),
+        pytest.param(
+            {"cvrnr": {"coalesce": ["sydax.Kreditor.Kreditor.JuridiskEnhed"]}},
+            _KREDITOR_SYSTEMS,
+            "coalesce",
+            id="legacy-coalesce-key",
+        ),
+    ],
+)
+def test_invalid_source_ref_is_rejected(specs, source_systems, reason):
+    report = _source_report(specs, source_systems=source_systems)
     assert len(report.invalid_source_refs) == 1
-    assert "not declared in SourceSystems" in report.invalid_source_refs[0]
-
-
-def test_undeclared_table_is_rejected():
-    # Seeded defect from fct_postering: table Finans.Kreditor never existed in sydax.
-    report = _source_report({"c": {"Source": ["sydax.Finans.Kreditor.JuridiskEnhed"]}})
-    assert len(report.invalid_source_refs) == 1
-    assert "not declared under 'sydax'" in report.invalid_source_refs[0]
-
-
-def test_table_casing_drift_is_rejected():
-    # Declared 'Finans.Art' but referenced as 'Finans.art' — matching is case-sensitive.
-    report = _source_report(
-        {"a1": {"Source": ["sydax.Finans.art.A1"]}},
-        source_systems={"sydax": ("Finans.Art",)},
-    )
-    assert len(report.invalid_source_refs) == 1
-
-
-def test_missing_column_part_is_rejected():
-    report = _source_report({"c": {"Source": ["sydax.Kreditor.Kreditor"]}})
-    assert len(report.invalid_source_refs) == 1
-    assert "missing column" in report.invalid_source_refs[0]
-
-
-def test_legacy_coalesce_key_is_rejected():
-    report = _source_report({"cvrnr": {"coalesce": ["sydax.Kreditor.Kreditor.JuridiskEnhed"]}})
-    assert len(report.invalid_source_refs) == 1
-    assert "coalesce" in report.invalid_source_refs[0]
-
-
-def test_hyphenated_source_column_passes():
-    # Real MySupply columns contain hyphens (e.g. KundeReferenceE-Mail).
-    report = _source_report(
-        {"c": {"Source": ["mysupply.dbo.statistic_invoice_header.KundeReferenceE-Mail"]}},
-        source_systems={"mysupply": ("dbo.statistic_invoice_header",)},
-    )
-    assert report.invalid_source_refs == []
+    assert reason in report.invalid_source_refs[0]
+    assert report.has_findings
 
 
 def test_source_check_skips_ignored_tables():

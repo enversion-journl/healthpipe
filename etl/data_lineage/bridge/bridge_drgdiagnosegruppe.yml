@@ -21,6 +21,6 @@ dso_lineage:
     - sds_drg: [DRG.DIAGNOSER, DRGPSYK.Psyk_Diagnose]
 
   Columns:
-    dw_ek_DRGDiagnoseGruppe: { Type: PK, DataType: INT, Description: "Del af sammensat PK. Gruppenøgle mintet i map.DRGDiagnoseGruppe over kontaktens distinkte diagnosesæt; refereres af fct.DRGKontakt (ingen egen dimension)." }
-    dw_ek_DRGDiagnose: { Type: FK, DataType: INT, FK-Target: dim.DRGDiagnose, Source: [sds_drg.DRG.DIAGNOSER.DIAGNOSE, sds_drg.DRGPSYK.Psyk_Diagnose.Diagnose], Description: "Del af sammensat PK. Opslag via map.DRGDiagnose på kodekombinationens clean_code." }
-    dw_is_deleted: { DataType: BIT, Expr: "Altid 0 — medlemskab er append-only og immutabelt pr. gruppe." }
+    dw_ek_DRGDiagnoseGruppe: { Type: PK, DataType: INT, Description: "Del af den sammensatte nøgle. Nøgle til en gruppe af diagnoser, dvs. kontaktens distinkte diagnosesæt; refereres af fct.DRGKontakt (ingen egen dimension)." }
+    dw_ek_DRGDiagnose: { Type: FK, DataType: INT, FK-Target: dim.DRGDiagnose, Source: [sds_drg.DRG.DIAGNOSER.DIAGNOSE, sds_drg.DRGPSYK.Psyk_Diagnose.Diagnose], Description: "Del af den sammensatte nøgle. Nøgle til diagnosen i dim.DRGDiagnose." }
+    dw_is_deleted: { DataType: BIT, Expr: "Altid 0 — medlemskab er append-only og immutabelt pr. gruppe.", Description: "Altid 0; medlemskab af en gruppe fjernes aldrig." }

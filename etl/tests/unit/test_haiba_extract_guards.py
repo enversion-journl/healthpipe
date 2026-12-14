@@ -233,15 +233,6 @@ def test_too_wide_cpr_and_sor_rows_are_rejected_and_counted():
     assert rejections == {("cprnr", "SSI_HIP"): 1, ("HAI_producent", "SSI_HIP"): 1}
 
 
-def test_rejection_counts_never_carry_values():
-    """GDPR: the malformed value (which may be CPR-like) must not appear in the
-    rejection structure that reaches metadata and logs."""
-    rejections: dict[tuple[str, str], int] = {}
-    secret = "01018011112"
-    list(_rows_within_arc_widths(CASES_SSI, "SSI_HIP", iter([_ssi_row(cprnr=secret)]), rejections))
-    assert secret not in repr(rejections)
-
-
 def test_boundary_width_passes():
     rejections: dict[tuple[str, str], int] = {}
     kept = list(

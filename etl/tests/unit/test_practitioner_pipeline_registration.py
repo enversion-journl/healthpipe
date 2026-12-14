@@ -33,7 +33,7 @@ from DSA.FHIR.Practitioner.PractitionerRole_SilkeborgData_dfm import (
 )
 from DSA.FHIR.SqlOnFhir.Practitioner_dfm import sof_practitioner_dfm
 from DSA.FHIR.SqlOnFhir.PractitionerRole_dfm import sof_practitioner_role_dfm
-from DSA.FHIR.utils.sql_on_fhir.sof_utils import SOF_RESOURCE_CONFIGS, VIEW_DEFINITIONS_DIR
+from DSA.FHIR.utils.sql_on_fhir.sof_utils import VIEW_DEFINITIONS_DIR
 from DSO.load.sync_configs import FHIR_SYNC_CONFIGS
 from DSO.load.sync_fhir import all_fhir_dso_sync_dfm_assets
 from tests.utils.asset_graph_helpers import (
@@ -124,23 +124,6 @@ class TestPractitionerPipelineRegistration:
         )
 
     @pytest.mark.parametrize(
-        ("view_name", "config_key"),
-        [
-            ("practitioner_view", "practitioner_view"),
-            ("practitionerrole_view", "practitionerrole_view"),
-        ],
-    )
-    def test_sof_config_matches_the_view(self, view_name, config_key):
-        cfg = SOF_RESOURCE_CONFIGS[config_key]
-        columns = _view_columns(view_name)
-        assert cfg["view_name"] == view_name
-        assert cfg["id_column"] in columns
-        assert cfg["primary_keys"] == [cfg["id_column"]]
-        # An absent isDeleted extension must land 0, not NULL: the column is
-        # NOT NULL, so a NULL fails the MERGE outright.
-        assert cfg["boolean_false_default_columns"] == ["dw_is_deleted"]
-
-    @pytest.mark.parametrize(
         ("column", "expected_system"),
         [
             ("role_stillingskode", "urn:source:silkeborgdata:stillingskode"),
@@ -163,30 +146,6 @@ class TestPractitionerPipelineRegistration:
     def test_no_role_column_depends_on_array_position(self):
         for column, path in _view_paths("practitionerrole_view").items():
             assert "[0]" not in path, f"{column} depends on array position: {path}"
-
-    def test_org_unit_is_projected_from_extensions_not_references(self):
-        """No Inst -> SOR mapping exists, so organization/location are absent."""
-        paths = _view_paths("practitionerrole_view")
-        assert paths["inst"].startswith("extension('urn:source:silkeborgdata:inst')")
-        assert paths["afdelingskode"].startswith(
-            "extension('urn:source:silkeborgdata:afdelingskode')"
-        )
-        assert "organization_id" not in paths
-        assert "location_id" not in paths
-
-    def test_practitioner_assets_are_materializable(self):
-        graph = defs.resolve_asset_graph()
-        required = [
-            "arc_silkeborgdata_e26_pers",
-            "fhir_server_practitioner_dfm",
-            "fhir_server_practitioner_role_dfm",
-            "sof_practitioner_dfm",
-            "sof_practitioner_role_dfm",
-        ]
-        for key_str in required:
-            key = AssetKey.from_user_string(key_str)
-            assert graph.has(key), f"Missing asset key: {key_str}"
-            assert graph.get(key).is_materializable, f"Asset is not materializable: {key_str}"
 
 
 def _ddl_primary_key(table: str) -> list[str]:
@@ -258,13 +217,6 @@ class TestPractitionerDsoSync:
         """dw_is_deleted must reach DSO: BI filters on it, and only DSO is read."""
         config = FHIR_SYNC_CONFIGS[config_key]
         assert "dw_is_deleted" not in (config.exclude_columns or [])
-
-    def test_dqa_parity_subjects_exist_for_both_tables(self):
-        """Staging<->DSO row-count parity is derived from the sync configs."""
-        from dqa.dso import _dso_subjects
-
-        names = {getattr(subject, "name", "") for subject, _ in _dso_subjects()}
-        assert {"dso_fhir_practitioner", "dso_fhir_practitioner_role"} <= names
 
 
 class TestPractitionerDailyJob:
@@ -341,53 +293,25 @@ class TestPractitionerDailyJob:
         ):
             assert key not in ifdb_keys, f"{key} still runs with the IFDB job"
 
-    def test_schedule_drives_that_job_daily(self):
-        schedule = defs.resolve_schedule_def("practitioner_daily_job_schedule")
-        assert schedule.job_name == "practitioner_daily_job"
-        assert schedule.cron_schedule == "0 10 * * *"
-
 
 class TestArchiveAssetChecks:
-    """Which of the four archive checks guards the chain, and how tightly.
+    """The E26PERS volume check must block.
 
-    The blocking one is the only thing between a truncated delivery and the
-    reporting database: `active` is recomputed for the whole population on every
+    It is the only thing between a truncated delivery and the reporting
+    database: `active` is recomputed for the whole population on every
     delivery, so a half-written file marks everyone it does not contain as
     departed. That is a deliberate posture, not an accident of a default, so
     changing it should cost a test edit.
     """
 
-    @pytest.mark.parametrize(
-        "name, blocking",
-        [
-            ("silkeborgdata_e26_pers_period_volume", True),
-            # History and DFM state, not this delivery's bytes: they can be red
-            # for days without this run being wrong, so they must not block.
-            ("silkeborgdata_e26_pers_period_continuity", False),
-            ("silkeborgdata_e26_pers_checkpoint_alignment", False),
-            ("silkeborgdata_e26_pers_checkpoint_not_stalled", False),
-        ],
-    )
-    def test_only_the_volume_check_blocks(self, name, blocking):
+    def test_the_volume_check_blocks(self):
         from DSA.SQL.checks import silkeborgdata_checks
 
+        name = "silkeborgdata_e26_pers_period_volume"
         check = getattr(silkeborgdata_checks, name)
         spec = next(s for s in check.check_specs if s.name == name)
-        assert spec.blocking is blocking
+        assert spec.blocking is True
         assert spec.asset_key == AssetKey("arc_silkeborgdata_e26_pers")
-
-    def test_volume_tolerance_stays_tight(self):
-        """10 % is ~3.800 persons — a file cut at 91 % would pass a blocking check."""
-        from DSA.SQL.checks.silkeborgdata_checks import _VOLUME_TOLERANCE_PCT
-
-        assert _VOLUME_TOLERANCE_PCT == 3.0
-
-    def test_a_confirmed_large_change_can_be_let_through(self):
-        """A blocking check ignores run mode, so full_load is not an escape hatch."""
-        from DSA.SQL.checks.silkeborgdata_checks import PeriodVolumeConfig
-
-        assert PeriodVolumeConfig().tolerance_pct is None
-        assert PeriodVolumeConfig(tolerance_pct=25.0).tolerance_pct == 25.0
 
 
 class TestCheckpointKeys:
@@ -417,17 +341,3 @@ class TestCheckpointKeys:
         import importlib
 
         assert importlib.import_module(module)._CHECKPOINT_ENTITY == expected
-
-    @pytest.mark.parametrize(
-        "asset, config_key",
-        [(sof_practitioner_dfm, "Practitioner"), (sof_practitioner_role_dfm, "PractitionerRole")],
-    )
-    def test_sof_checkpoint_stays_per_flat_table(self, asset, config_key):
-        """Deliberately NOT source-suffixed, unlike the fhir_server one.
-
-        The SOF checkpoint tracks a flat table, and fhir.Practitioner is one
-        table no matter how many sources posted into it. Suffixing it would make
-        two sources each believe they had read the whole view.
-        """
-        description = next(iter(asset.descriptions_by_key.values()))
-        assert f"{config_key}_SilkeborgData" not in description

@@ -18,7 +18,6 @@ laegger resultatet paa hver Observation, de udsender.
 
 from __future__ import annotations
 
-import inspect
 from typing import Any
 from unittest.mock import MagicMock
 
@@ -163,14 +162,3 @@ class TestBeggeSfiByggereLaeggerDetPaa:
         assert observationer
         for _, observation in observationer:
             assert EXTENSION_AKTIVITETSUDFOERELSE_SPECIALE in _urler(observation)
-
-
-@pytest.mark.parametrize(
-    "bygger",
-    [sfi._build_sfi_observation_dicts_for_rows, sfi._build_sfi_unified_dicts_for_rows],
-)
-def test_byggerne_tager_imod_opslagene(bygger) -> None:
-    """Vaernet mod at opslagene igen bliver droppet paa vejen ind."""
-    parametre = inspect.signature(bygger).parameters
-    assert "udf_lookup" in parametre
-    assert "speciale_lookup" in parametre

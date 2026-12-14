@@ -27,28 +27,24 @@ _SFI_PRODUCERS = [
 sof_questionnaire_dfm = create_sof_dfm_asset(
     asset_name="sof_questionnaire_dfm",
     config_key="questionnaire_view",
-    checkpoint_resource="Questionnaire",
     deps=["fhir_sof_infrastructure", "fhir_server_questionnaire_dfm"],
 )
 
 sof_questionnaire_item_dfm = create_sof_dfm_asset(
     asset_name="sof_questionnaire_item_dfm",
     config_key="questionnaire_item_view",
-    checkpoint_resource="Questionnaire_item",
     deps=["fhir_sof_infrastructure", "sof_questionnaire_dfm"],
 )
 
 sof_questionnaire_response_dfm = create_sof_dfm_asset(
     asset_name="sof_questionnaire_response_dfm",
     config_key="questionnaire_response_view",
-    checkpoint_resource="QuestionnaireResponse",
     deps=[*_SFI_PRODUCERS, "sof_questionnaire_dfm"],
 )
 
 sof_questionnaire_response_item_dfm = create_sof_dfm_asset(
     asset_name="sof_questionnaire_response_item_dfm",
     config_key="questionnaire_response_item_view",
-    checkpoint_resource="QuestionnaireResponse_item",
     deps=[
         "fhir_sof_infrastructure",
         "sof_questionnaire_response_dfm",

@@ -19,18 +19,6 @@ from dqa.registry import CHECK_TYPES
 
 pytestmark = pytest.mark.unit
 
-_EXPECTED_DOMAINS = {
-    "fhir",
-    "erp",
-    "shared",
-    "security",
-    "codesystem",
-    "conceptmap",
-    "haiba",
-    "drg",
-    "udredningsret",
-}
-
 
 def _make_resource(cursor):
     resource = MagicMock()
@@ -48,7 +36,6 @@ def test_dso_subjects_derived_from_all_sync_configs():
     assert {s.name for s, _ in subs} == {f"dso_{key}" for key in ALL_SYNC_CONFIGS}
 
     for subject, domain in subs:
-        assert domain in _EXPECTED_DOMAINS
         assert subject.resource_key == "mssql_source_dso"
         assert subject.results_resource_key == "mssql_target_staging"
         assert subject.name.startswith("dso_")
@@ -71,10 +58,12 @@ def test_dso_composite_pk_plumbed():
 
 def test_build_dso_all_per_domain_anchors_and_jobs():
     assets, checks, jobs = build_dso_all()
+    domains = {d for _, d in _dso_subjects()}
+    assert domains, "no DSO subjects derived"
     anchor_keys = {a.key.to_user_string() for a in assets}
     job_names = {j.name for j in jobs}
-    assert anchor_keys == {f"dqa_dso_{d}" for d in _EXPECTED_DOMAINS}
-    assert job_names == {f"dqa_dso_{d}_job" for d in _EXPECTED_DOMAINS}
+    assert anchor_keys == {f"dqa_dso_{d}" for d in domains}
+    assert job_names == {f"dqa_dso_{d}_job" for d in domains}
     # one check per synced table
     assert len(checks) == len(_dso_subjects())
 

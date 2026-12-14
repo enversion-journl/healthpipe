@@ -16,7 +16,6 @@ from DSA.FHIR.utils.sql_on_fhir.sof_dfm_factory import create_sof_dfm_asset
 sof_documentreference_dfm = create_sof_dfm_asset(
     asset_name="sof_documentreference_dfm",
     config_key="documentreference_view",
-    checkpoint_resource="DocumentReference",
     deps=[
         "fhir_sof_infrastructure",
         "fhir_server_documentreference_epikrise_dfm",

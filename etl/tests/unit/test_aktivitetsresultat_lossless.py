@@ -26,7 +26,7 @@ from DSA.FHIR.Observation.observation_dict_builder import (
     _build_observation_from_row_dict,
     _build_observation_lossless_dict,
 )
-from DSA.FHIR.utils.ifdb.xml_aktivitetsresultat import (
+from DSI.oracle.ifdb_xml.aktivitetsresultat_parser import (
     parse_aktivitetsresultat_xml,
 )
 from utils.fhir.fhir_extensions import (
@@ -130,202 +130,62 @@ def _find_sub_ext(ext, url_fragment):
     return [e for e in subs if url_fragment in e.get("url", "")]
 
 
-class TestLosslessRootMetadata:
-    def test_root_meta_extension_present(self):
-        obs = _build_obs()
-        root_exts = _find_ext(obs.get("extension"), EXTENSION_XML_ROOT_META)
-        assert len(root_exts) == 1
+class TestLosslessMetadata:
+    @pytest.mark.parametrize(
+        ("parent_url", "sub", "value_key", "expected"),
+        [
+            (EXTENSION_XML_ROOT_META, "overskrift", "valueString", "Blodtryk"),
+            (EXTENSION_XML_ROOT_META, "ledetekst", "valueString", "Vitale"),
+            (EXTENSION_XML_ROOT_META, "type", "valueString", "Observation"),
+            (EXTENSION_XML_ROOT_META, "kladde", "valueString", "false"),
+            (f"{EXTENSION_XML_KONTEKST}#oprettet", "bruger", "valueString", "DrHansen"),
+            (f"{EXTENSION_XML_KONTEKST}#oprettet", "rolle", "valueString", "Læge"),
+            (f"{EXTENSION_XML_KONTEKST}#oprettet", "tidsstempel", "valueInteger", 1705312200),
+            (f"{EXTENSION_XML_KONTEKST}#aendret", "bruger", "valueString", "NurseJensen"),
+        ],
+    )
+    def test_resource_level_sub_extension(self, parent_url, sub, value_key, expected):
+        parents = _find_ext(_build_obs().get("extension"), parent_url)
+        assert len(parents) == 1
+        subs = _find_sub_ext(parents[0], sub)
+        assert len(subs) == 1
+        assert subs[0][value_key] == expected
 
-    def test_root_meta_overskrift(self):
-        obs = _build_obs()
-        root_ext = _find_ext(obs.get("extension"), EXTENSION_XML_ROOT_META)[0]
-        overskrift = _find_sub_ext(root_ext, "overskrift")
-        assert len(overskrift) == 1
-        assert overskrift[0]["valueString"] == "Blodtryk"
-
-    def test_root_meta_ledetekst(self):
-        obs = _build_obs()
-        root_ext = _find_ext(obs.get("extension"), EXTENSION_XML_ROOT_META)[0]
-        ledetekst = _find_sub_ext(root_ext, "ledetekst")
-        assert len(ledetekst) == 1
-        assert ledetekst[0]["valueString"] == "Vitale"
-
-    def test_root_meta_type(self):
-        obs = _build_obs()
-        root_ext = _find_ext(obs.get("extension"), EXTENSION_XML_ROOT_META)[0]
-        type_ext = _find_sub_ext(root_ext, "type")
-        assert len(type_ext) == 1
-        assert type_ext[0]["valueString"] == "Observation"
-
-    def test_root_meta_kladde(self):
-        obs = _build_obs()
-        root_ext = _find_ext(obs.get("extension"), EXTENSION_XML_ROOT_META)[0]
-        kladde = _find_sub_ext(root_ext, "kladde")
-        assert len(kladde) == 1
-        assert kladde[0]["valueString"] == "false"
-
-
-class TestLosslessKontekst:
-    def test_oprettet_kontekst_present(self):
-        obs = _build_obs()
-        oprettet = _find_ext(obs.get("extension"), f"{EXTENSION_XML_KONTEKST}#oprettet")
-        assert len(oprettet) == 1
-
-    def test_oprettet_bruger(self):
-        obs = _build_obs()
-        oprettet = _find_ext(obs.get("extension"), f"{EXTENSION_XML_KONTEKST}#oprettet")[0]
-        bruger = _find_sub_ext(oprettet, "bruger")
-        assert len(bruger) == 1
-        assert bruger[0]["valueString"] == "DrHansen"
-
-    def test_oprettet_rolle(self):
-        obs = _build_obs()
-        oprettet = _find_ext(obs.get("extension"), f"{EXTENSION_XML_KONTEKST}#oprettet")[0]
-        rolle = _find_sub_ext(oprettet, "rolle")
-        assert rolle[0]["valueString"] == "Læge"
-
-    def test_oprettet_tidsstempel(self):
-        obs = _build_obs()
-        oprettet = _find_ext(obs.get("extension"), f"{EXTENSION_XML_KONTEKST}#oprettet")[0]
-        ts = _find_sub_ext(oprettet, "tidsstempel")
-        assert ts[0]["valueInteger"] == 1705312200
-
-    def test_aendret_kontekst_present(self):
-        obs = _build_obs()
-        aendret = _find_ext(obs.get("extension"), f"{EXTENSION_XML_KONTEKST}#aendret")
-        assert len(aendret) == 1
-
-    def test_aendret_bruger(self):
-        obs = _build_obs()
-        aendret = _find_ext(obs.get("extension"), f"{EXTENSION_XML_KONTEKST}#aendret")[0]
-        bruger = _find_sub_ext(aendret, "bruger")
-        assert bruger[0]["valueString"] == "NurseJensen"
-
-
-class TestLosslessComponentMetadata:
     def test_component_count(self):
-        obs = _build_obs()
-        components = obs.get("component")
+        components = _build_obs().get("component")
         assert components is not None
         assert len(components) == 3
 
-    def test_element_id_in_extension(self):
-        obs = _build_obs()
-        systolisk = obs["component"][0]
-        elem_id_exts = _find_ext(
-            systolisk.get("extension"), f"{EXTENSION_XML_ELEMENT_META}#elementId"
-        )
-        assert len(elem_id_exts) == 1
-        assert elem_id_exts[0]["valueString"] == "E001"
-
-    def test_element_kode_in_extension(self):
-        obs = _build_obs()
-        systolisk = obs["component"][0]
-        kode_exts = _find_ext(systolisk.get("extension"), f"{EXTENSION_XML_ELEMENT_META}#kode")
-        assert len(kode_exts) == 1
-        assert kode_exts[0]["valueString"] == "ZZ3170"
-
-    def test_element_originalkode(self):
-        obs = _build_obs()
-        systolisk = obs["component"][0]
-        orgkode = _find_ext(
-            systolisk.get("extension"), f"{EXTENSION_XML_ELEMENT_META}#originalkode"
-        )
-        assert len(orgkode) == 1
-        assert orgkode[0]["valueString"] == "ZZ3170.1"
-
-    def test_element_pers_id(self):
-        obs = _build_obs()
-        systolisk = obs["component"][0]
-        persid = _find_ext(systolisk.get("extension"), f"{EXTENSION_XML_ELEMENT_META}#persId")
-        assert len(persid) == 1
-        assert persid[0]["valueString"] == "PERS001"
-
-    def test_element_moid(self):
-        obs = _build_obs()
-        systolisk = obs["component"][0]
-        moid = _find_ext(systolisk.get("extension"), f"{EXTENSION_XML_ELEMENT_META}#moid")
-        assert len(moid) == 1
-        assert moid[0]["valueString"] == "MOID001"
-
-    def test_element_administrativ_enhed_id(self):
-        obs = _build_obs()
-        systolisk = obs["component"][0]
-        adm = _find_ext(
-            systolisk.get("extension"), f"{EXTENSION_XML_ELEMENT_META}#administrativEnhedId"
-        )
-        assert len(adm) == 1
-        assert adm[0]["valueString"] == "ADM001"
-
-    def test_element_type(self):
-        obs = _build_obs()
-        systolisk = obs["component"][0]
-        etype = _find_ext(systolisk.get("extension"), f"{EXTENSION_XML_ELEMENT_META}#type")
-        assert len(etype) == 1
-        assert etype[0]["valueString"] == "string"
-
-    def test_element_ledetekst(self):
-        obs = _build_obs()
-        systolisk = obs["component"][0]
-        ldt = _find_ext(systolisk.get("extension"), f"{EXTENSION_XML_ELEMENT_META}#ledetekst")
-        assert len(ldt) == 1
-        assert ldt[0]["valueString"] == "Systolisk BP"
-
-
-class TestLosslessHierarchy:
-    def test_hierarki_string_present(self):
-        obs = _build_obs()
-        systolisk = obs["component"][0]
-        hier = _find_ext(systolisk.get("extension"), f"{EXTENSION_XML_HIERARCHY}#hierarki")
-        assert len(hier) == 1
-        assert "Kly" in hier[0]["valueString"]
-
-    def test_klynge_id_present(self):
-        obs = _build_obs()
-        systolisk = obs["component"][0]
-        kly_id = [
-            e
-            for e in systolisk.get("extension", [])
-            if e.get("url") == f"{EXTENSION_XML_HIERARCHY}#klyngeId"
-        ]
-        assert len(kly_id) == 1
-        assert kly_id[0]["valueInteger"] >= 1
-
-    def test_klynge_navn_present(self):
-        obs = _build_obs()
-        systolisk = obs["component"][0]
-        kly_navn = [
-            e
-            for e in systolisk.get("extension", [])
-            if e.get("url") == f"{EXTENSION_XML_HIERARCHY}#klyngeNavn"
-        ]
-        assert len(kly_navn) == 1
-        assert kly_navn[0]["valueString"] == "VitalGruppe"
-
-    def test_element_nummer_present(self):
-        obs = _build_obs()
-        systolisk = obs["component"][0]
-        enum = _find_ext(systolisk.get("extension"), f"{EXTENSION_XML_HIERARCHY}#elementNummer")
-        assert len(enum) == 1
-        assert enum[0]["valueInteger"] >= 1
-
-
-class TestLosslessSelektionRow:
-    def test_selektion_row_type(self):
-        obs = _build_obs()
-        selektion = obs["component"][1]
-        row_type = _find_ext(selektion.get("extension"), EXTENSION_XML_ROW_TYPE)
-        assert len(row_type) == 1
-        assert row_type[0]["valueString"] == "Selektion"
-
-    def test_selektion_valg_ledetekst(self):
-        obs = _build_obs()
-        selektion = obs["component"][1]
-        vldt = _find_ext(
-            selektion.get("extension"), f"{EXTENSION_XML_HIERARCHY}#klyngeValgLedetekst"
-        )
-        assert len(vldt) == 1
-        assert vldt[0]["valueString"] == "Valgt: Hypertension"
+    @pytest.mark.parametrize(
+        ("index", "url", "value_key", "check"),
+        [
+            (0, f"{EXTENSION_XML_ELEMENT_META}#elementId", "valueString", "E001"),
+            (0, f"{EXTENSION_XML_ELEMENT_META}#kode", "valueString", "ZZ3170"),
+            (0, f"{EXTENSION_XML_ELEMENT_META}#originalkode", "valueString", "ZZ3170.1"),
+            (0, f"{EXTENSION_XML_ELEMENT_META}#persId", "valueString", "PERS001"),
+            (0, f"{EXTENSION_XML_ELEMENT_META}#moid", "valueString", "MOID001"),
+            (0, f"{EXTENSION_XML_ELEMENT_META}#administrativEnhedId", "valueString", "ADM001"),
+            (0, f"{EXTENSION_XML_ELEMENT_META}#type", "valueString", "string"),
+            (0, f"{EXTENSION_XML_ELEMENT_META}#ledetekst", "valueString", "Systolisk BP"),
+            (0, f"{EXTENSION_XML_HIERARCHY}#hierarki", "valueString", lambda v: "Kly" in v),
+            (0, f"{EXTENSION_XML_HIERARCHY}#klyngeId", "valueInteger", lambda v: v >= 1),
+            (0, f"{EXTENSION_XML_HIERARCHY}#klyngeNavn", "valueString", "VitalGruppe"),
+            (0, f"{EXTENSION_XML_HIERARCHY}#elementNummer", "valueInteger", lambda v: v >= 1),
+            (1, EXTENSION_XML_ROW_TYPE, "valueString", "Selektion"),
+            (
+                1,
+                f"{EXTENSION_XML_HIERARCHY}#klyngeValgLedetekst",
+                "valueString",
+                "Valgt: Hypertension",
+            ),
+        ],
+    )
+    def test_component_extension(self, index, url, value_key, check):
+        component = _build_obs()["component"][index]
+        found = [e for e in component.get("extension", []) if e.get("url") == url]
+        assert len(found) == 1
+        value = found[0][value_key]
+        assert check(value) if callable(check) else value == check
 
 
 class TestLosslessVsFastMode:
@@ -368,30 +228,31 @@ class TestLosslessEdgeCases:
 
 
 class TestLosslessCategory:
-    def test_category_present_for_non_procedure(self):
-        obs = _build_obs()
-        assert obs.get("category") is not None
-        assert len(obs["category"]) == 1
-
-    def test_category_exam_for_generic_code(self):
-        obs = _build_obs()
-        codings = obs["category"][0]["coding"]
-        fhir_coding = codings[0]
-        assert fhir_coding["code"] == "exam"
+    @pytest.mark.parametrize(
+        ("kode", "fhir_code", "level1"),
+        [
+            ("A01", "exam", "A01"),
+            ("SKS.a.proBWAA00", "procedure", "SKS"),
+            ("SFI.2.1", "survey", "SFI"),
+            ("DI10.1.2", "exam", "DI10"),
+        ],
+    )
+    def test_category_is_the_fhir_category_plus_the_raw_level1(self, kode, fhir_code, level1):
+        _rid, obs = _build_observation_lossless_dict(
+            {**BASE_ROW, "AKTIVITETTYPE_KODE": kode}, None, None
+        )
+        (category,) = obs["category"]
+        fhir_coding, raw_coding = category["coding"]
+        assert fhir_coding["code"] == fhir_code
         assert fhir_coding["system"] == "http://terminology.hl7.org/CodeSystem/observation-category"
-
-    def test_category_raw_level1(self):
-        obs = _build_obs()
-        codings = obs["category"][0]["coding"]
-        raw_coding = codings[1]
-        assert raw_coding["code"] == "A01"
+        assert raw_coding["code"] == level1
         assert raw_coding["system"] == "urn:source:ifdb:aktivitettype_category"
 
-    def test_category_procedure_for_sks_procedure(self):
-        row = {**BASE_ROW, "AKTIVITETTYPE_KODE": "SKS.a.proBWAA00"}
-        xml_rows, kontekst = parse_aktivitetsresultat_xml(FULL_XML, aktivitets_id=42)
-        _rid, obs = _build_observation_lossless_dict(row, xml_rows, kontekst)
-        assert obs["category"][0]["coding"][0]["code"] == "procedure"
+    def test_category_none_when_no_activity_type(self):
+        row = {**BASE_ROW}
+        del row["AKTIVITETTYPE_KODE"]
+        _rid, obs = _build_observation_lossless_dict(row, None, None)
+        assert "category" not in obs
 
     def test_observation_code_strips_sks_prefix_from_activity_type(self):
         row = {
@@ -402,24 +263,6 @@ class TestLosslessCategory:
         _rid, obs = _build_observation_lossless_dict(row, None, None)
         assert obs["code"]["coding"][0]["code"] == "BWAA00"
         assert "SKS.a." not in obs["code"]["coding"][0]["code"]
-
-    def test_category_survey_for_sfi(self):
-        row = {**BASE_ROW, "AKTIVITETTYPE_KODE": "SFI.2.1"}
-        xml_rows, kontekst = parse_aktivitetsresultat_xml(FULL_XML, aktivitets_id=42)
-        _rid, obs = _build_observation_lossless_dict(row, xml_rows, kontekst)
-        assert obs["category"][0]["coding"][0]["code"] == "survey"
-        assert obs["category"][0]["coding"][1]["code"] == "SFI"
-
-    def test_category_none_when_no_activity_type(self):
-        row = {**BASE_ROW}
-        del row["AKTIVITETTYPE_KODE"]
-        _rid, obs = _build_observation_lossless_dict(row, None, None)
-        assert "category" not in obs
-
-    def test_category_dotted_code_uses_level1(self):
-        row = {**BASE_ROW, "AKTIVITETTYPE_KODE": "DI10.1.2"}
-        _rid, obs = _build_observation_lossless_dict(row, None, None)
-        assert obs["category"][0]["coding"][1]["code"] == "DI10"
 
 
 class TestLosslessIssued:

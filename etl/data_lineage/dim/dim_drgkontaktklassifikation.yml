@@ -22,27 +22,27 @@ dso_lineage:
     - sds_drg: [DRG.DRGKONTAKT, DRG.DRGTAKSTBESKRIVELSE, DRGPSYK.Psyk_kontakt]
 
   Columns:
-    dw_ek_DRGKontaktKlassifikation: { Type: PK, DataType: INT }
-    clean_code_DRGKontaktKlassifikation: { DataType: NVARCHAR(100), Expr: "DRGKLASS_{sha256 over den længde-præfiksede attributkombination}" }
-    leverancetype: { DataType: NVARCHAR(10), Expr: "'DRG' | 'DRGPSYK'" }
-    takstsystem: { DataType: NVARCHAR(3), Source: [sds_drg.DRG.DRGKONTAKT.takstsystem] }
-    drg_kode: { DataType: NVARCHAR(10), Source: [sds_drg.DRG.DRGKONTAKT.DRG] }
-    mdc: { DataType: NVARCHAR(10), Source: [sds_drg.DRG.DRGKONTAKT.MDC] }
-    drg_grouper: { DataType: NVARCHAR(10), Source: [sds_drg.DRG.DRGKONTAKT.DRG_GROUPER] }
+    dw_ek_DRGKontaktKlassifikation: { Type: PK, DataType: INT, Description: "Nøgle til klassifikationen; bruges til at koble kontakter til klassifikationen." }
+    clean_code_DRGKontaktKlassifikation: { DataType: NVARCHAR(100), Expr: "DRGKLASS_{sha256 over den længde-præfiksede attributkombination}", Description: "Forretningsnøgle, der identificerer kombinationen af klassifikationens attributter entydigt." }
+    leverancetype: { DataType: NVARCHAR(10), Expr: "'DRG' | 'DRGPSYK'", Description: "Leverancen, kontakten kommer fra: DRG eller DRGPSYK (psykiatri)." }
+    takstsystem: { DataType: NVARCHAR(3), Source: [sds_drg.DRG.DRGKONTAKT.takstsystem], Description: "Kode for det takstsystem, kontakten er afregnet efter." }
+    drg_kode: { DataType: NVARCHAR(10), Source: [sds_drg.DRG.DRGKONTAKT.DRG], Description: "DRG-koden." }
+    mdc: { DataType: NVARCHAR(10), Source: [sds_drg.DRG.DRGKONTAKT.MDC], Description: "MDC-koden (hoveddiagnosegruppe)." }
+    drg_grouper: { DataType: NVARCHAR(10), Source: [sds_drg.DRG.DRGKONTAKT.DRG_GROUPER], Description: "DRG-koden, som den er beregnet af grouperen." }
     regel: { DataType: NVARCHAR(10), Source: [sds_drg.DRG.DRGKONTAKT.REGEL] }
     rtc: { DataType: NVARCHAR(10), Source: [sds_drg.DRG.DRGKONTAKT.RTC] }
     d90ua05: { DataType: NVARCHAR(10), Source: [sds_drg.DRG.DRGKONTAKT.D90UA05] }
-    drgkontakttype: { DataType: NVARCHAR(100), Source: [sds_drg.DRG.DRGKONTAKT.DRGKONTAKTTYPE] }
-    kontakttype: { DataType: NVARCHAR(100), Source: [sds_drg.DRG.DRGKONTAKT.KONTAKTTYPE, sds_drg.DRGPSYK.Psyk_kontakt.KONTAKTTYPE] }
-    prioritet: { DataType: NVARCHAR(100), Source: [sds_drg.DRG.DRGKONTAKT.PRIORITET, sds_drg.DRGPSYK.Psyk_kontakt.PRIORITET] }
-    kontaktaarsag: { DataType: NVARCHAR(100), Source: [sds_drg.DRG.DRGKONTAKT.KONTAKTAARSAG] }
-    afslutningsmaade: { DataType: NVARCHAR(100), Source: [sds_drg.DRG.DRGKONTAKT.AFSLUTNINGSMAADE] }
-    henvisningsmaade: { DataType: NVARCHAR(100), Source: [sds_drg.DRG.DRGKONTAKT.HENVISNINGSMAADE] }
-    henvisningsaarsag: { DataType: NVARCHAR(100), Source: [sds_drg.DRG.DRGKONTAKT.HENVISNINGSAARSAG] }
-    betalingsaftale: { DataType: NVARCHAR(100), Source: [sds_drg.DRG.DRGKONTAKT.BETALINGSAFTALE] }
-    betaler: { DataType: NVARCHAR(100), Source: [sds_drg.DRG.DRGKONTAKT.BETALER] }
-    specialiseringsniveau: { DataType: NVARCHAR(100), Source: [sds_drg.DRG.DRGKONTAKT.SPECIALISERINGSNIVEAU] }
-    sygehustype: { DataType: NVARCHAR(10), Source: [sds_drg.DRG.DRGKONTAKT.SYGEHUSTYPE, sds_drg.DRGPSYK.Psyk_kontakt.SYGEHUSTYPE] }
+    drgkontakttype: { DataType: NVARCHAR(100), Source: [sds_drg.DRG.DRGKONTAKT.DRGKONTAKTTYPE], Description: "Kontaktens DRG-kontakttype." }
+    kontakttype: { DataType: NVARCHAR(100), Source: [sds_drg.DRG.DRGKONTAKT.KONTAKTTYPE, sds_drg.DRGPSYK.Psyk_kontakt.KONTAKTTYPE], Description: "Kontaktens type." }
+    prioritet: { DataType: NVARCHAR(100), Source: [sds_drg.DRG.DRGKONTAKT.PRIORITET, sds_drg.DRGPSYK.Psyk_kontakt.PRIORITET], Description: "Kontaktens prioritet." }
+    kontaktaarsag: { DataType: NVARCHAR(100), Source: [sds_drg.DRG.DRGKONTAKT.KONTAKTAARSAG], Description: "Årsag til kontakten." }
+    afslutningsmaade: { DataType: NVARCHAR(100), Source: [sds_drg.DRG.DRGKONTAKT.AFSLUTNINGSMAADE], Description: "Måden, kontakten blev afsluttet på." }
+    henvisningsmaade: { DataType: NVARCHAR(100), Source: [sds_drg.DRG.DRGKONTAKT.HENVISNINGSMAADE], Description: "Måden, patienten blev henvist på." }
+    henvisningsaarsag: { DataType: NVARCHAR(100), Source: [sds_drg.DRG.DRGKONTAKT.HENVISNINGSAARSAG], Description: "Årsag til henvisningen." }
+    betalingsaftale: { DataType: NVARCHAR(100), Source: [sds_drg.DRG.DRGKONTAKT.BETALINGSAFTALE], Description: "Betalingsaftale for kontakten." }
+    betaler: { DataType: NVARCHAR(100), Source: [sds_drg.DRG.DRGKONTAKT.BETALER], Description: "Betaleren for kontakten." }
+    specialiseringsniveau: { DataType: NVARCHAR(100), Source: [sds_drg.DRG.DRGKONTAKT.SPECIALISERINGSNIVEAU], Description: "Specialiseringsniveau for kontakten." }
+    sygehustype: { DataType: NVARCHAR(10), Source: [sds_drg.DRG.DRGKONTAKT.SYGEHUSTYPE, sds_drg.DRGPSYK.Psyk_kontakt.SYGEHUSTYPE], Description: "Type af det sygehus, kontakten hører til." }
     drg_beskrivelse: { DataType: NVARCHAR(500), Source: [sds_drg.DRG.DRGTAKSTBESKRIVELSE.BESKRIVELSE], Description: "Denormaliseret fra takstkataloget — FD af (takstsystem, drg_kode)." }
-    trimpunkt: { DataType: NVARCHAR(10), Source: [sds_drg.DRG.DRGKONTAKT.TRIMPUNKT], Description: "FD af (takstsystem, drg_kode) — målt i kildeprofilen." }
+    trimpunkt: { DataType: NVARCHAR(10), Source: [sds_drg.DRG.DRGKONTAKT.TRIMPUNKT], Description: "Trimpunkt for DRG-koden; fastlagt af takstsystem og DRG-kode." }
     standardtakst: { DataType: DECIMAL(19,4), Source: [sds_drg.DRG.DRGKONTAKT.PRIS_DRG], Description: "DRG-taksten — FD af (takstsystem, drg_kode); Type 1, så en takstrevision overskriver." }

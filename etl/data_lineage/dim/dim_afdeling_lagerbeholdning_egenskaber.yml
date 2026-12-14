@@ -15,6 +15,6 @@ dso_lineage:
     - ils: [dbo.afdlgrbeh]
 
   Columns:
-    dw_ek_AfdelingLagerbeholdningEgenskaber:      { Type: PK, DataType: INT }
-    clean_code_AfdelingLagerbeholdningEgenskaber:  { DataType: NVARCHAR(500), Source: [ils.dbo.afdlgrbeh.brik], Expr: "ISNULL(CAST(brik AS NVARCHAR(20)), '')" }
+    dw_ek_AfdelingLagerbeholdningEgenskaber:      { Type: PK, DataType: INT, Description: "Nøgle til egenskaberne; bruges til at koble afdelingslagerbeholdningen til denne tabel." }
+    clean_code_AfdelingLagerbeholdningEgenskaber:  { DataType: NVARCHAR(500), Source: [ils.dbo.afdlgrbeh.brik], Expr: "ISNULL(CAST(brik AS NVARCHAR(20)), '')", Description: "Forretningsnøgle, der identificerer egenskaberne entydigt; svarer til værdien i brik." }
     brik:  { DataType: INT, Source: [ils.dbo.afdlgrbeh.brik] }

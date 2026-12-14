@@ -49,11 +49,11 @@ from DSA.FHIR.utils.ifdb.posting_config import (
     TAG_CHUNK_SIZE,
     TAG_MAX_WORKERS,
 )
-from DSA.FHIR.utils.ifdb.transforms import is_true_flag as _is_true_flag
 from DSA.FHIR.utils.ifdb.transforms import (
+    ifdb_datetime_to_fhir,
     normalize_oracle_id,
-    parse_clob_datetime_safe,
 )
+from DSA.FHIR.utils.ifdb.transforms import is_true_flag as _is_true_flag
 from DSA.FHIR.utils.reference_resolver import (
     ReferenceFieldConfig,
     ResolveValuesFn,
@@ -264,13 +264,13 @@ def _transform_pas_diagnose_to_fhir(
         # Extensions
         extensions: list[Extension] = [build_is_deleted_extension(deleted_int)]
 
-        modified_dt = parse_clob_datetime_safe(row_dict.get("MODTIDSPUNKT"))
+        modified_dt = ifdb_datetime_to_fhir(row_dict.get("MODTIDSPUNKT"))
         if modified_dt:
             extensions.append(
                 Extension.construct(url=EXTENSION_SOURCE_MODIFIED_AT, valueDateTime=modified_dt)
             )
 
-        modtidspunkt_dt = parse_clob_datetime_safe(row_dict.get("MODTIDSPUNKT"))
+        modtidspunkt_dt = ifdb_datetime_to_fhir(row_dict.get("MODTIDSPUNKT"))
         if modtidspunkt_dt:
             extensions.append(
                 Extension.construct(url=EXTENSION_MODTIDSPUNKT, valueDateTime=modtidspunkt_dt)
@@ -283,7 +283,7 @@ def _transform_pas_diagnose_to_fhir(
 
         # Source metadata: modificeret_* fields, henvisning_refs
         meta_parts: list[Extension] = []
-        transferred_dt = parse_clob_datetime_safe(opdateret_tid)
+        transferred_dt = ifdb_datetime_to_fhir(opdateret_tid)
         if transferred_dt:
             meta_parts.append(Extension.construct(url="opdateretTid", valueDateTime=transferred_dt))
         for key, url in [

@@ -13,11 +13,15 @@ from utils.fhir.fhir_extensions import (
     EXTENSION_CPR_UPDATED,
     EXTENSION_DISTRICT,
     EXTENSION_FATHER_IDENTIFIER,
+    EXTENSION_LEGAL_GENDER_CHANGE,
     EXTENSION_MODTIDSPUNKT,
     EXTENSION_MOTHER_IDENTIFIER,
     EXTENSION_PATIENT_CITIZENSHIP,
+    EXTENSION_PERSON_STATUS,
     EXTENSION_RESIDENCE_MUNICIPALITY,
+    EXTENSION_RESIDENCE_PARISH,
     EXTENSION_SOCIAL_DISTRICT,
+    EXTENSION_SPOUSE_IDENTIFIER,
 )
 from utils.fhir.fhir_extensions_planned import EXTENSION_DISCRETION_FLAG
 from utils.fhir.identifier_systems import (
@@ -74,6 +78,11 @@ FIELD_OWNERSHIP: dict[str, tuple[str, ...]] = {
     f"extension:{EXTENSION_PATIENT_CITIZENSHIP}": (SOURCE_CPR,),
     f"extension:{EXTENSION_MOTHER_IDENTIFIER}": (SOURCE_CPR,),
     f"extension:{EXTENSION_FATHER_IDENTIFIER}": (SOURCE_CPR,),
+    f"extension:{EXTENSION_SPOUSE_IDENTIFIER}": (SOURCE_CPR,),
+    # The register's status carries its start date; EPJ has the code only.
+    f"extension:{EXTENSION_PERSON_STATUS}": (SOURCE_CPR, SOURCE_IFDB),
+    # Only EPJ records the date of a legal gender change.
+    f"extension:{EXTENSION_LEGAL_GENDER_CHANGE}": (SOURCE_IFDB,),
     f"extension:{EXTENSION_CPR_UPDATED}": (SOURCE_CPR,),
     f"extension:{EXTENSION_ADDRESS_PROTECTION}": (SOURCE_CPR, SOURCE_IFDB),
     f"extension:{EXTENSION_DISCRETION_FLAG}": (SOURCE_IFDB,),
@@ -94,9 +103,14 @@ PATIENT_OWNERSHIP = OwnershipTable(
     choice_types=CHOICE_TYPES,
 )
 
-# Projected fields the builder sets itself (contributors, municipality of residence); unowned.
+# Projected fields the builder sets itself (contributors, municipality and parish of residence);
+# unowned.
 BUILDER_PROJECTED_FIELDS: frozenset[str] = frozenset(
-    {"meta.source", f"extension:{EXTENSION_RESIDENCE_MUNICIPALITY}"}
+    {
+        "meta.source",
+        f"extension:{EXTENSION_RESIDENCE_MUNICIPALITY}",
+        f"extension:{EXTENSION_RESIDENCE_PARISH}",
+    }
     | {f"meta.tag:{kilde}" for kilde in ALL_SOURCES}
 )
 

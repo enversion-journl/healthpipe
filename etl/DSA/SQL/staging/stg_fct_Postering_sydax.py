@@ -26,8 +26,9 @@ ref.Faktura_To_Postering bridge).
 
 from core.resources import MSSQLResource
 from dagster import AssetExecutionContext, AssetKey, MaterializeResult, asset
-from DSA.CodeSystem.okosted.okosted import LEVEL_SUFFIX, MAX_CODE_LENGTH
 from DSA.SQL.common.dato_dimension import dato_key, dato_tid
+from DSA.SQL.common.okosted_kode import okosted_kode_sql
+from DSA.SQL.staging.pre_stg_Postering_sydax import POSTERING_SYDAX_ROW_ORDER
 
 
 @asset(
@@ -95,10 +96,9 @@ def stg_fct_Postering_sydax(
                         p.udlignet_beloeb,
                         p.posteringsbeloeb,
                         p.faktura_nr,
-                        p.dw_timestamp_update,
                         ROW_NUMBER() OVER (
                             PARTITION BY p.ref_ledgertrans_id
-                            ORDER BY p.dw_timestamp_update DESC
+                            ORDER BY {POSTERING_SYDAX_ROW_ORDER}
                         ) AS grain_rn
                     FROM [stg].[pre_Postering_sydax] p
                     WHERE p.ref_ledgertrans_id IS NOT NULL
@@ -115,10 +115,7 @@ def stg_fct_Postering_sydax(
                     g.clean_code_Kreditor AS bk_kreditor,
                     g.bk_finanskonto_id,
                     g.omkostningsstednummer,
-                    CAST(CASE
-                        WHEN g.omkostningsstednummer IS NOT NULL
-                        THEN CONCAT(LTRIM(RTRIM(g.omkostningsstednummer)), '{LEVEL_SUFFIX}', g.omkostningssted_niveau)
-                    END AS NVARCHAR({MAX_CODE_LENGTH})) AS okosted_kode,
+                    {okosted_kode_sql('g.omkostningsstednummer', 'g.omkostningssted_niveau')} AS okosted_kode,
 
                     {dato_key('g.GodkendtDato')} AS dw_ek_Dato_godkendelse,
                     {dato_tid('g.GodkendtDato')} AS dato_tid_godkendelse,
@@ -171,7 +168,7 @@ def stg_fct_Postering_sydax(
             if duplicates_removed > 0:
                 context.log.warning(
                     f"Removed {duplicates_removed} duplicate ref_ledgertrans_id rows "
-                    "during grain enforcement (kept latest by dw_timestamp_update)"
+                    "during grain enforcement (kept one per posting by POSTERING_SYDAX_ROW_ORDER)"
                 )
 
             cursor.execute(

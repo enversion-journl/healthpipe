@@ -58,6 +58,7 @@ _RETRYABLE_ERROR_PATTERNS = (
     "connection was closed",
     # SQL Server 7359: linked-server plan compiled against a stale remote schema; recompile heals it.
     "reported a change in schema version",
+    "Lazy schema validation error",
 )
 
 
@@ -88,14 +89,15 @@ def _stage_batches_via_openquery(
     conn: object,
     cursor: Any,
     batch_sql_for: Callable[[Any], str],
-    next_pk_for: Callable[[object, object], object],
+    next_pk_for: Callable[[object, object, str], object],
     reopen: Callable[[], tuple],
     estimated_batches: int | None,
     sync_start: float,
 ) -> tuple:
     """Phase 1: stage linked-server rows into #_sync_staging via OPENQUERY with
     keyset pagination, retrying a transient connectivity error by closing,
-    reopening (which recreates the temp table) and re-staging from scratch.
+    reopening (which recreates the temp table) and re-staging from scratch with
+    freshly compiled plans.
 
     Shared by the single-PK and composite-PK paths; they differ only in how a
     batch is selected (``batch_sql_for``), how the next keyset cursor is resolved
@@ -108,12 +110,18 @@ def _stage_batches_via_openquery(
     last_pk: object = None
     total_rows = 0
     batch_num = 0
+    plan_hint = ""
     try:
         while True:
             for attempt in range(len(backoff_seconds) + 1):
                 try:
-                    cursor.execute(batch_sql_for(last_pk))
+                    cursor.execute(batch_sql_for(last_pk) + plan_hint)
                     rows_inserted = cursor.rowcount
+                    next_pk = (
+                        next_pk_for(cursor, last_pk, " OPTION (RECOMPILE)")
+                        if rows_inserted != 0
+                        else None
+                    )
                     break
                 except Exception as e:
                     if attempt < len(backoff_seconds) and _is_retryable_connectivity_error(e):
@@ -126,6 +134,7 @@ def _stage_batches_via_openquery(
                         _safe_close(cursor, conn)
                         conn, cursor = reopen()
                         last_pk, total_rows, batch_num = None, 0, 0
+                        plan_hint = " OPTION (RECOMPILE)"
                         continue
                     raise
 
@@ -133,7 +142,7 @@ def _stage_batches_via_openquery(
                 break
 
             prev_last_pk = last_pk
-            last_pk = next_pk_for(cursor, last_pk)
+            last_pk = next_pk
             if last_pk is None:
                 break
             if last_pk == prev_last_pk:
@@ -1499,6 +1508,7 @@ def sync_table_via_linked_server(
                 )
                 staging_count = counts["staging_count"]
                 dso_count = counts["dso_count"]
+                result["dso_count"] = dso_count
                 if dso_count < staging_count:
                     mismatch_msg = f"ROW_COUNT_MISMATCH: staging={staging_count}, dso={dso_count}"
                     context.log.warning(
@@ -1786,8 +1796,8 @@ def _sync_via_linked_server_batched(
         # transient connectivity error). The MAX(pk) cursor is resolved on the
         # *staging* server so it uses the staging collation, matching the batch
         # ORDER BY — a DSO-side MAX() could differ and never advance.
-        def _next_pk(cur: Any, last_pk_value: Any) -> object:
-            cur.execute(_max_pk_sql(last_pk_value))
+        def _next_pk(cur: Any, last_pk_value: Any, plan_hint: str) -> object:
+            cur.execute(_max_pk_sql(last_pk_value) + plan_hint)
             row = cur.fetchone()
             if row is None or row[0] is None:
                 return None
@@ -2146,8 +2156,8 @@ def _sync_via_linked_server_batched_composite(
 
         # Phase 1: batch-INSERT via OPENQUERY (composite keyset paginated,
         # reconnecting on a transient connectivity error).
-        def _next_pk(cur: Any, last_pk_value: Any) -> object:
-            cur.execute(_last_pk_sql(last_pk_value))
+        def _next_pk(cur: Any, last_pk_value: Any, plan_hint: str) -> object:
+            cur.execute(_last_pk_sql(last_pk_value) + plan_hint)
             row = cur.fetchone()
             return None if row is None else tuple(row)
 
@@ -2636,6 +2646,7 @@ def compare_row_counts(
     staging_schema: str | None = None,
     staging_table: str | None = None,
     raise_on_missing_rows: bool = True,
+    dso_count: int | None = None,
 ) -> dict:
     """
     Compare row counts between staging and DSO for a table.
@@ -2649,6 +2660,7 @@ def compare_row_counts(
         staging_schema: Staging schema when it differs from DSO (defaults to schema)
         staging_table: Staging table/view when it differs from DSO (defaults to table)
         raise_on_missing_rows: Raise when DSO has fewer rows than staging
+        dso_count: DSO row count already read in this step; skips a new COUNT
 
     Returns:
         Dictionary with staging_count, dso_count, and match status
@@ -2661,7 +2673,8 @@ def compare_row_counts(
         src_table,
         mssql_source_staging=mssql_source_staging,
     )
-    dso_count = get_dso_row_count(mssql_target_dso, schema, table)
+    if dso_count is None:
+        dso_count = get_dso_row_count(mssql_target_dso, schema, table)
 
     match = staging_count == dso_count
     status = "✅ MATCH" if match else "⚠️ MISMATCH"

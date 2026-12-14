@@ -72,6 +72,29 @@ eller afsender med en organisationskode, sættes rekvirenten ikke — den
 behandlende afdeling er ikke den, der har bedt om noget. *Aftager:* en tom
 rekvirent betyder, at kilden ikke oplyste den.
 
+**Billeddiagnostikkens rekvirent oversættes fra SHAK til SOR.** En
+billeddiagnostisk rekvisition oplyser rekvirenten som en SHAK-kode i sit
+XML-indhold, ikke som en SOR-kode. Koden oversættes gennem `conceptmap.SHAKToSOR`,
+og kun de direkte mappinger bruges: en indirekte mapping peger på en
+organisation, der ligner, og den vil vi ikke udnævne til rekvirent. Giver to
+skrivemåder af samme SHAK-kode hver sin SOR-kode, sættes rekvirenten heller
+ikke. Er tabellen uden brugbare mappinger, fejler kørslen frem for at poste
+rekvisitionerne uden rekvirent. *Aftager:* en tom rekvirent på en
+billeddiagnostisk rekvisition betyder, at kilden ikke oplyste en SHAK-kode,
+eller at koden ikke har en direkte SOR-mapping — ikke at rekvirenten er ukendt
+i kilden.
+
+## Genpostering
+
+**Henvisninger og billeddiagnostiske rekvisitioner genposteres én gang.**
+Henvisningsdatoen i `authoredOn`, rekvisitionens reference til sin
+henvisningsdiagnose, rekvirenten på billeddiagnostiske rekvisitioner og
+forløbet på henvisningsdiagnosen sættes kun på ressourcer, der postes efter
+ændringen, og den ordinære kørsel tager kun rækker, der er ændret i kilden.
+Checkpointet er derfor nulstillet af en migration, så den næste ordinære kørsel
+poster hele bestanden igen. *Aftager:* felterne er komplette for hele bestanden
+efter den kørsel, ikke kun for rækker, der ændres fremover.
+
 ## Genoptræningsplanens modtagere
 
 **En modtager kendes på sit ydernummer, sin afdelingskode eller sin SOR-kode.**

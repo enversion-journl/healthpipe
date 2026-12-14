@@ -1,0 +1,17 @@
+{
+  "resourceType": "ViewDefinition",
+  "name": "related_person_view",
+  "resource": "RelatedPerson",
+  "status": "active",
+  "select": [
+    {
+      "column": [
+        {"name": "related_person_id", "path": "id"},
+        {"name": "patient_id", "path": "patient.id"},
+        {"name": "relationship_code", "path": "relationship.coding.code.first()"},
+        {"name": "related_ssn", "path": "identifier.where(system='urn:dk:cpr').value.first()"},
+        {"name": "dw_is_deleted", "path": "extension('urn:fhir:isDeleted').valueInteger.first()"}
+      ]
+    }
+  ]
+}

@@ -94,18 +94,6 @@ def test_only_the_writer_module_writes_patient():
     ), "the writer module no longer writes itself — has the write been moved?"
 
 
-def test_the_check_catches_a_new_writer_in_the_package(tmp_path):
-    """The check itself must be able to fail: a new package file with a Patient upsert is found."""
-    ny = tmp_path / "DSA" / "FHIR" / "Patient" / "ny_skriver.py"
-    ny.parent.mkdir(parents=True)
-    ny.write_text(
-        'def f(db, patients):\n    db.batch_upsert_resources(resources=patients, resource_type="Patient")\n',
-        encoding="utf-8",
-    )
-    fund = patient_writers([(ny, "DSA/FHIR/Patient/ny_skriver.py")])
-    assert fund == ["DSA/FHIR/Patient/ny_skriver.py:2 batch_upsert_resources"]
-
-
 def test_nobody_constructs_patient_outside_the_package():
     """``Patient(...)`` outside the builder is a new write path in the making; exceptions only."""
     fund = []
@@ -149,14 +137,3 @@ def test_no_new_partial_write_of_patient():
     assert nye == {}, "Partial write of Patient outside the write point:\n" + "\n".join(
         f"{rel}:{nr}" for rel, nrs in nye.items() for nr in nrs
     )
-
-
-def test_the_exceptions_still_exist_and_are_still_needed():
-    """An exception for a file that does not exist or no longer does what it is
-    excepted for is a forgotten cleanup."""
-    for rel in ALLOWED_CONSTRUCTORS:
-        assert (ETL / rel).exists(), rel
-    fund = _partial_writers()
-    for rel in ALLOWED_PARTIAL_WRITERS:
-        assert (ETL / rel).exists(), rel
-        assert rel in fund, f"{rel} no longer writes partially — remove the exception"

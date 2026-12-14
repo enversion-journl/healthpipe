@@ -81,8 +81,8 @@ pr. `OmkostningsstedHierarkiId`:
    niveau-1-knuderne (de 9 toppe). Selv-kant-filteret i merge'en mister sin
    bærende rolle og bliver rent dataværn.
 2. **Attributter pr. knude** (alle udledt af knudens egne celler):
-   - `display`: `tekstN` i knudens celle; ved flere rækker vinder nyeste
-     række (eksisterende nyeste-række-regel, nu pr. knude).
+   - `display`: `tekstN` i knudens celle; ved flere rækker vælges rækken
+     efter en fast sortering (se punkt 4), ikke efter læserækkefølge.
    - `enhedstype` (ny property): `juridisk enhed` / `virksomhedsenhed` /
      `afdeling` / `omkostningssted` efter hvilken typet id-kolonne der er
      udfyldt i cellen (`jeId1` / `veIdN` / `afIdN` / `osIdN`). Målt:
@@ -93,18 +93,36 @@ pr. `OmkostningsstedHierarkiId`:
    - `nummer` (ny property): det rå SydAX-nummer, så rapporter og
      opslag fortsat kan vise/finde kildens nummer.
    - `aktiv`/`slettet`: uændret own-row-regel (rækker hvor knudens celle er
-     det dybeste udfyldte niveau), nu pr. knude.
-   - `startsdate`/`enddate`/`kildesystem`/`OmkostningsstedHierarkiId`:
-     som i dag, pr. knude.
+     det dybeste udfyldte niveau), nu pr. knude, og properties i codesystem er
+     fortsat kildens egen status. `active` i `dim.Okosted` afgøres i
+     `stg_Okosted`: en knude med egen `aktiv` beholder den. En knude uden —
+     en overordnet knude uden egen række, eller en egen række med
+     `Aktiv = NULL` (også et blad, der dermed bliver inaktivt) — er aktiv,
+     hvis mindst én efterkommer i vilkårlig dybde har en egen række med
+     `Aktiv = 1` og `Slettet` er ikke 1 (NULL tæller som ikke slettet),
+     ellers inaktiv. En forsvundet kode (et
+     koncept uden properties, fordi buildet ikke længere udleder den) er
+     inaktiv. SydAX markerer slettede stier med `Slettet = 1` i stedet for at
+     fjerne dem, så der er ikke brug for sletningsdetektion. Antal knuder med
+     afledt status og antal forsvundne koder står i asset-metadata på
+     `stg_Okosted`.
+   - `startsdate`/`enddate`/`kildesystem`: fra rækken valgt efter sorteringen i
+     punkt 4. `OmkostningsstedHierarkiId`: knudens egne rækker, pr. knude.
 3. **Slettede rækker bygges med** (jf. måling 2 og 3); status bæres af
    `aktiv`/`slettet`. Bugens syv pladsholder-varianter (fx `FER_NIVEAU_3`)
    bliver almindelige knuder med `slettet = true`, børn af deres
    niveau-2-forælder — cyklussen kan ikke længere opstå.
 4. **Deterministisk valg ved flertydig forælder**: har samme `(nummer,
-   niveau)` forskellige forældre-numre på tværs af rækker, vinder nyeste
-   række (samme princip som display), og antallet af uenigheder udstilles i
+   niveau)` forskellige forældre-numre på tværs af rækker, vælges rækken
+   efter samme sortering som display, og antallet af uenigheder udstilles i
    asset-metadata. Målt 0 for dubletkoderne; omfanget for øvrige knuder
-   måles ved implementeringen.
+   måles ved implementeringen. Sorteringen, som også afgør
+   `enhedstype`, `startsdate`, `enddate`, `kildesystem` og `aktiv`/`slettet`:
+   ikke slettet før slettet, aktiv før inaktiv, knudens egen række før en
+   række, hvor knuden kun er forfader, nyeste `EndDateTime`-dato, højeste
+   `max_OmkostningsstedId` (manglende værdier sidst), og til sidst rækkens
+   indhold (tekst, forælder, `aktiv`/`slettet`, typet id på niveauet,
+   `kildesystem` og startdato), så lige rang giver samme valg uanset læserækkefølge.
 
 ### Accepteret pris
 

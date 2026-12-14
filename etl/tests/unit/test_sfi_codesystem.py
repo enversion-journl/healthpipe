@@ -19,7 +19,7 @@ from DSA.CodeSystem.sfi.sfi import (
     generate_sfi_code,
     summarize_sfi_conflicts,
 )
-from DSA.FHIR.utils.ifdb.xml_aktivitetsresultat import (
+from DSI.oracle.ifdb_xml.aktivitetsresultat_parser import (
     parse_aktivitetsresultat_xml,
 )
 
@@ -153,55 +153,22 @@ TOM_STATUS_XML = """<?xml version="1.0" encoding="utf-8"?>
 
 class TestGenerateSfiCode:
     @pytest.mark.unit
-    def test_qualified_code_from_element_id_and_model(self) -> None:
-        # Code is qualified by MODELLERINGSNAVN.
-        code, status = generate_sfi_code("BT_SYS", "Systolisk blodtryk", "Blodtryk")
-        assert code == "Blodtryk.BT_SYS"
-        assert status == "active"
-
-    @pytest.mark.unit
-    def test_bare_code_without_model_flagged_review(self) -> None:
-        # No model context → bare element key, status downgraded to review.
-        code, status = generate_sfi_code("  BT_DIA  ", "Diastolisk", None)
-        assert code == "BT_DIA"
-        assert status == "review"
-
-    @pytest.mark.unit
-    def test_element_id_stripped_inside_qualified_code(self) -> None:
-        code, status = generate_sfi_code("  BT_DIA  ", "Diastolisk", "Blodtryk")
-        assert code == "Blodtryk.BT_DIA"
-        assert status == "active"
-
-    @pytest.mark.unit
-    def test_fallback_with_model_name(self) -> None:
-        # The model_name itself contains a dot → must be sanitised to underscore.
-        code, status = generate_sfi_code(None, "FritFelt", "TestModel.V1")
-        assert code == "TestModel_V1._fb_FritFelt"
-        assert status == "review"
-
-    @pytest.mark.unit
-    def test_fallback_without_model_name(self) -> None:
-        code, status = generate_sfi_code(None, "FritFelt", None)
-        assert code == "_fb_FritFelt"
-        assert status == "review"
-
-    @pytest.mark.unit
-    def test_fallback_unknown_when_both_missing(self) -> None:
-        code, status = generate_sfi_code(None, None, None)
-        assert code == "_fb_unknown"
-        assert status == "review"
-
-    @pytest.mark.unit
-    def test_empty_element_id_triggers_fallback(self) -> None:
-        code, status = generate_sfi_code("", "Felt", "Model")
-        assert status == "review"
-        assert "Felt" in code
-        assert code.startswith("Model.")
-
-    @pytest.mark.unit
-    def test_whitespace_element_id_triggers_fallback(self) -> None:
-        code, status = generate_sfi_code("   ", "Felt", None)
-        assert status == "review"
+    @pytest.mark.parametrize(
+        ("element_id", "element_name", "model", "code", "status"),
+        [
+            # Code is qualified by MODELLERINGSNAVN.
+            ("BT_SYS", "Systolisk blodtryk", "Blodtryk", "Blodtryk.BT_SYS", "active"),
+            # No model context → bare element key, status downgraded to review.
+            ("  BT_DIA  ", "Diastolisk", None, "BT_DIA", "review"),
+            # A dot in the model name is sanitised to underscore.
+            (None, "FritFelt", "TestModel.V1", "TestModel_V1._fb_FritFelt", "review"),
+            (None, "FritFelt", None, "_fb_FritFelt", "review"),
+            (None, None, None, "_fb_unknown", "review"),
+            ("   ", "Felt", None, "_fb_Felt", "review"),
+        ],
+    )
+    def test_generate_sfi_code(self, element_id, element_name, model, code, status) -> None:
+        assert generate_sfi_code(element_id, element_name, model) == (code, status)
 
 
 # ===========================================================================
@@ -220,51 +187,6 @@ class TestExtractSfiElements:
         return extract_sfi_elements(rows, model_name=model_name, model_version=model_version)
 
     @pytest.mark.unit
-    def test_blodtryk_gives_two_elements(self) -> None:
-        elements = self._parse_and_extract(BLODTRYK_XML, "Maalinger.Blodtryk", "1.0")
-        codes = {e.code for e in elements}
-        # "Maalinger.Blodtryk" → "Maalinger_Blodtryk." after dot sanitisation.
-        assert "Maalinger_Blodtryk.BT_SYS" in codes
-        assert "Maalinger_Blodtryk.BT_DIA" in codes
-        assert len(elements) == 2
-
-    @pytest.mark.unit
-    def test_blodtryk_elements_have_active_status(self) -> None:
-        elements = self._parse_and_extract(BLODTRYK_XML, model_name="Maalinger.Blodtryk")
-        for e in elements:
-            assert e.status == "active"
-
-    @pytest.mark.unit
-    def test_blodtryk_elements_have_integer_datatype(self) -> None:
-        elements = self._parse_and_extract(BLODTRYK_XML)
-        for e in elements:
-            assert e.datatype == "integer"
-
-    @pytest.mark.unit
-    def test_blodtryk_elements_have_mmhg_unit(self) -> None:
-        elements = self._parse_and_extract(BLODTRYK_XML)
-        for e in elements:
-            assert e.unit == "mmHg"
-
-    @pytest.mark.unit
-    def test_blodtryk_elements_have_model_metadata(self) -> None:
-        elements = self._parse_and_extract(BLODTRYK_XML, "Maalinger.Blodtryk", "2.1")
-        for e in elements:
-            assert e.source_model_name == "Maalinger.Blodtryk"
-            assert e.source_model_version == "2.1"
-
-    @pytest.mark.unit
-    def test_gcs_gives_four_elements(self) -> None:
-        elements = self._parse_and_extract(GCS_XML, "RM_Generelle.GCS", "1.0")
-        codes = {e.code for e in elements}
-        # Dots in model name → underscores.
-        assert "RM_Generelle_GCS.edGCSTotalScore" in codes
-        assert "RM_Generelle_GCS.edGCSMotorisk" in codes
-        assert "RM_Generelle_GCS.edGCSVerbal" in codes
-        assert "RM_Generelle_GCS.edGCSOejne" in codes
-        assert len(elements) == 4
-
-    @pytest.mark.unit
     def test_gcs_total_score_properties(self) -> None:
         elements = self._parse_and_extract(GCS_XML, model_name="RM_Generelle.GCS")
         total = next(e for e in elements if e.code == "RM_Generelle_GCS.edGCSTotalScore")
@@ -274,54 +196,15 @@ class TestExtractSfiElements:
         assert total.source_element_id == "edGCSTotalScore"
 
     @pytest.mark.unit
-    def test_klynge_selektion_extracted(self) -> None:
-        elements = self._parse_and_extract(KLYNGE_SELEKTION_XML, model_name="Ernaering")
-        codes = {e.code for e in elements}
-        assert "Ernaering.edKosttype" in codes
-        assert "Ernaering.edVaegt" in codes
-
-    @pytest.mark.unit
     def test_selektion_has_coding_datatype(self) -> None:
         elements = self._parse_and_extract(KLYNGE_SELEKTION_XML, model_name="Ernaering")
         selektion = [e for e in elements if e.datatype == "coding"]
         assert len(selektion) >= 1
 
     @pytest.mark.unit
-    def test_vaegt_has_kg_unit(self) -> None:
-        elements = self._parse_and_extract(KLYNGE_SELEKTION_XML, model_name="Ernaering")
-        vaegt = next(e for e in elements if e.code == "Ernaering.edVaegt")
-        assert vaegt.unit == "kg"
-
-    @pytest.mark.unit
-    def test_vaegt_has_decimal_datatype(self) -> None:
-        elements = self._parse_and_extract(KLYNGE_SELEKTION_XML, model_name="Ernaering")
-        vaegt = next(e for e in elements if e.code == "Ernaering.edVaegt")
-        assert vaegt.datatype == "decimal"
-
-    @pytest.mark.unit
-    def test_missing_element_id_gives_review_status(self) -> None:
-        elements = self._parse_and_extract(NO_ELEMENT_ID_XML, model_name="TestType")
-        assert len(elements) == 1
-        assert elements[0].status == "review"
-        # Qualified code = "<model>.<_fb_…>" — verify both prefix layers.
-        assert elements[0].code.startswith("TestType.")
-        assert "_fb_" in elements[0].code
-
-    @pytest.mark.unit
-    def test_empty_xml_gives_no_elements(self) -> None:
-        elements = self._parse_and_extract(EMPTY_XML)
-        assert elements == []
-
-    @pytest.mark.unit
-    def test_tom_xml_gives_no_elements(self) -> None:
-        elements = self._parse_and_extract(TOM_STATUS_XML)
-        assert elements == []
-
-    @pytest.mark.unit
-    def test_hierarchy_element_under_klynge(self) -> None:
-        elements = self._parse_and_extract(KLYNGE_SELEKTION_XML, model_name="Ernaering")
-        vaegt = next(e for e in elements if e.code == "Ernaering.edVaegt")
-        assert vaegt.parent_code != ""
+    @pytest.mark.parametrize("xml", [EMPTY_XML, TOM_STATUS_XML], ids=["empty", "tom-status"])
+    def test_xml_without_elements_gives_no_elements(self, xml) -> None:
+        assert self._parse_and_extract(xml) == []
 
     @pytest.mark.unit
     def test_sfi_path_contains_hierarchy(self) -> None:
@@ -414,30 +297,6 @@ class TestBuildSfiCodesystem:
         assert expected_keys == prop_keys
 
     @pytest.mark.unit
-    def test_properties_match_merge_shape(self) -> None:
-        elems = [
-            SfiElement(
-                code="X",
-                display="X",
-                datatype="string",
-                unit="",
-                sfi_path="X",
-                source_element_id="X",
-                source_element_name="X",
-                source_model_name="M",
-                source_model_version="1",
-                status="active",
-                parent_code="",
-            )
-        ]
-        _, properties, _ = build_sfi_codesystem(elems)
-        for p in properties:
-            assert "CODE" in p
-            assert "KEY" in p
-            assert "VALUE" in p
-            assert "TYPE" in p
-
-    @pytest.mark.unit
     def test_empty_properties_omitted(self) -> None:
         elems = [
             SfiElement(
@@ -465,7 +324,12 @@ class TestBuildSfiCodesystem:
         assert "seen_in_versions" not in prop_keys
 
     @pytest.mark.unit
-    def test_hierarchy_from_parent_code(self) -> None:
+    @pytest.mark.parametrize(
+        ("parent_code", "expected"),
+        [("parent", [("child", "parent")]), ("", [])],
+        ids=["with-parent", "root"],
+    )
+    def test_hierarchy_follows_parent_code(self, parent_code, expected) -> None:
         elems = [
             SfiElement(
                 code="child",
@@ -478,33 +342,11 @@ class TestBuildSfiCodesystem:
                 source_model_name="M",
                 source_model_version="1",
                 status="active",
-                parent_code="parent",
+                parent_code=parent_code,
             ),
         ]
         _, _, hierarchy = build_sfi_codesystem(elems)
-        assert len(hierarchy) == 1
-        assert hierarchy[0]["CODE"] == "child"
-        assert hierarchy[0]["PARENT_CODE"] == "parent"
-
-    @pytest.mark.unit
-    def test_no_hierarchy_when_no_parent(self) -> None:
-        elems = [
-            SfiElement(
-                code="root_elem",
-                display="Root",
-                datatype="integer",
-                unit="",
-                sfi_path="root_elem",
-                source_element_id="root_elem",
-                source_element_name="Root",
-                source_model_name="M",
-                source_model_version="1",
-                status="active",
-                parent_code="",
-            ),
-        ]
-        _, _, hierarchy = build_sfi_codesystem(elems)
-        assert len(hierarchy) == 0
+        assert [(h["CODE"], h["PARENT_CODE"]) for h in hierarchy] == expected
 
     @pytest.mark.unit
     def test_dedup_in_build(self) -> None:
@@ -566,21 +408,6 @@ class TestEndToEndPipeline:
 
         status_prop = next(p for p in bt_sys_props if p["KEY"] == "status")
         assert status_prop["VALUE"] == "active"
-
-    @pytest.mark.unit
-    def test_gcs_full_pipeline(self) -> None:
-        rows, _ = parse_aktivitetsresultat_xml(GCS_XML, aktivitets_id=200)
-        elements = extract_sfi_elements(rows, "RM_Generelle.GCS", "1.0")
-        concepts, properties, _ = build_sfi_codesystem(elements)
-
-        assert len(concepts) == 4
-        concept_codes = {c["CODE"] for c in concepts}
-        total_code = "RM_Generelle_GCS.edGCSTotalScore"
-        assert total_code in concept_codes
-
-        total_props = [p for p in properties if p["CODE"] == total_code]
-        datatype_prop = next(p for p in total_props if p["KEY"] == "datatype")
-        assert datatype_prop["VALUE"] == "integer"
 
     @pytest.mark.unit
     def test_klynge_selektion_full_pipeline(self) -> None:

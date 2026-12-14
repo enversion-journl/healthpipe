@@ -49,6 +49,7 @@ def _materialize_sync_result(
         mssql_source_staging=mssql_source_staging,
         staging_schema=config.staging_schema,
         staging_table=config.staging_table,
+        dso_count=result.get("dso_count"),
     )
     sync_engine = result.get("sync_engine", SYNC_ENGINE_LINKED_SERVER)
     metadata = {

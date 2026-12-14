@@ -69,15 +69,6 @@ def test_qr_header_version_pinned_to_questionnaire():
     assert qr["authored"].startswith("2026-05-01T16:22")
 
 
-def test_qr_status_maps_kladde_and_slettet():
-    xml = _read_fixture("case_03_qr_simpel_aktuelt.xml")
-    draft = build_questionnaire_response_from_xml(_row_for(xml, KLADDE=1))
-    assert draft["status"] == "in-progress"
-
-    deleted = build_questionnaire_response_from_xml(_row_for(xml, SLETTET=1))
-    assert deleted["status"] == "entered-in-error"
-
-
 def test_qr_baerer_sletmarkeringen_som_udvidelse():
     # De flade tabellers sletteflag-kolonner laeser udvidelsen urn:fhir:isDeleted.
     # Skemasvar var den eneste af de fire ressourcetyper, der ikke skrev den, saa
@@ -96,7 +87,9 @@ def test_qr_baerer_sletmarkeringen_som_udvidelse():
     # Flag og status maa aldrig modsige hinanden.
     assert slettet["status"] == "entered-in-error"
     # En kladde er ikke slettet.
-    assert _flag(build_questionnaire_response_from_xml(_row_for(xml, KLADDE=1))) == 0
+    kladde = build_questionnaire_response_from_xml(_row_for(xml, KLADDE=1))
+    assert kladde["status"] == "in-progress"
+    assert _flag(kladde) == 0
 
 
 def test_qr_missing_model_version_raises():
@@ -347,7 +340,7 @@ def test_qr_build_preserves_stable_content_except_resource_id():
 
 def test_qr_dict_accepts_pre_parsed_rows_for_perf_reuse():
     """XML should be parsed once and shared across builders."""
-    from DSA.FHIR.utils.ifdb.xml_aktivitetsresultat import (
+    from DSI.oracle.ifdb_xml.aktivitetsresultat_parser import (
         parse_aktivitetsresultat_xml,
     )
 

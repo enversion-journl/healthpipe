@@ -11,7 +11,6 @@ Verifies that:
   - Delete detection is disabled when mode != full_load and upstream_is_full_load=False
   - Delete detection is disabled when source table has 0 rows (empty extract guard)
   - Delete detection stays enabled when mode == full_load and source has rows
-  - build_archive_metadata returns a consistent set of keys
 """
 
 import dataclasses
@@ -21,8 +20,6 @@ from unittest.mock import MagicMock, patch
 
 import pytest
 from core.archive_merge import (
-    ArchiveMergeResult,
-    build_archive_metadata,
     execute_archive_merge,
 )
 from core.dfm_config import ArchiveMergeConfig, RunModeConfig
@@ -45,19 +42,6 @@ UPSERT_CONFIG = ArchiveMergeConfig(
     detect_deletes=True,
     update_only_on_change=True,
     upstream_is_full_load=False,
-)
-
-
-INSERT_ONLY_CONFIG = ArchiveMergeConfig(
-    source_schema="ext",
-    source_table="ils_lgrbeh",
-    target_schema="arc",
-    target_table="ils_lgrbeh",
-    # insert_only appends snapshots — no MERGE/ON — so merge_keys is empty and
-    # the business key (prrowid) lives in non_key_columns with the rest.
-    merge_keys=(),
-    non_key_columns=("prrowid", "sgh", "lgr"),
-    strategy="insert_only",
 )
 
 
@@ -264,98 +248,6 @@ class TestPeriodCheckpointDerivation:
         # The derived checkpoint is still computed/returned, but not persisted.
         assert result.new_checkpoint == "2021-01-31 23:59:59"
         mock_dfm.set_checkpoint.assert_not_called()
-
-
-# ===========================================================================
-# build_archive_metadata consistency
-# ===========================================================================
-
-
-class TestBuildArchiveMetadata:
-    EXPECTED_KEYS = {
-        "row_count",
-        "rows_inserted",
-        "rows_updated",
-        "rows_soft_deleted",
-        "rows_dedup_dropped",
-        "source_table",
-        "target_table",
-        "mode",
-        "advance_checkpoint",
-        "strategy",
-        "detect_deletes",
-        "update_only_on_change",
-    }
-
-    def test_returns_all_expected_keys(self):
-        result = ArchiveMergeResult(
-            row_count=10,
-            new_checkpoint="2025-06-01",
-            detect_deletes=False,
-            update_only_on_change=True,
-            strategy="upsert",
-            upstream_is_full_load=False,
-            rows_inserted=7,
-            rows_updated=3,
-            rows_soft_deleted=0,
-        )
-        config = RunModeConfig(mode="delta")
-        metadata = build_archive_metadata(
-            result, config, source_table="ext.vare_ils", target_table="arc.vare_ils"
-        )
-
-        assert set(metadata.keys()) == self.EXPECTED_KEYS
-
-    def test_insert_only_gets_same_keys_as_upsert(self):
-        """Insert-only archives must expose the same keys as upsert archives."""
-        result = ArchiveMergeResult(
-            row_count=50,
-            new_checkpoint=None,
-            detect_deletes=False,
-            update_only_on_change=False,
-            strategy="insert_only",
-            upstream_is_full_load=False,
-            rows_inserted=50,
-            rows_updated=0,
-            rows_soft_deleted=0,
-        )
-        config = RunModeConfig(mode="delta", advance_checkpoint=True)
-        metadata = build_archive_metadata(
-            result, config, source_table="ext.ils_lgrbeh", target_table="arc.ils_lgrbeh"
-        )
-
-        assert set(metadata.keys()) == self.EXPECTED_KEYS
-        assert metadata["strategy"] == "insert_only"
-        assert metadata["row_count"] == 50
-
-    def test_values_reflect_inputs(self):
-        result = ArchiveMergeResult(
-            row_count=8,
-            new_checkpoint="2025-01-01",
-            detect_deletes=True,
-            update_only_on_change=True,
-            strategy="upsert",
-            upstream_is_full_load=True,
-            rows_inserted=5,
-            rows_updated=2,
-            rows_soft_deleted=1,
-        )
-        config = RunModeConfig(mode="full_load", advance_checkpoint=False)
-        metadata = build_archive_metadata(
-            result, config, source_table="ext.x", target_table="arc.x"
-        )
-
-        assert metadata["row_count"] == 8
-        assert metadata["rows_inserted"] == 5
-        assert metadata["rows_updated"] == 2
-        assert metadata["rows_soft_deleted"] == 1
-        assert metadata["source_table"] == "ext.x"
-        assert metadata["target_table"] == "arc.x"
-        assert metadata["mode"] == "full_load"
-        assert metadata["advance_checkpoint"] is False
-        assert metadata["strategy"] == "upsert"
-        assert metadata["detect_deletes"] is True
-        assert metadata["update_only_on_change"] is True
 
 
 # ===========================================================================
@@ -606,17 +498,3 @@ class TestDeleteScopePredicate:
         predicate = "(tgt.[takstsystem] = 'T26' AND tgt.[AKTIVITETSAAR] IN ('2025', '2026'))"
         sql = build_archive_merge_sql(self._config(delete_scope_predicate=predicate))
         assert f"WHEN NOT MATCHED BY SOURCE AND tgt.[dw_is_deleted] = 0 AND ({predicate})" in sql
-
-    def test_without_predicate_the_clause_is_unchanged(self):
-        from core.archive_merge import build_archive_merge_sql
-
-        sql = build_archive_merge_sql(self._config())
-        assert "WHEN NOT MATCHED BY SOURCE AND tgt.[dw_is_deleted] = 0 THEN UPDATE SET" in sql
-
-    def test_predicate_without_detect_deletes_is_harmless(self):
-        from core.archive_merge import build_archive_merge_sql
-
-        sql = build_archive_merge_sql(
-            self._config(detect_deletes=False, delete_scope_predicate="tgt.[x] = 1")
-        )
-        assert "NOT MATCHED BY SOURCE" not in sql

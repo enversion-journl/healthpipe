@@ -34,6 +34,7 @@ across the pipeline's layers?* — and runs as a Dagster `@asset_check`, so resu
 - Did each month's invoice lines flow all the way Source → DSA → DSO without loss? — `completeness`
 - Is every record in `arc.ifdb_encounter` present (and delete-consistent) in flat `fhir.Encounter`? — `archive_fhir_reconciliation`
 - Are there flat `fhir.*` rows whose resource was deleted on the FHIR server but never propagated? — `fhir_server_reconciliation`
+- Does a flat `fhir.*` table hold exactly the keys its SoF (SQL-on-FHIR) view returns — no row left behind after it disappeared from its resource, none lost by a load? — `sof_view_reconciliation`
 - After the DSO-sync, does each DSA table match its DSO copy row-for-row? — `dso_reconciliation`
 - Any duplicate business keys? — `uniqueness`
 - How often does a fact fall back to the `-1` unknown-member key (lookup coverage)? — `sentinel_rate`
@@ -50,6 +51,7 @@ across the pipeline's layers?* — and runs as a Dagster `@asset_check`, so resu
         │  archive_fhir_reconciliation   — flat fhir.* business keys match arc.*
         ▼
   FHIR server (Aidbox)  ──▶  fhir_server_reconciliation  — flat rows for resources deleted on the server
+        │               ──▶  sof_view_reconciliation     — flat keys match the SoF view
         │
         ▼
   flat fhir.*  +  fct / dim   (DSA)
@@ -106,13 +108,13 @@ the framework.
 | `dso.py` | DSO-vs-DSA reconciliation subsystem: derives subjects from `ALL_SYNC_CONFIGS`, builds per-domain anchors + checks + jobs. |
 | `remediation/` | `capture.py` (queue dangling refs + source/oracle-reconciliation gaps) + `replay.py` (semi-auto DFM replay) + `fhir_server_cleanup.py` + `patient_delete_propagation.py` (operator soft-delete assets) + `arc_remediation.py` (replay + soft-delete for the arc sources). |
 | `reporting/summary.py` | `dqa_summary` rollup asset over `dqa.Results`. |
-| `jobs.py` / `schedules.py` / `sensors.py` | Per-(track, cadence) jobs, weekly schedules, post-ETL daily sensors. |
+| `jobs.py` / `schedules.py` / `sensors.py` | Per-(track, cadence) jobs, weekly schedules, post-ETL daily sensors and the arc remediation sensors. |
 
 Wired into `definitions.py`: `dqa_assets`, `dqa_asset_checks`, `dqa_summary`,
 `dqa_jobs`, `dqa_schedules`, daily sensors; the DSO subsystem (`dso_assets`,
-`dso_asset_checks`, `dso_jobs`); and the operator remediation assets/jobs
+`dso_asset_checks`, `dso_jobs`); the remediation assets/jobs
 (`dqa_remediation_replay`, `dqa_arc_remediation`, `dqa_fhir_server_cleanup`, `dqa_patient_delete_propagation` +
-their `_job`s).
+their `_job`s); and the arc remediation sensors.
 
 ---
 
@@ -144,25 +146,28 @@ Dagster's check UI with real severities.
 
 ---
 
-## Check types (14)
+## Check types (15)
 
 The **Scope** column shows which track/layer each check applies to: **FHIR**
 (flat `fhir.*`), **FHIR dw-keys** (the `dw_ek_*` / `dw_sk_*` / `populationsansvar` columns
-the dw-key assets set on the flat `fhir.*` tables), **DWH** (ERP facts/dims), **Archive**
+the dw-key assets set on the flat `fhir.*` tables), **DWH borger keys** (the `dw_sk_Borger` /
+`populationsansvar` columns the borger-key assets set on the fct/dm tables), **DWH** (ERP
+facts/dims), **Archive**
 (`arc.*` vs source), **DSO** (all synced domains), or **Any** (generic, reusable across tracks).
 
 | Type | Scope | Cadence | What it asserts |
 |---|---|---|---|
 | `not_null` | Any | daily | listed columns are non-null (active rows*) — currently unused: FHIR required refs are DDL-`NOT NULL`, DWH uses `sentinel_rate` |
-| `sentinel_rate` | DWH + FHIR dw-keys | daily | rate of `-1` unknown-member values per `DW_EK_` FK column, and per dw-key column on the flat fhir tables (NULL is impossible — DDL `NOT NULL DEFAULT -1`); observability unless a cap is set (DWH: `dwh_subjects._SENTINEL_MAX_RATES`, per fact, or per column via a dict; FHIR dw-keys: only `dw_ek_Borger`, capped at 0.5 to catch a broken borger lookup) |
-| `dw_sk_borger_reasons` | FHIR dw-keys | daily | observability: splits the rows with `dw_sk_Borger = -1` into unknown borger, no time and no live version at the time, reading the time as the dw-key asset does |
-| `dw_keys_fresh_lookup` | FHIR dw-keys | weekly | the dw-key asset's lookup, run again on every row, gives the stored keys and `populationsansvar`; counts the differing rows per column. Off for the tables in `FRESH_LOOKUP_OFF` |
+| `sentinel_rate` | DWH + FHIR dw-keys + DWH borger keys | daily | rate of `-1` unknown-member values per `DW_EK_` FK column, per dw-key column on the flat fhir tables, and on `dw_sk_Borger` on the DWH tables with borger keys (NULL is impossible — DDL `NOT NULL DEFAULT -1`); observability unless a cap is set (DWH: `dwh_subjects._SENTINEL_MAX_RATES`, per fact, or per column via a dict; FHIR dw-keys: only `dw_ek_Borger`, capped at 0.5 to catch a broken borger lookup) |
+| `dw_sk_borger_reasons` | FHIR dw-keys + DWH borger keys | daily | observability: splits the rows with `dw_sk_Borger = -1` into unknown borger, no time and no live version at the time, reading the time as the key asset does |
+| `dw_keys_fresh_lookup` | FHIR dw-keys + DWH borger keys | weekly | the key asset's lookup, run again on every row, gives the stored keys and `populationsansvar`; counts the differing rows per column. Off for the fhir tables in `FRESH_LOOKUP_OFF` |
 | `uniqueness` | Any | daily | a grain (single/composite) is unique (active rows*) |
 | `referential_integrity` | FHIR + DWH | weekly | every non-null child FK resolves to a parent row, same DB (active child rows*) |
 | `archive_fhir_reconciliation` | FHIR | weekly | flat FHIR business-key set matches its `arc.*` source (incl. soft-delete agreement; a key is "live" if **any** non-deleted flat row exists, so a soft-deleted cleanup straggler sharing a business key doesn't false-flag) |
 | `completeness` | DWH | weekly | monthly row-count parity Source → DSA → DSO per fact |
 | `source_archive_reconciliation` | Archive | weekly | an `arc.*` archive matches its **DFM source** (cross-DB; source `dialect` = oracle/mssql + `source_resource` + `flow_start_state` are params — IFDB Oracle and MySupply MSSQL today) |
 | `fhir_server_reconciliation` | FHIR | weekly | flat `fhir.*` matches the **FHIR server** (Aidbox/Postgres) — flags rows deleted on the server but not propagated (cross-DB) |
+| `sof_view_reconciliation` | FHIR | weekly | the live key set of a flat `fhir.*` table matches its **SoF view** (cross-DB), for resources with `ts` before the view's SoF checkpoint; splits stale rows into `stale_parent_deleted` (resource gone from Aidbox) and `stale_child_gone` (resource exists, row gone from it) |
 | `dso_reconciliation` | DSO | dso | a **DSO** table matches its **DSA** (staging) source after the DSO-sync — diffs on the full PK + delete status over the `STAGING_LINK` linked server (runs on DSO, results to DSA) |
 | `patient_arc_integrity` | FHIR | weekly | dedup-aware Patient `ifdb_patient_id` → `arc` check (orphan / kept-deleted-dup / delete-mismatch) |
 | `custom_sql` | Any | any | escape hatch: a configured SQL predicate |
@@ -179,6 +184,11 @@ reconciliations (`source_archive_reconciliation` / `archive_fhir_reconciliation`
 `fhir_server_reconciliation` treats **0 live server ids** as an anomaly: the diff
 is skipped (no false 100%-stale) but the check **fails** at its severity so the
 anomaly is visible in `dqa.Results`/`dqa_summary`.
+`sof_view_reconciliation` fails the same way when the view has no SoF checkpoint
+in `meta.DFMState`, and when the view returns no keys while the flat table has
+live rows. It leaves out, on both sides, the resources changed at or after that
+checkpoint, read after the comparison, so a SoF load that is behind or still
+running does not show as a difference.
 
 **`not_null` vs. a DDL `NOT NULL`.** Where the schema *can* enforce a required
 column, it does — the required FHIR patient references (`FK-Required: true` in
@@ -243,8 +253,8 @@ CheckSpecifications, so a subject config never hand-lists FKs.
   **Organization** has no `vs_arc` — it is built from the SOR registry, not an
   `arc.*_ifdb` archive — and **Encounter_Location** is a finer-grain projection of
   the Encounter resource (not its own archive), so it relies on Encounter's
-  `vs_arc` plus its own FHIR-server reconciliation rather than a separate `arc`
-  reconciliation.
+  `vs_arc` plus `sof_view_reconciliation` against its SoF view rather than a
+  separate `arc` reconciliation.
 - **FHIR, replay remediation** (same file): every FHIR resource is produced by a
   DFM asset, but only the subjects with a `ReplaySpec` — Encounter, EpisodeOfCare,
   Patient and Appointment — enqueue findings to `dqa.RemediationQueue` for
@@ -277,6 +287,15 @@ CheckSpecifications, so a subject config never hand-lists FKs.
   columns. `dw_keys_fresh_lookup` reads as much as a full recompute of the table; add a
   table to `FRESH_LOOKUP_OFF` to skip it there. The checks cover soft-deleted rows too,
   because the dw-key assets set the keys on them. See `etl/docs/architecture/fhir_dw_keys.md`.
+- **DWH borger keys** (`config/dwh_borger_keys_subjects.py`): one subject per table in
+  `BORGER_KEYS_CONFIG` (`borger_keys_<schema>_<table>`), with their own source, so
+  `dqa_dwh_borger_keys_daily_job` and `dqa_dwh_borger_keys_weekly_job` run after
+  `dwh_borger_keys_job` without the other DWH checks. Daily `sentinel_rate` on `dw_sk_Borger`
+  and `dw_sk_borger_reasons`, weekly `dw_keys_fresh_lookup`. The referential check on
+  `dw_sk_Borger` (against `dim.Borger.dw_sk_Borger`) comes from the table's lineage, on its
+  own DWH subject, and runs in `dqa_dwh_weekly_job` with the table's other referential checks;
+  `dw_keys_fresh_lookup` also counts a stored `dw_sk_Borger` that is missing from `dim.Borger`.
+  See `etl/docs/architecture/dwh_borger_keys.md`.
 - **DWH** (`config/dwh_subjects.py`): 6 ERP facts (Fakturalinje, Faktura,
   Postering, Vareudlevering, Finanskladdelinje, Budget) — daily `sentinel_rate`
   (`-1` rate per `DW_EK_` FK, observability), weekly referential + completeness.
@@ -336,8 +355,11 @@ Key points:
 - **Remediation** (`ArchiveSource.remediation`, IFDB and MySupply): the check
   captures the gaps to `dqa.RemediationQueue`, each kind under its own
   `reference_column` and under `replay_entity=<arc subject>` (a separate namespace —
-  they never appear in the FHIR `dqa.v_replay_*` feeder views). The
-  operator-triggered **`dqa_arc_remediation`** fixes one entity per run. It looks
+  they never appear in the FHIR `dqa.v_replay_*` feeder views).
+  **`dqa_arc_remediation`** fixes one entity per run. For a source with
+  `ArchiveSource.auto_remediation` (MySupply) a sensor runs it for every entity right
+  after each weekly check that its post-ETL sensor started; for IFDB an operator runs
+  it. It looks
   only the queued keys up in the source (a chunked IN-list, never a copy of the
   source), then replays keys that are in the source but missing or soft-deleted in
   arc (ids-mode `ext_*` + `arc_*` child runs, `advance_checkpoint=false`), and
@@ -345,7 +367,8 @@ Key points:
   parts joined by `" | "` and replayed through its first column. A full-load table
   gets only its vanished keys queued: its next load heals the rest. The archive
   merge's `revive_soft_deleted` clears the flag on every row the extract delivers,
-  so a key that comes back is live again. See
+  so a key that comes back is live again. A kind of gap the check finds 0 times
+  clears that kind's overflow marker. See
   [remediation_runbook.md](remediation_runbook.md).
 
 ---
@@ -353,7 +376,7 @@ Key points:
 ## Orchestration & scheduling
 
 Every DQA job runs **after the ETL that feeds it**, never on a fixed clock that
-could race the sensor-chained 06:00 pipeline. Two mechanisms:
+could race the 23:00 pipeline. Two mechanisms:
 
 - **Post-ETL sensors** (`sensors.py`) — one `run_status_sensor` per pipeline. Each
   requests its `daily_job` on every qualifying run and its `weekly_jobs` on
@@ -371,15 +394,23 @@ could race the sensor-chained 06:00 pipeline. Two mechanisms:
   | `dqa_erp_daily_after_dfm` | `erp_daily_dfm_job` | `dqa_dwh_daily_job` | `dqa_dwh_weekly_job` |
   | `dqa_arc_ifdb_after_archive` | `ifdb_dfm_daily_job` | — | `dqa_arc_ifdb_weekly_job` |
   | `dqa_arc_mysupply_after_archive` | `erp_daily_dfm_job` | — | `dqa_arc_mysupply_weekly_job` |
+  | `dqa_arc_mysupply_remediation_after_check` | `dqa_arc_mysupply_weekly_job` started by `dqa_arc_mysupply_after_archive` | — | `dqa_arc_remediation_job`, one run per entity |
 
-  The FHIR daily pipeline fans out from the 06:00 base job into two jobs (SOF→flat
-  `fhir.*` + DSO sync, and the remaining daily resources); the checks need both, so
-  the FHIR sensor waits for the pair (and the FHIR-domain DSO reconciliation rides
+  The FHIR daily pipeline is one job, `ifdb_dfm_daily_job` (23:00), so the FHIR
+  sensor waits for that job alone (and the FHIR-domain DSO reconciliation rides
   the same trigger). The arc reconciliations are weekly-only (no daily), one sensor
-  per `ARC_SOURCES` entry on that source's `monitored_jobs`. IFDB triggers on the
-  base job, because the `arc.*` tables — and the flow-start bound
-  `source_archive_reconciliation` reads — are settled exactly when the base job succeeds
+  per `ARC_SOURCES` entry on that source's `monitored_jobs`. IFDB triggers on
+  `ifdb_dfm_daily_job`, because the `arc.*` tables — and the flow-start bound
+  `source_archive_reconciliation` reads — are settled exactly when that job succeeds
   (a cron could race the archive merge).
+
+  For an arc source with `ArchiveSource.auto_remediation` (MySupply), the
+  `dqa_arc_<source>_remediation_after_check` sensor watches the weekly check. When a
+  check run that the post-ETL sensor started succeeds, it requests
+  `dqa_arc_remediation_job` once per entity (`run_key` per entity and day). A failed
+  check run, one an operator started by hand, or a re-execution of a check run
+  (it inherits the parent's tags but carries `dagster/root_run_id`) triggers nothing;
+  the queued keys stay pending for the next week's run.
 
 - **DSO staggered crons** (`schedules.py`) — the DSO↔DSA reconciliation is
   detection-only and heavy (linked-server diffs over ~80 tables, some very large),
@@ -478,16 +509,27 @@ enqueuing; see the runbook for draining it.
 A resource hard-deleted in Aidbox lingers in the flat `fhir.*` table because the
 delta SoF extraction can't see deletions — surfacing as duplicate
 `identifier_value` (the deleted old version alongside the live new one). The
-`fhir_server_reconciliation` check (above) detects it (`stale_in_flat`); the fix
+`fhir_server_reconciliation` check (above) detects it (`stale_in_flat`), and on
+the child-grain tables (whose key is not the resource id alone; see Coverage
+below) `sof_view_reconciliation` does (`stale_parent_deleted`); the fix
 is **`dqa_fhir_server_cleanup`** (`remediation/fhir_server_cleanup.py`) — an
 operator-triggered asset/job that stages the server's live ids and sets
 `dw_is_deleted = 1` on the stale active rows (`dry_run` first, `max_rows` guard).
 Soft-delete only (reversible).
 
-**Coverage.** The check runs against every flat FHIR table that mirrors an Aidbox
-resource. Finer-grain projections (Encounter_Location, CarePlan_Activity,
-Patient_Address) set `report_missing_in_flat=False` since not every parent
-resource has a row there. The cleanup's entities and the flat tables each one
+**Coverage.** `fhir_server_reconciliation` runs against the resource-grain flat
+FHIR tables, one row per Aidbox resource, that have a DQA subject; DocumentReference,
+Practitioner and PractitionerRole have none. Projections of only some resources
+(WardUnit, WardUnit_Capacity, Bed) set `report_missing_in_flat=False` since not every
+resource has a row there. The child-grain tables, whose key is not the
+resource id alone (Encounter_Location, CarePlan_Activity, Patient_Address and the other
+child views), get `sof_view_reconciliation` instead: `dqa/config/fhir_subjects.py`
+adds it for every such view in `SOF_RESOURCE_CONFIGS` except
+`questionnaire_response_item_view`, and creates the subject where none exists; such a
+subject carries only this check, not the lineage `referential_integrity` checks. Its
+`stale_parent_deleted` rows are the ones the cleanup retires. Its `stale_child_gone`
+rows go away on a reload only where the view's config sets `child_grain_reconcile`;
+`documentreference_recipient_view` and `questionnaire_item_view` do not. The cleanup's entities and the flat tables each one
 covers are listed in `_ENTITIES` in `remediation/fhir_server_cleanup.py` — for
 example `encounter` (→ `fhir.Encounter` + `fhir.Encounter_Location`) and
 `care_plan` (→ `fhir.CarePlan` + `fhir.CarePlan_Activity`). `deleted_column` is the
@@ -504,8 +546,8 @@ One Aidbox resource can feed **several** flat tables at different grains — the
 (keyed by the same `encounter_id`). The cleanup stages the live ids **once** and
 soft-deletes the stale rows in all targets in one atomic run. `Encounter_Location`
 got an `dw_is_deleted` column for this (migration
-`20260629_fhir_encounter_location_add_is_deleted`); its check sets
-`report_missing_in_flat=False` since not every encounter has a location row.
+`20260629_fhir_encounter_location_add_is_deleted`); its detector is
+`sof_view_reconciliation` (`stale_parent_deleted`).
 
 ---
 

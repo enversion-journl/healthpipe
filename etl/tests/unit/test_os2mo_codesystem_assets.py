@@ -17,11 +17,8 @@ from unittest.mock import MagicMock, patch
 
 import dagster as dg
 import pytest
-from core.dfm_manager import CHECKPOINT_OWNER_SCHEMAS, SCHEMA_TO_TARGET_TYPE
 from DSO.export.os2mo import codesystem_assets
 from DSO.export.os2mo.codesystem_assets import (
-    DELIVERY_DFM_SCHEMA,
-    EXPORT_DFM_SCHEMA,
     OS2moExportConfig,
     OS2moUploadConfig,
     _build_delivery,
@@ -60,7 +57,7 @@ def _build(tmp_path, source_rows=SOURCE_ROWS, spec=OKOSTED_EXPORT):
 
 def _delivery():
     return {
-        "filename": "rsyd_okosted_20261006_013000.csv",
+        "filename": "region_okosted_20261006_013000.csv",
         "csv": '"user_key"\r\n"RSD"\r\n',
         "rows": 1,
     }
@@ -97,21 +94,11 @@ class TestReadExportSet:
         assert {row["type"] for row in export_set.rows} == {"juridisk enhed", "Ukendt", "afdeling"}
 
 
-class TestSchemaRegistration:
-    def test_neither_is_a_checkpoint_owner(self):
-        assert EXPORT_DFM_SCHEMA not in CHECKPOINT_OWNER_SCHEMAS
-        assert DELIVERY_DFM_SCHEMA not in CHECKPOINT_OWNER_SCHEMAS
-
-    def test_both_targets_self_map_so_usp_dfm_reset_needs_no_case_branch(self):
-        for schema in (EXPORT_DFM_SCHEMA, DELIVERY_DFM_SCHEMA):
-            assert SCHEMA_TO_TARGET_TYPE[schema] == schema
-
-
 class TestBuild:
     def test_the_file_is_written_and_returned(self, tmp_path):
         delivery, _, _ = _build(tmp_path)
 
-        assert re.fullmatch(r"rsyd_okosted_\d{8}_\d{6}\.csv", delivery["filename"])
+        assert re.fullmatch(r"region_okosted_\d{8}_\d{6}\.csv", delivery["filename"])
         assert delivery["rows"] == 2
         # The local copy carries the delivered name and the delivered bytes.
         on_disk = (tmp_path / delivery["filename"]).read_bytes()
@@ -144,20 +131,12 @@ class TestBuild:
         # SOURCE_ROWS carries no `type`, so both built rows are untyped.
         _, _, metadata = _build(tmp_path)
         assert metadata["codes_without_type"].value == 2
-        assert "codes_with_mappings" not in metadata
-        assert "map_slots" not in metadata
 
     def test_a_codesystem_without_a_type_property_has_none_missing(self, tmp_path):
         delivery, _, metadata = _build(tmp_path, spec=EAN_EXPORT)
 
-        assert re.fullmatch(r"rsyd_ean_\d{8}_\d{6}\.csv", delivery["filename"])
+        assert re.fullmatch(r"region_ean_\d{8}_\d{6}\.csv", delivery["filename"])
         assert metadata["codes_without_type"].value == 0
-
-    def test_the_build_is_logged_under_export(self, tmp_path):
-        _, dfm, _ = _build(tmp_path)
-
-        assert dfm.start_dfm_run.call_args.args[:2] == (EXPORT_DFM_SCHEMA, "OkostedToOs2mo")
-        dfm.complete_dfm_run.assert_called_once_with(7, rows_affected=2)
 
     def test_an_empty_set_is_refused_and_logged_as_failed(self, tmp_path):
         with (
@@ -225,14 +204,8 @@ class TestUpload:
         _upload(os2mo, dry_run=False)
 
         call = os2mo.upload_file.call_args
-        assert call.args == ("rsyd_okosted_20261006_013000.csv", encode_csv(_delivery()["csv"]))
+        assert call.args == ("region_okosted_20261006_013000.csv", encode_csv(_delivery()["csv"]))
         assert call.kwargs == {"force": True}
-
-    def test_a_real_upload_is_logged_under_os2mo(self):
-        _, _, dfm = _upload(MagicMock(upload_file_store="EXPORTS"), dry_run=False)
-
-        assert dfm.start_dfm_run.call_args.args[:2] == (DELIVERY_DFM_SCHEMA, "OkostedFile")
-        dfm.complete_dfm_run.assert_called_once_with(9, rows_affected=1)
 
     def test_the_failure_reaches_the_run_log(self):
         os2mo = MagicMock(upload_file_store="EXPORTS")

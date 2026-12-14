@@ -11,8 +11,7 @@ Fejl disse tests fanger:
   opstart (op-nøgle eller feltnavn ændret)
 - skemaet tændes automatisk ved merge, også på production, hvor ingen har taget
   stilling til, om historikken skal køres
-- tidsrummet flyttes ind oven i den daglige kæde 06:00
-- tidsbudgettet fjernes, så én kørsel kun tager ét vindue
+- stoppet flyttes forbi den daglige kædes start
 - skemaet starter en fuldindlæsning oven i en, sensoren allerede har startet
 """
 
@@ -24,6 +23,7 @@ from unittest.mock import MagicMock
 import dagster as dg
 import pytest
 from DSA.SQL.dfm.ifdb_fhir_fuldload import FuldloadConfig
+from schedules.ifdb_dfm_schedules import DAILY_START_HOUR, ifdb_dfm_daily_schedule
 from schedules.ifdb_fhir_fuldload_schedules import FULDLOAD_RUN_CONFIG
 from schedules.ifdb_fhir_fuldload_schedules import ifdb_fhir_fuldload_schedule as skema
 
@@ -34,6 +34,11 @@ def _asset_config() -> dict:
     return FULDLOAD_RUN_CONFIG["ops"]["ifdb_fhir_fuldload"]["config"]
 
 
+def _klokkeslaet(cron: str) -> str:
+    minut, time = cron.split()[:2]
+    return f"{int(time):02d}:{int(minut):02d}"
+
+
 def _evaluer(monkeypatch, aktiv_run_id: str | None = None):
     records = [SimpleNamespace(dagster_run=SimpleNamespace(run_id=aktiv_run_id))]
     opslag = MagicMock(return_value=records if aktiv_run_id else [])
@@ -42,19 +47,13 @@ def _evaluer(monkeypatch, aktiv_run_id: str | None = None):
         return skema(dg.build_schedule_context(instance=instance)), opslag
 
 
-def test_skemaet_starter_efter_den_daglige_kaede_og_stopper_foer_den_naeste():
-    assert skema.cron_schedule == "0 10 * * *"
-    assert skema.execution_timezone == "Europe/Copenhagen"
-    # Den daglige kæde starter 06:00. koer_indtil er det klokkeslæt, kørslen skal være
-    # færdig; et vindue begynder kun, hvis det når det, så der er en halv times luft.
-    assert _asset_config()["koer_indtil"] < "06:00"
-
-
-def test_tidsbudgettet_styrer_kørslen_ikke_antallet_af_vinduer():
-    config = _asset_config()
-    assert (
-        config["max_vinduer"] >= 10
-    ), "Med standard på 1 tager en kørsel kun ét vindue, og tidsbudgettet er pynt."
+def test_tidsrummet_slutter_foer_den_daglige_kaede_starter():
+    assert skema.execution_timezone == ifdb_dfm_daily_schedule.execution_timezone
+    start = _klokkeslaet(skema.cron_schedule)
+    kaeden = f"{DAILY_START_HOUR:02d}:00"
+    # koer_indtil er det klokkeslæt, kørslen skal være færdig; et vindue begynder kun,
+    # hvis det når det.
+    assert start < _asset_config()["koer_indtil"] < kaeden
 
 
 def test_run_config_passer_paa_asset_ets_egen_config():
@@ -91,7 +90,3 @@ def test_skemaet_er_slukket_som_udgangspunkt():
     og hvornår, er en beslutning et menneske træffer — ikke noget, der følger med
     en merge til development eller production."""
     assert skema.default_status == dg.DefaultScheduleStatus.STOPPED
-
-
-def test_skemaet_peger_paa_fuldindlaesningens_eget_job():
-    assert skema.job_name == "ifdb_fhir_fuldload_job"

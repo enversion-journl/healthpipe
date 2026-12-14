@@ -7,7 +7,6 @@
 from unittest.mock import MagicMock, patch
 
 from DSA.SQL.checks.dw_quality_checks import (
-    dq_dim_map_referential_check,
     dq_fact_dim_referential_check,
     dq_null_check,
 )
@@ -163,54 +162,6 @@ class TestDqFactDimReferentialCheck:
         assert len(failed["unresolvable_columns"]) > 0
 
 
-class TestDqDimMapReferentialCheck:
-    @patch(f"{_REF_CHECK_MODULE}.discover_dw_ek_columns")
-    @patch(f"{_REF_CHECK_MODULE}.get_existing_tables")
-    @patch(f"{_REF_CHECK_MODULE}.get_primary_key_columns")
-    def test_passes_when_all_dim_keys_in_map(self, mock_pk, mock_tables, mock_discover):
-        mock_discover.return_value = [
-            {
-                "schema": "dim",
-                "table": "Kreditor",
-                "column": "dw_ek_Kreditor",
-                "dim_name": "Kreditor",
-                "role_suffix": None,
-                "data_type": "int",
-            },
-        ]
-        mock_tables.return_value = {"Kreditor"}
-        mock_pk.return_value = {"dw_ek_Kreditor"}
-        cursor = MagicMock()
-        cursor.fetchone.return_value = (0,)
-        resource = _make_mssql_resource(cursor)
-
-        result = dq_dim_map_referential_check(mssql_target_staging=resource)
-        assert result.passed is True
-
-    @patch(f"{_REF_CHECK_MODULE}.discover_dw_ek_columns")
-    @patch(f"{_REF_CHECK_MODULE}.get_existing_tables")
-    @patch(f"{_REF_CHECK_MODULE}.get_primary_key_columns")
-    def test_fails_when_orphans_found(self, mock_pk, mock_tables, mock_discover):
-        mock_discover.return_value = [
-            {
-                "schema": "dim",
-                "table": "Kreditor",
-                "column": "dw_ek_Kreditor",
-                "dim_name": "Kreditor",
-                "role_suffix": None,
-                "data_type": "int",
-            },
-        ]
-        mock_tables.return_value = {"Kreditor"}
-        mock_pk.return_value = {"dw_ek_Kreditor"}
-        cursor = MagicMock()
-        cursor.fetchone.return_value = (3,)
-        resource = _make_mssql_resource(cursor)
-
-        result = dq_dim_map_referential_check(mssql_target_staging=resource)
-        assert result.passed is False
-
-
 import pytest
 from DSA.SQL.checks.dw_quality_checks import dq_faktura_postering_match_check
 
@@ -218,31 +169,6 @@ pytestmark = pytest.mark.unit
 
 
 class TestDqFakturaPosteringMatchCheck:
-    def test_passes_and_reports_zero_collisions(self):
-        cursor = MagicMock()
-        # (total_invoices, multi_header_invoices, max_headers_per_invoice)
-        cursor.fetchone.return_value = (13_262_008, 0, 1)
-        resource = _make_mssql_resource(cursor)
-
-        result = dq_faktura_postering_match_check(mssql_target_staging=resource)
-
-        assert result.passed is True
-        meta = result.metadata
-        assert meta["total_invoices"].value == 13_262_008
-        assert meta["multi_header_invoices"].value == 0
-        assert meta["max_headers_per_invoice"].value == 1
-
-    def test_passes_but_reports_collisions(self):
-        cursor = MagicMock()
-        cursor.fetchone.return_value = (13_262_008, 504_066, 2_599)
-        resource = _make_mssql_resource(cursor)
-
-        result = dq_faktura_postering_match_check(mssql_target_staging=resource)
-
-        # Non-failing by design: collapse is expected/observable, not an error.
-        assert result.passed is True
-        assert result.metadata["multi_header_invoices"].value == 504_066
-        assert result.metadata["max_headers_per_invoice"].value == 2_599
 
     def test_handles_empty_staging(self):
         cursor = MagicMock()

@@ -28,6 +28,10 @@ def register_exists(database) -> bool:
             cursor.close()
 
 
+class UnpublishedCPRDelivery(RuntimeError):
+    """A delivery is registered but not fully archived."""
+
+
 @contextmanager
 def published_cpr(database):
     """Yield whether a complete register exists, under the shared lock; raise on a delivery that is not fully archived.
@@ -49,7 +53,7 @@ def published_cpr(database):
             finally:
                 cursor.close()
         if pending:
-            raise RuntimeError("CPR register has an unpublished delivery")
+            raise UnpublishedCPRDelivery("CPR register has an unpublished delivery")
         yield bool(total)
 
 

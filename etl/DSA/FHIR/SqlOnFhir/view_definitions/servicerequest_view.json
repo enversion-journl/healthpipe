@@ -261,6 +261,22 @@
         {
           "name": "faellesvisitation",
           "path": "extension.where(url='http://example.org/fhir/StructureDefinition/henvisningSourceMeta').extension.where(url='latestHistory').extension.where(url='faellesvisitation').valueString.first()"
+        },
+        {
+          "name": "sender_afdeling_kode",
+          "path": "extension.where(url='urn:source:ifdb:rehabilitation_plan_source_meta').extension.where(url='senderAfdelingKode').valueString.first()"
+        },
+        {
+          "name": "sender_afdeling_kodetekst",
+          "path": "extension.where(url='urn:source:ifdb:rehabilitation_plan_source_meta').extension.where(url='senderAfdelingKodetekst').valueString.first()"
+        },
+        {
+          "name": "plan_version",
+          "path": "extension.where(url='urn:source:ifdb:rehabilitation_plan_source_meta').extension.where(url='planVersion').valueString.first()"
+        },
+        {
+          "name": "notification_identifier",
+          "path": "identifier.where(system='urn:source:ifdb:notification_identifier').value.first()"
         }
       ]
     }

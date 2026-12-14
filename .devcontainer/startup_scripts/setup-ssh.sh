@@ -7,7 +7,7 @@
 # root for the full AGPL-3.0 license text.
 
 # Seed /root/.ssh from the bind-mounted host keys (~/.ssh → /home/vscode/.ssh).
-# Cursor/VS Code "Attach to Running Container" often runs as root, which does
+# VS Code "Attach to Running Container" often runs as root, which does
 # not see the vscode mount, so git over SSH fails with Permission denied
 # (publickey) until these files exist in /root/.ssh.
 set -euo pipefail

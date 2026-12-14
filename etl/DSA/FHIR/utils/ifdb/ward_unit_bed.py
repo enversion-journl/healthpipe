@@ -18,11 +18,11 @@ from decimal import Decimal, InvalidOperation
 from typing import Any
 
 from DSA.FHIR.utils.code_normalization import normalize_sks_coding_code
-from DSA.FHIR.utils.fhir_utils import fhir_datetime
 from DSA.FHIR.utils.ifdb.transforms import (
+    ifdb_datetime_to_fhir,
     is_true_flag,
     normalize_oracle_id,
-    parse_clob_datetime,
+    parse_ifdb_datetime,
 )
 from fhir.resources.R4B.codeableconcept import CodeableConcept
 from fhir.resources.R4B.coding import Coding
@@ -47,47 +47,15 @@ _ADMENHED_DICTIONARY_TABLE = "arc.ifdb_encounter_bed_space_history"
 
 
 def parse_archive_datetime(raw: Any) -> datetime | None:
-    """Parse an archive datetime (CLOB or ISO) to a timezone-aware datetime.
+    """Parse an archive datetime (CLOB or ISO) to an aware Danish datetime.
 
     The archive columns are NVARCHAR and carry both of the source's shapes
     ("16MAY2025:11:39:05" and ISO), so string ordering says nothing about
-    chronology — everything that compares or formats one of these values goes
-    through here. Returns None for empty or unreadable input so callers can
-    omit the field rather than invent a sentinel.
+    chronology — everything that compares one of these values goes through
+    here. Returns None for empty or unreadable input so callers can omit the
+    field rather than invent a sentinel.
     """
-    if raw is None:
-        return None
-    if isinstance(raw, datetime):
-        parsed: datetime | None = raw
-    else:
-        text = str(raw).strip()
-        if not text:
-            return None
-        parsed = parse_clob_datetime(text)
-        if parsed is None:
-            try:
-                parsed = datetime.fromisoformat(text)
-            except (ValueError, TypeError):
-                # fhir_datetime accepts a few shapes fromisoformat rejects; it
-                # returns a datetime despite its str annotation.
-                try:
-                    coerced = fhir_datetime(text)
-                except Exception:
-                    return None
-                parsed = coerced if isinstance(coerced, datetime) else None
-    if parsed is None:
-        return None
-    return parsed if parsed.tzinfo is not None else parsed.replace(tzinfo=UTC)
-
-
-def archive_datetime_to_fhir(raw: Any) -> str | None:
-    """An archive datetime as a FHIR dateTime string, or None.
-
-    Explicitly ISO 8601 with a ``T`` separator: the value also lands in
-    business keys, where ``str(datetime)`` would silently use a space.
-    """
-    parsed = parse_archive_datetime(raw)
-    return parsed.isoformat() if parsed is not None else None
+    return parse_ifdb_datetime(raw)
 
 
 def parse_antal(raw: Any) -> int | None:
@@ -113,16 +81,14 @@ def build_capacity_identifier_value(kapacitet_type: str, sengeenhed_id: Any, fra
     datetime happens to stringify as. Every capacity resource's identity hangs
     on this string: a changed format mints new identifiers for rows that
     already exist, and the unique identifier index then holds duplicates.
-    ``2025-01-15T08:30:00+00:00`` — pinned in full in the tests.
+    ``2025-01-15T08:30:00+00:00`` — pinned in full in the tests. The offset is
+    part of the key, not a time zone: the wall-clock time labelled ``+00:00``,
+    as the existing resources were keyed.
     """
     unit_id = normalize_oracle_id(sengeenhed_id) or str(sengeenhed_id).strip()
-    fra_iso = archive_datetime_to_fhir(fra_raw) or str(fra_raw).strip()
+    fra = parse_archive_datetime(fra_raw)
+    fra_iso = fra.replace(tzinfo=UTC).isoformat() if fra is not None else str(fra_raw).strip()
     return f"{kapacitet_type}:{unit_id}:{fra_iso}"
-
-
-def archive_datetime_to_dt(raw: Any) -> datetime | None:
-    """Parse an archive datetime to a timezone-aware datetime, or None."""
-    return parse_archive_datetime(raw)
 
 
 def period_sort_key(raw: Any) -> datetime:
@@ -194,11 +160,11 @@ def build_absence_extension(row: dict[str, Any]) -> Extension | None:
 
     Requires PERIOD_START. PERIOD_END / EXPECTED_RETURN / TYPE_* are optional.
     """
-    period_start = archive_datetime_to_fhir(row.get("PERIOD_START"))
+    period_start = ifdb_datetime_to_fhir(row.get("PERIOD_START"))
     if period_start is None:
         return None
 
-    period_end = archive_datetime_to_fhir(row.get("PERIOD_END"))
+    period_end = ifdb_datetime_to_fhir(row.get("PERIOD_END"))
     subs: list[Extension] = [
         Extension(
             url=f"{EXTENSION_ENCOUNTER_ABSENCE}#period",
@@ -223,7 +189,7 @@ def build_absence_extension(row: dict[str, Any]) -> Extension | None:
             )
         )
 
-    expected = archive_datetime_to_fhir(row.get("EXPECTED_RETURN"))
+    expected = ifdb_datetime_to_fhir(row.get("EXPECTED_RETURN"))
     if expected is not None:
         subs.append(
             Extension(

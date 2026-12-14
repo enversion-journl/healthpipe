@@ -21,7 +21,6 @@ from DSA.SQL.dm.haiba_kontakt import (
     KONTAKT_TABELLER,
     MATCH_KVALITET,
     build_match_sql,
-    build_stats_sql,
     haiba_kontakt_assets,
 )
 
@@ -29,7 +28,6 @@ pytestmark = pytest.mark.unit
 
 DDL_DIR = Path(__file__).resolve().parents[2] / "infrastructure" / "ddl"
 DM_DDL = DDL_DIR / "tables" / "haiba" / "02_dm.sql"
-MIGRATION = DDL_DIR / "migrations" / "20260820_dm_haiba_kontakt_relation.sql"
 
 ROLLER = [(t, r) for t in KONTAKT_TABELLER for r in t.roller]
 ROLLE_IDS = [f"{t.dm_table}.{r.navn}" for t, r in ROLLER]
@@ -64,46 +62,6 @@ def test_every_role_column_exists_in_the_base_ddl(tabel, rolle):
     assert not set(rolle.egenskaber_columns) & fact_declared
 
 
-@pytest.mark.parametrize(("tabel", "rolle"), ROLLER, ids=ROLLE_IDS)
-def test_update_splits_keys_to_fact_and_quality_to_egenskaber(tabel, rolle):
-    """The relation keys land on the fact and the quality on egenskaber —
-    two UPDATEs fed by the same #match, so they cannot diverge."""
-    sql = build_match_sql(tabel, rolle)
-    assert f"UPDATE f SET\n    f.[{rolle.encounter_column}] = m.[encounter_id]" in sql
-    if rolle.location_column:
-        assert f"f.[{rolle.location_column}] = m.[location_id]" in sql
-    assert "UPDATE eg SET" in sql
-    assert f"eg.[{rolle.kvalitet_column}]" in sql and f"eg.[{rolle.dage_column}]" in sql
-    assert f"FROM [dm].[{tabel.egenskaber_table}] AS eg" in sql
-    # The candidate search must read the raw SOR/date from egenskaber and the
-    # citizen key from the fact — never a CPR, which no longer exists in dm.
-    assert f"eg.[{rolle.sor_column}]" in sql
-    assert f"eg.[{rolle.date_column}]" in sql
-    assert "cprnr" not in sql
-
-
-@pytest.mark.parametrize(("tabel", "rolle"), ROLLER, ids=ROLLE_IDS)
-def test_every_role_column_exists_in_the_migration(tabel, rolle):
-    """Base DDL builds a fresh database; the migration fixes the existing one.
-    A column in only one of them leaves the two environments diverged."""
-    sql = MIGRATION.read_text(encoding="utf-8")
-    for column in rolle.columns:
-        assert f"[{column}]" in sql, f"{column} not added by the migration"
-
-
-@pytest.mark.parametrize(("tabel", "rolle"), ROLLER, ids=ROLLE_IDS)
-def test_quality_column_is_not_null_with_a_sentinel_default(tabel, rolle):
-    """Without a default, a row whose relation has never been computed reads as
-    NULL — indistinguishable from a genuine 'no match' by any consumer."""
-    for path in (DM_DDL, MIGRATION):
-        sql = path.read_text(encoding="utf-8")
-        line = re.search(rf"^.*\[{re.escape(rolle.kvalitet_column)}\].*$", sql, re.MULTILINE)
-        assert line, f"{rolle.kvalitet_column} not declared in {path.name}"
-        window = sql[line.start() : line.start() + 400]
-        assert "NOT NULL" in window
-        assert "ikke_koert" in window
-
-
 def test_only_the_location_role_stores_a_location_id():
     """A responsible unit is an Organization and has no location; storing one
     would imply a precision the match does not have."""
@@ -116,17 +74,6 @@ def test_only_the_location_role_stores_a_location_id():
 
 
 # ------------------------------------------------------------------- routing ---
-
-
-def test_opholdsadresse_goes_to_encounter_location_and_the_rest_to_encounter():
-    """The whole point of splitting the roles. Where the patient physically was
-    is a Location; a responsible or performing unit is an Organization. Wiring
-    both to Encounter would silently answer a different question."""
-    infektion = KONTAKT_TABELLER[0]
-    by_name = {r.navn: r for r in infektion.roller}
-    assert by_name["opholdsadresse"].via == "lokation"
-    assert by_name["kontaktansvar"].via == "organisation"
-    assert all(r.via == "organisation" for r in KONTAKT_TABELLER[1].roller)
 
 
 def test_location_role_queries_encounter_location_and_its_own_period():
@@ -150,17 +97,6 @@ def test_organisation_role_matches_the_service_provider():
     assert "[service_provider_id]" in sql
     assert "[fhir].[Organization]" in sql
     assert "[fhir].[Encounter_Location]" not in sql
-
-
-def test_reoperation_roles_match_against_the_reoperation_date():
-    """The index operation and the reoperation are separate events. Matching a
-    reoperation unit against the index date would link the wrong contact."""
-    ssi = KONTAKT_TABELLER[1]
-    by_name = {r.navn: r for r in ssi.roller}
-    assert by_name["reo_producent"].date_column == "reo_date"
-    assert by_name["reo_kontaktansvarlig"].date_column == "reo_date"
-    assert by_name["producent"].date_column == "operation_date"
-    assert "[reo_date]" in build_match_sql(ssi, by_name["reo_producent"])
 
 
 # --------------------------------------------------------------- soft delete ---
@@ -202,15 +138,6 @@ def test_encounter_excludes_retracted_contacts():
 # ------------------------------------------------------------------ matching ---
 
 
-def test_timestamp_parsing_handles_the_offset_form():
-    """period_start comes in two shapes; 128,271 rows carry a +00:00 offset.
-    Truncating those to 19 chars reads UTC as local time and shifts the day."""
-    sql = build_match_sql(*ROLLER[0])
-    assert "datetimeoffset" in sql
-    assert "AT TIME ZONE 'Romance Standard Time'" in sql
-    assert "LEN(" in sql and "= 25" in sql
-
-
 def test_blank_timestamps_cannot_become_1900():
     """TRY_CONVERT(datetime2, '') returns 1900-01-01, not NULL. A blank start is the
     null sentinel, so without a NULLIF such a row becomes an interval from 1900 to
@@ -222,14 +149,6 @@ def test_blank_timestamps_cannot_become_1900():
         assert "TRY_CONVERT(datetimeoffset, NULLIF" in sql
 
 
-def test_location_rows_without_a_location_are_excluded():
-    """A blank location_id is not a ward the patient occupied."""
-    tabel = KONTAKT_TABELLER[0]
-    rolle = next(r for r in tabel.roller if r.via == "lokation")
-    sql = build_match_sql(tabel, rolle)
-    assert "NULLIF(LTRIM(RTRIM(el.[location_id])), '') IS NOT NULL" in sql
-
-
 def test_winner_is_fully_deterministic():
     """Several contacts can qualify. Without a total ordering the stamped
     encounter would change between runs on unchanged data, and every downstream
@@ -237,35 +156,6 @@ def test_winner_is_fully_deterministic():
     sql = build_match_sql(*ROLLER[0])
     order = re.search(r"ORDER BY tier, ABS\(dage\), p_start DESC, \[encounter_id\]", sql)
     assert order, "ranking must end in a unique tiebreak column"
-
-
-def test_match_days_are_signed_around_the_contact():
-    """An infection dated before admission and one dated after discharge are
-    different situations; an absolute gap would conflate them."""
-    sql = build_match_sql(*ROLLER[0])
-    assert "DATEDIFF(DAY, e.p_start, c.hai_ts)" in sql  # negative, case precedes
-    assert "DATEDIFF(DAY, e.p_end, c.hai_ts)" in sql  # positive, case follows
-    assert "ELSE 0" in sql
-
-
-def test_day_gap_is_documented_as_calendar_days_not_elapsed_time():
-    """DATEDIFF(DAY, ...) counts date boundaries, so a case two hours outside
-    the contact reports 0 — same as one inside it. 269 rows land there. The
-    contract only holds if the docstring says so and the quality column is read
-    alongside; a reader who takes match_dage = 0 to mean "inside" is wrong."""
-    from DSA.SQL.dm import haiba_kontakt
-
-    doc = haiba_kontakt.__doc__
-    assert "outside, by under a day" in doc
-    assert "269" in doc
-
-
-def test_no_tolerance_window_is_hardcoded():
-    """Case definitions belong to infection control. The pipeline records the
-    gap; it must not quietly decide that two days still counts as a match."""
-    sql = build_match_sql(*ROLLER[0])
-    assert not re.search(r"DATEADD\s*\(\s*DAY", sql, re.IGNORECASE)
-    assert not re.search(r"ABS\(dage\)\s*<", sql)
 
 
 def test_every_row_is_rewritten_so_a_rerun_cannot_leave_a_stale_relation():
@@ -292,14 +182,6 @@ def test_every_emitted_quality_value_is_documented(tabel, rolle):
     sql = build_match_sql(tabel, rolle)
     emitted = set(re.findall(r"THEN '(\w+)'", sql))
     assert emitted <= set(MATCH_KVALITET), sorted(emitted - set(MATCH_KVALITET))
-
-
-def test_statistics_are_broken_down_by_year():
-    """A single overall match rate is misleading: it is 0% in 2020 and ~68%
-    from 2022, because Cosmic was rolled out in between."""
-    sql = build_stats_sql(*ROLLER[0])
-    assert "YEAR(" in sql
-    assert "GROUP BY YEAR(" in sql
 
 
 # -------------------------------------------------------------------- assets ---

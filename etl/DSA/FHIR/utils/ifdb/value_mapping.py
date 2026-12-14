@@ -37,6 +37,8 @@ from __future__ import annotations
 from datetime import date, datetime
 from typing import Any
 
+from DSA.FHIR.utils.ifdb.transforms import ifdb_datetime_to_fhir
+
 _TRUE_STRINGS = {"1", "true", "t", "yes", "y", "ja"}
 _FALSE_STRINGS = {"0", "false", "f", "no", "n", "nej"}
 
@@ -103,23 +105,14 @@ def _coerce_boolean(sfi_code: str, raw: str) -> bool:
     raise SfiValueTypeMismatch(sfi_code, "boolean", raw, "not a recognised boolean literal")
 
 
-def _coerce_datetime(sfi_code: str, raw: str) -> str:
-    candidates = [raw]
-    if " " in raw and "T" not in raw:
-        candidates.append(raw.replace(" ", "T", 1))
-    for cand in candidates:
-        try:
-            datetime.fromisoformat(cand)
-            return cand
-        except ValueError:
-            continue
+def _coerce_datetime(sfi_code: str, raw: str) -> str | None:
     try:
-        date.fromisoformat(raw)
-        return raw
+        parsed = date.fromisoformat(raw) if len(raw) == 10 else datetime.fromisoformat(raw)
     except ValueError as exc:
         raise SfiValueTypeMismatch(
             sfi_code, "datetime", raw, "not an ISO date or datetime"
         ) from exc
+    return ifdb_datetime_to_fhir(parsed)
 
 
 def map_sfi_value_to_fhir(

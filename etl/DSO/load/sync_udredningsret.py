@@ -43,9 +43,10 @@ This repo builds no views over the udredningsret tables (decision U19): the
 separate security-views repo owns the whole presentation layer for the domain,
 as it does for fct.DRGKontakt and dim.DRGKontakt.
 
-Dependency shape: every sync waits for the DSA asset that fills its table, and
-for the syncs of the tables its FKs point at (RI ordering on DSO). The three
-dimensions sync first, then fct.Udredningsforloeb (it references the
+Dependency shape: every sync waits for the DSA asset that fills its table and
+for the syncs of the tables its FKs point at (RI ordering on DSO); a fact's sync
+also waits for its borger-key asset. The three dimensions sync first, then
+fct.Udredningsforloeb (it references the
 klassifikation dim, shares its PK with dim.Udredningsforloeb, and points at the
 shared dim.Borger / dim.Organisation), and fct.UdredningsretMarkoer last — it
 references the forloeb fact itself. dim.Dato is seeded on DSO by its
@@ -59,6 +60,7 @@ the live population without knowing the convention (decision U16).
 
 import dagster as dg
 from core.resources import MSSQLResource
+from DSA.SQL.borger_keys.config import borger_keys_deps
 from DSO.load.sync_configs import UDREDNINGSRET_SYNC_CONFIGS
 from DSO.load.sync_dim import _materialize_sync_result
 
@@ -76,7 +78,7 @@ def _build_sync_asset(config_key: str, dim_syncs: tuple[str, ...] = ()):
         name=f"dso_sync_{config_key.lower()}",
         group_name="udredningsret_dso_sync",
         compute_kind="mssql",
-        deps=[config_key, "dso_infra_udredningsret", *dim_syncs],
+        deps=[config_key, "dso_infra_udredningsret", *dim_syncs, *borger_keys_deps(config_key)],
         tags={"domain": "udredningsret", "layer": "dso_sync", "source": "udredningsret"},
         description=(
             f"Sync {config.schema}.{config.table} from staging to DSO "

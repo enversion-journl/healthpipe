@@ -162,9 +162,16 @@ kun færdige registreringer skal med — kladder står som "provisional".
 
 **SFI-diagnoser bærer modtidspunkt, forløb og LPR-mærket som de øvrige spor.**
 Modtidspunktet sættes som samme datetime-felt som de øvrige veje, så kolonnen
-ikke er tom for SFI. Forløbet og LPR-mærket spejler `fhir.Procedure`; kun
-SFI-diagnosesporene bærer forløbet — de øvrige veje lander tomme. *Aftager:*
-rækker fra før kolonnerne er tomme, indtil genkørslen.
+ikke er tom for SFI. Forløbet og LPR-mærket spejler `fhir.Procedure`.
+*Aftager:* rækker fra før kolonnerne er tomme, indtil genkørslen.
+
+**Billeddiagnostikkens henvisningsdiagnose bærer rekvisitionens forløb.**
+Diagnosen dannes fra samme række som rekvisitionen og får den samme
+forløbsreference, når rækken har et forløb. Forløbet bæres dermed af
+SFI-diagnosesporene og billeddiagnostikkens henvisningsdiagnoser; de øvrige
+veje lander tomme. Diagnoser postet før ændringen får forløbet ved
+genposteringen af rekvisitionerne (se del 6). *Aftager:* forløbet er tomt for
+de billeddiagnostiske rækker, der ikke har et forløb i kilden.
 
 ## Identitet og grain
 

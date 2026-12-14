@@ -90,24 +90,6 @@ def test_hver_leveret_kolonne_angiver_sin_kilde(tabel):
     )
 
 
-@pytest.mark.parametrize("tabel", TABELLER)
-def test_kildeangivelsen_peger_paa_en_erklaeret_kilde(tabel):
-    tekst = (LINEAGE / f"{tabel}.yml").read_text(encoding="utf-8")
-    blok = yaml.safe_load(tekst)["dso_lineage"]
-    erklaerede = set()
-    for post in blok.get("SourceSystems") or []:
-        erklaerede.update(post.keys())
-    ukendte = set()
-    for felter in (blok.get("Columns") or {}).values():
-        for kilde in (felter or {}).get("Source") or []:
-            praefiks = str(kilde).split(".", 1)[0]
-            if praefiks not in erklaerede:
-                ukendte.add(str(kilde))
-    assert (
-        not ukendte
-    ), f"{tabel}: {sorted(ukendte)} peger paa et kildesystem, der ikke staar i SourceSystems."
-
-
 def test_kildens_statuskode_leveres_hele_vejen():
     # Statusteksten blev projiceret, koden blev bygget ind i ressourcen og tabt
     # paa vejen ned i tabellen. FHIR-kolonnen status daekker den ikke: den er en

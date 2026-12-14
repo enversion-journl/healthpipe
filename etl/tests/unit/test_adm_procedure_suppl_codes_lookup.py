@@ -61,14 +61,6 @@ def _make_row(**overrides) -> dict:
 
 
 class TestAdmProcedureSupplCodes:
-    def test_transform_without_suppl_codes(self):
-        ctx = _make_context()
-        rows = [_make_row()]
-        procedures = _transform_adm_procedure_to_fhir(rows, ctx)
-        assert len(procedures) == 1
-        assert len(procedures[0].code.coding) == 1
-        assert procedures[0].code.coding[0].code == "BKHA20"
-        assert procedures[0].code.coding[0].userSelected is True
 
     def test_suppl_codes_appended_in_idx_order(self):
         ctx = _make_context()

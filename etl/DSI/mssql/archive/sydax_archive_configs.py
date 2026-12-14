@@ -5,7 +5,7 @@
 # root for the full AGPL-3.0 license text.
 
 """
-SydAX archive layer — 21 UPSERT archives from ext.sydax_* into arc.sydax_*.
+SydAX archive layer — UPSERT archives from ext.sydax_* into arc.sydax_*.
 
 Every archive merges on a Kildesystem-prefixed ERP-stable key. Source IDENTITY
 columns are preserved as non-key columns for observability but never used to
@@ -34,6 +34,10 @@ _FULL_LOAD_ARC = {
     "sydax_budgetmodel",
     "sydax_budgetpoststatus",
     "sydax_budgetbeloebtype",
+    "sydax_omkostningssted",
+    "sydax_virksomhedsenhed",
+    "sydax_ejerforhold",
+    "sydax_finanskonto_gruppering_autoriseret",
 }
 # Buckets B & C — delta extract whose checkpoint is owned by a flow_start asset.
 _FLOW_START_ARC = {
@@ -46,6 +50,8 @@ _FLOW_START_ARC = {
     "sydax_finanspostering",
     "sydax_finanspostering_kreditortrans_relation",
     "sydax_budgetpost",
+    "sydax_finanskonto_hovedkonto",
+    "sydax_finanskonto_ejerforhold",
 }
 
 # ext.* is source-prefix orphaned for these 8 tables (sydax.py is the live ext
@@ -70,6 +76,10 @@ def _arc_config(
     non_key_columns: tuple[str, ...],
     *,
     enable_bulk_insert_on_first_load: bool = False,
+    dedup_source_on_keys: bool = False,
+    detect_deletes: bool = False,
+    update_only_on_change: bool = False,
+    change_detect_columns: tuple[str, ...] | None = None,
 ) -> ArchiveMergeConfig:
     """Build a SydAX arc ArchiveMergeConfig with its per-bucket extract strategy.
 
@@ -90,6 +100,8 @@ def _arc_config(
     # callers promote a column into merge_keys (e.g. the StartDateTime version
     # discriminator) without also having to delete it from non_key_columns.
     non_key_columns = tuple(c for c in non_key_columns if c not in merge_keys)
+    if change_detect_columns is not None:
+        change_detect_columns = tuple(c for c in change_detect_columns if c not in merge_keys)
     source_table = _EXT_ORPHAN_SOURCE.get(target_table, target_table)
     return ArchiveMergeConfig(
         source_schema="ext",
@@ -105,6 +117,10 @@ def _arc_config(
         upstream_is_full_load=target_table in _FULL_LOAD_ARC,
         strategy="upsert",
         enable_bulk_insert_on_first_load=enable_bulk_insert_on_first_load,
+        dedup_source_on_keys=dedup_source_on_keys,
+        detect_deletes=detect_deletes,
+        update_only_on_change=update_only_on_change,
+        change_detect_columns=change_detect_columns,
     )
 
 
@@ -233,119 +249,144 @@ HOVEDKONTO_SYDAX_ARCHIVE_CONFIG = _arc_config(
     ),
 )
 
+_OMKOSTNINGSSTED_HIERARKI_NON_KEY_COLUMNS = (
+    "max_OmkostningsstedId",
+    "jeId1",
+    "veId2",
+    "afId2",
+    "veId3",
+    "afId3",
+    "osId3",
+    "veId4",
+    "afId4",
+    "osId4",
+    "veId5",
+    "afId5",
+    "osId5",
+    "veId6",
+    "afId6",
+    "osId6",
+    "veId7",
+    "afId7",
+    "osId7",
+    "veId8",
+    "afId8",
+    "osId8",
+    "veId9",
+    "afId9",
+    "osId9",
+    "veId10",
+    "afId10",
+    "osId10",
+    "veId11",
+    "afId11",
+    "osId11",
+    "veId12",
+    "afId12",
+    "osId12",
+    "veId13",
+    "afId13",
+    "osId13",
+    "veId14",
+    "afId14",
+    "osId14",
+    "veId15",
+    "afId15",
+    "osId15",
+    "veId16",
+    "afId16",
+    "osId16",
+    "veId17",
+    "afId17",
+    "osId17",
+    "veId18",
+    "afId18",
+    "osId18",
+    "veId19",
+    "afId19",
+    "osId19",
+    "veId20",
+    "afId20",
+    "osId20",
+    "max_VirksomhedsenhedId",
+    "max_AfdelingId",
+    "nummer1",
+    "nummer2",
+    "nummer3",
+    "nummer4",
+    "nummer5",
+    "nummer6",
+    "nummer7",
+    "nummer8",
+    "nummer9",
+    "nummer10",
+    "nummer11",
+    "nummer12",
+    "nummer13",
+    "nummer14",
+    "nummer15",
+    "nummer16",
+    "nummer17",
+    "nummer18",
+    "nummer19",
+    "nummer20",
+    "tekst1",
+    "tekst2",
+    "tekst3",
+    "tekst4",
+    "tekst5",
+    "tekst6",
+    "tekst7",
+    "tekst8",
+    "tekst9",
+    "tekst10",
+    "tekst11",
+    "tekst12",
+    "tekst13",
+    "tekst14",
+    "tekst15",
+    "tekst16",
+    "tekst17",
+    "tekst18",
+    "tekst19",
+    "tekst20",
+    "Aktiv",
+    "HierarkiId",
+    "RunId",
+    "StartDateTime",
+    "EndDateTime",
+    "RdwTs",
+    "Slettet",
+    "CreatedOn",
+    "Modified",
+    # Last: the dedup orders by non_key_columns, so content decides before this positional id.
+    "OmkostningsstedHierarkiId",
+)
+
+# The RDW reloads the hierarchy every night: these columns change on every row without the
+# path changing. They are still written; they just do not count as a change on their own.
+_OMKOSTNINGSSTED_HIERARKI_RELOAD_STAMPS = (
+    "RunId",
+    "RdwTs",
+    "CreatedOn",
+    "Modified",
+    "OmkostningsstedHierarkiId",
+)
+
+# blad_noegle is derived in the hierarchy extract (sydax_extract_configs.py). The RDW delivers
+# a few paths twice, identical but for OmkostningsstedHierarkiId; the dedup keeps one. The extract
+# is a full load, so a path missing from it is soft-deleted.
 OMKOSTNINGSSTED_HIERARKI_SYDAX_ARCHIVE_CONFIG = _arc_config(
     target_table="sydax_omkostningssted_hierarki",
-    merge_keys=("Kildesystem", "OmkostningsstedHierarkiId", "StartDateTime"),
-    non_key_columns=(
-        "max_OmkostningsstedId",
-        "jeId1",
-        "veId2",
-        "afId2",
-        "veId3",
-        "afId3",
-        "osId3",
-        "veId4",
-        "afId4",
-        "osId4",
-        "veId5",
-        "afId5",
-        "osId5",
-        "veId6",
-        "afId6",
-        "osId6",
-        "veId7",
-        "afId7",
-        "osId7",
-        "veId8",
-        "afId8",
-        "osId8",
-        "veId9",
-        "afId9",
-        "osId9",
-        "veId10",
-        "afId10",
-        "osId10",
-        "veId11",
-        "afId11",
-        "osId11",
-        "veId12",
-        "afId12",
-        "osId12",
-        "veId13",
-        "afId13",
-        "osId13",
-        "veId14",
-        "afId14",
-        "osId14",
-        "veId15",
-        "afId15",
-        "osId15",
-        "veId16",
-        "afId16",
-        "osId16",
-        "veId17",
-        "afId17",
-        "osId17",
-        "veId18",
-        "afId18",
-        "osId18",
-        "veId19",
-        "afId19",
-        "osId19",
-        "veId20",
-        "afId20",
-        "osId20",
-        "max_VirksomhedsenhedId",
-        "max_AfdelingId",
-        "nummer1",
-        "nummer2",
-        "nummer3",
-        "nummer4",
-        "nummer5",
-        "nummer6",
-        "nummer7",
-        "nummer8",
-        "nummer9",
-        "nummer10",
-        "nummer11",
-        "nummer12",
-        "nummer13",
-        "nummer14",
-        "nummer15",
-        "nummer16",
-        "nummer17",
-        "nummer18",
-        "nummer19",
-        "nummer20",
-        "tekst1",
-        "tekst2",
-        "tekst3",
-        "tekst4",
-        "tekst5",
-        "tekst6",
-        "tekst7",
-        "tekst8",
-        "tekst9",
-        "tekst10",
-        "tekst11",
-        "tekst12",
-        "tekst13",
-        "tekst14",
-        "tekst15",
-        "tekst16",
-        "tekst17",
-        "tekst18",
-        "tekst19",
-        "tekst20",
-        "Aktiv",
-        "HierarkiId",
-        "RunId",
-        "StartDateTime",
-        "EndDateTime",
-        "RdwTs",
-        "Slettet",
-        "CreatedOn",
-        "Modified",
+    merge_keys=("Kildesystem", "blad_noegle", "StartDateTime"),
+    non_key_columns=_OMKOSTNINGSSTED_HIERARKI_NON_KEY_COLUMNS,
+    dedup_source_on_keys=True,
+    detect_deletes=True,
+    update_only_on_change=True,
+    change_detect_columns=tuple(
+        c
+        for c in _OMKOSTNINGSSTED_HIERARKI_NON_KEY_COLUMNS
+        if c not in _OMKOSTNINGSSTED_HIERARKI_RELOAD_STAMPS
     ),
 )
 
@@ -590,13 +631,15 @@ KREDITORTRANSAKTION_SYDAX_ARCHIVE_CONFIG = _arc_config(
     ),
 )
 
+# ref_VendTransId is joined in by the extract; the RDW renumbers KreditortransaktionId every night.
 FINANSPOSTERING_KREDITORTRANS_RELATION_SYDAX_ARCHIVE_CONFIG = _arc_config(
     target_table="sydax_finanspostering_kreditortrans_relation",
     enable_bulk_insert_on_first_load=True,
-    merge_keys=("Kildesystem", "ref_LedgertransId", "KreditortransaktionId"),
+    merge_keys=("Kildesystem", "ref_LedgertransId", "ref_VendTransId"),
     non_key_columns=(
         "FinansposteringKreditortransRelationId",
         "FinansposteringId",
+        "KreditortransaktionId",
         "RunId",
         "StartDateTime",
         "EndDateTime",
@@ -746,6 +789,131 @@ BUDGETBELOEBTYPE_SYDAX_ARCHIVE_CONFIG = _arc_config(
     ),
 )
 
+OMKOSTNINGSSTED_SYDAX_ARCHIVE_CONFIG = _arc_config(
+    target_table="sydax_omkostningssted",
+    merge_keys=("Kildesystem", "RECID", "StartDateTime"),
+    non_key_columns=(
+        "OmkostningsstedId",
+        "omkostningsstednummer",
+        "Omkostningsstedtekst",
+        "AktivFra",
+        "AktivTil",
+        "Suspenderet",
+        "Ejer_id",
+        "TilladIkkeManuelAngivelse",
+        "E1",
+        "O1",
+        "ref_RECID",
+        "ref_DirPartyTableId",
+        "ref_DimensionAttributeValueId",
+        "RunId",
+        "StartDateTime",
+        "EndDateTime",
+        "RdwTs",
+        "CreatedOn",
+        "Modified",
+        "RECID",
+    ),
+)
+
+VIRKSOMHEDSENHED_SYDAX_ARCHIVE_CONFIG = _arc_config(
+    target_table="sydax_virksomhedsenhed",
+    merge_keys=("Kildesystem", "RECID", "StartDateTime"),
+    non_key_columns=(
+        "VirksomhedsenhedId",
+        "VirksomhedsenhedVærdi",
+        "VirksomhedsenhedBetegnelse",
+        "AktivFra",
+        "AktivTil",
+        "Suspenderet",
+        "Ejer_id",
+        "TilladIkkeManuelAngivelse",
+        "E1",
+        "O1",
+        "ref_RECID",
+        "ref_DirPartyTableId",
+        "ref_DimensionAttributeValueId",
+        "RunId",
+        "StartDateTime",
+        "EndDateTime",
+        "RdwTs",
+        "CreatedOn",
+        "Modified",
+        "RECID",
+    ),
+)
+
+FINANSKONTO_HOVEDKONTO_SYDAX_ARCHIVE_CONFIG = _arc_config(
+    target_table="sydax_finanskonto_hovedkonto",
+    enable_bulk_insert_on_first_load=True,
+    merge_keys=("Kildesystem", "FinanskontoId", "StartDateTime"),
+    non_key_columns=(
+        "FinanskontoHovedkontoid",
+        "Hovedkontoid",
+        "ref_LedgerTableId",
+        "RunId",
+        "StartDateTime",
+        "EndDateTime",
+        "RdwTs",
+        "CreatedOn",
+        "Modified",
+    ),
+)
+
+FINANSKONTO_EJERFORHOLD_SYDAX_ARCHIVE_CONFIG = _arc_config(
+    target_table="sydax_finanskonto_ejerforhold",
+    enable_bulk_insert_on_first_load=True,
+    merge_keys=("Kildesystem", "FinanskontoId", "StartDateTime"),
+    non_key_columns=(
+        "FinanskontoEjerforholdId",
+        "FinanskontoPrismeId",
+        "EjerforholdId",
+        "ref_LedgerTableId",
+        "RunId",
+        "StartDateTime",
+        "EndDateTime",
+        "RdwTs",
+        "CreatedOn",
+        "Modified",
+    ),
+)
+
+EJERFORHOLD_SYDAX_ARCHIVE_CONFIG = _arc_config(
+    target_table="sydax_ejerforhold",
+    merge_keys=("Kildesystem", "E1", "StartDateTime"),
+    non_key_columns=(
+        "EjerforholdId",
+        "E1Tekst",
+        "GyldigFra",
+        "GyldigTil",
+        "Autoriseret",
+        "ref_LedgerTextId",
+        "RunId",
+        "StartDateTime",
+        "EndDateTime",
+        "RdwTs",
+        "CreatedOn",
+        "Modified",
+    ),
+)
+
+FINANSKONTO_GRUPPERING_AUTORISERET_SYDAX_ARCHIVE_CONFIG = _arc_config(
+    target_table="sydax_finanskonto_gruppering_autoriseret",
+    merge_keys=("Kildesystem", "FinanskontoGrupperingAutoriseretId", "StartDateTime"),
+    non_key_columns=(
+        "FinanskontoPrismeId",
+        "FinanskontoId",
+        "G1Id",
+        "RunId",
+        "StartDateTime",
+        "EndDateTime",
+        "RdwTs",
+        "HovedkontoId",
+        "CreatedOn",
+        "Modified",
+    ),
+)
+
 
 # ---------------------------------------------------------------------------
 # Asset generation
@@ -757,7 +925,7 @@ def _make_arc_asset(cfg: ArchiveMergeConfig):
 
     All sydax archive assets share the same structure — only the config
     varies — so the asset function is generated from the config rather
-    than repeated 17 times. Entity tag, asset name, and dep key are
+    than repeated per table. Entity tag, asset name, and dep key are
     derived from cfg.target_table / cfg.source_table.
     """
     name = f"arc_{cfg.target_table}"
@@ -826,6 +994,14 @@ arc_budgetpost_sydax = _make_arc_asset(BUDGETPOST_SYDAX_ARCHIVE_CONFIG)
 arc_budgetmodel_sydax = _make_arc_asset(BUDGETMODEL_SYDAX_ARCHIVE_CONFIG)
 arc_budgetpoststatus_sydax = _make_arc_asset(BUDGETPOSTSTATUS_SYDAX_ARCHIVE_CONFIG)
 arc_budgetbeloebtype_sydax = _make_arc_asset(BUDGETBELOEBTYPE_SYDAX_ARCHIVE_CONFIG)
+arc_omkostningssted_sydax = _make_arc_asset(OMKOSTNINGSSTED_SYDAX_ARCHIVE_CONFIG)
+arc_virksomhedsenhed_sydax = _make_arc_asset(VIRKSOMHEDSENHED_SYDAX_ARCHIVE_CONFIG)
+arc_finanskonto_hovedkonto_sydax = _make_arc_asset(FINANSKONTO_HOVEDKONTO_SYDAX_ARCHIVE_CONFIG)
+arc_finanskonto_ejerforhold_sydax = _make_arc_asset(FINANSKONTO_EJERFORHOLD_SYDAX_ARCHIVE_CONFIG)
+arc_ejerforhold_sydax = _make_arc_asset(EJERFORHOLD_SYDAX_ARCHIVE_CONFIG)
+arc_finanskonto_gruppering_autoriseret_sydax = _make_arc_asset(
+    FINANSKONTO_GRUPPERING_AUTORISERET_SYDAX_ARCHIVE_CONFIG
+)
 
 
 sydax_archive_assets = [
@@ -850,6 +1026,12 @@ sydax_archive_assets = [
     arc_budgetmodel_sydax,
     arc_budgetpoststatus_sydax,
     arc_budgetbeloebtype_sydax,
+    arc_omkostningssted_sydax,
+    arc_virksomhedsenhed_sydax,
+    arc_finanskonto_hovedkonto_sydax,
+    arc_finanskonto_ejerforhold_sydax,
+    arc_ejerforhold_sydax,
+    arc_finanskonto_gruppering_autoriseret_sydax,
 ]
 
 
@@ -876,6 +1058,12 @@ __all__ = [
     "BUDGETMODEL_SYDAX_ARCHIVE_CONFIG",
     "BUDGETPOSTSTATUS_SYDAX_ARCHIVE_CONFIG",
     "BUDGETBELOEBTYPE_SYDAX_ARCHIVE_CONFIG",
+    "OMKOSTNINGSSTED_SYDAX_ARCHIVE_CONFIG",
+    "VIRKSOMHEDSENHED_SYDAX_ARCHIVE_CONFIG",
+    "FINANSKONTO_HOVEDKONTO_SYDAX_ARCHIVE_CONFIG",
+    "FINANSKONTO_EJERFORHOLD_SYDAX_ARCHIVE_CONFIG",
+    "EJERFORHOLD_SYDAX_ARCHIVE_CONFIG",
+    "FINANSKONTO_GRUPPERING_AUTORISERET_SYDAX_ARCHIVE_CONFIG",
     # Assets
     "arc_afdeling_sydax",
     "arc_finanskonto_sydax",

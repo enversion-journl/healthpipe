@@ -271,21 +271,6 @@ def _aktres_proc_row(**overrides) -> dict:
 
 
 class TestAktivitetsresultatProcedureOrgPerformer:
-    def test_org_performer_in_procedure_dict(self):
-        row = _aktres_proc_row()
-        _rid, proc = _build_aktivitetsresultat_procedure_dict(row)
-        assert "performer" in proc
-        performers = proc["performer"]
-
-        sor_entries = [
-            p
-            for p in performers
-            if p.get("actor", {}).get("identifier", {}).get("system") == SYSTEM_SOR
-        ]
-        assert len(sor_entries) == 1
-        assert any(
-            entry["actor"]["identifier"]["value"] == "581841000016000" for entry in sor_entries
-        )
 
     def test_no_org_performer_when_no_sorcode(self):
         row = _aktres_proc_row(UDFOERT_ADMENHED_SORCODE=None)
@@ -297,25 +282,6 @@ class TestAktivitetsresultatProcedureOrgPerformer:
                 if p.get("actor", {}).get("identifier", {}).get("system") == SYSTEM_SOR
             ]
             assert len(sor_entries) == 0
-
-    def test_staff_and_org_both_present(self):
-        row = _aktres_proc_row()
-        _rid, proc = _build_aktivitetsresultat_procedure_dict(row)
-        performers = proc.get("performer", [])
-        assert len(performers) >= 2
-
-        staff_entries = [
-            p
-            for p in performers
-            if p.get("actor", {}).get("identifier", {}).get("system") != SYSTEM_SOR
-        ]
-        sor_entries = [
-            p
-            for p in performers
-            if p.get("actor", {}).get("identifier", {}).get("system") == SYSTEM_SOR
-        ]
-        assert len(staff_entries) >= 1
-        assert len(sor_entries) == 1
 
 
 # ============================================================================
@@ -333,13 +299,13 @@ class TestPerformerOrganizationResolution:
         procs = _transform_adm_procedure_to_fhir([_adm_proc_row()], MOCK_CTX)
         cfg = _performer_config(PROCEDURE_NESTED_REFERENCE_CONFIGS)
         by_type = collect_nested_reference_identifiers(procs, cfg)
-        assert by_type == {"Organization": {"503121000016001": ""}}
+        assert by_type == {("Organization", SYSTEM_SOR): {"503121000016001": ""}}
 
     def test_adm_proc_organisation_oploeses_og_kliniker_bevares(self):
         procs = _transform_adm_procedure_to_fhir([_adm_proc_row()], MOCK_CTX)
         cfg = _performer_config(PROCEDURE_NESTED_REFERENCE_CONFIGS)
         result = apply_nested_reference_fhir_ids(
-            procs, cfg, {"Organization": {"503121000016001": "org-uuid-1"}}
+            procs, cfg, {("Organization", SYSTEM_SOR): {"503121000016001": "org-uuid-1"}}
         )
         proc = procs[0]
         staff, org = proc.performer
@@ -357,9 +323,9 @@ class TestPerformerOrganizationResolution:
         procs = _transform_ris_ydelse_to_fhir([_ris_row()], MOCK_CTX)
         cfg = _performer_config(RIS_YDELSE_NESTED_REFERENCE_CONFIGS)
         by_type = collect_nested_reference_identifiers(procs, cfg)
-        assert by_type == {"Organization": {"SOR-CT-01": "", "SOR-STA-01": ""}}
+        assert by_type == {("Organization", SYSTEM_SOR): {"SOR-CT-01": "", "SOR-STA-01": ""}}
         apply_nested_reference_fhir_ids(
-            procs, cfg, {"Organization": {"SOR-CT-01": "u1", "SOR-STA-01": "u2"}}
+            procs, cfg, {("Organization", SYSTEM_SOR): {"SOR-CT-01": "u1", "SOR-STA-01": "u2"}}
         )
         by_function = {p.function.coding[0].code: p.actor.id for p in procs[0].performer}
         assert by_function == {

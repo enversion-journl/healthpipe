@@ -44,6 +44,7 @@ Without the ``connection()`` context manager the old per-call pattern still work
 import json
 from collections.abc import Mapping, Sequence
 from contextlib import contextmanager
+from datetime import datetime
 from typing import NamedTuple
 
 import dagster as dg
@@ -229,6 +230,41 @@ class DfmManager:
             cursor = conn.cursor()
             try:
                 cursor.execute(query, (scope, target_type, schema, table))
+                row = cursor.fetchone()
+                return row[0] if row is not None else None
+            finally:
+                cursor.close()
+
+    def checkpoint_updated_at(
+        self, schema: str, table: str, *, scope: str = "staging"
+    ) -> datetime | None:
+        """UTC time the checkpoint row was last written; None if the row does not exist."""
+        target_type = _resolve_target_type(schema, None)
+        query = (
+            f"SELECT [updated_at] FROM {self.STATE_TABLE} "
+            f"WHERE [scope] = ? AND [target_type] = ? "
+            f"AND [schema_name] = ? AND [table_name] = ?"
+        )
+        with self._get_conn() as conn:
+            cursor = conn.cursor()
+            try:
+                cursor.execute(query, (scope, target_type, schema, table))
+                row = cursor.fetchone()
+                return row[0] if row is not None else None
+            finally:
+                cursor.close()
+
+    def last_run_status(self, schema: str, table: str, *, scope: str = "staging") -> str | None:
+        """Status of the newest run of ``schema.table``, a reset not counted; None without one."""
+        query = (
+            f"SELECT TOP (1) [status] FROM {self.LOG_TABLE} "
+            "WHERE [scope] = ? AND [schema_name] = ? AND [table_name] = ? AND [mode] <> 'reset' "
+            "ORDER BY [id] DESC"
+        )
+        with self._get_conn() as conn:
+            cursor = conn.cursor()
+            try:
+                cursor.execute(query, (scope, schema, table))
                 row = cursor.fetchone()
                 return row[0] if row is not None else None
             finally:

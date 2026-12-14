@@ -83,42 +83,6 @@ def test_tidsbudgettet_beregnes_een_gang_og_kan_ligge_i_morgen():
 # ---------------------------------------------------------------------------
 
 
-def test_trinnene_daekker_kaeden_i_rigtig_raekkefoelge():
-    import dataclasses
-
-    assert [t.navn for t in m.TRIN] == [
-        "arkiv",
-        "window_reconciliation",
-        "patienter",
-        "post",
-        "sof_dso",
-        "verifikation",
-    ]
-    arkiv, afstemning, patienter, post, sof_dso, verifikation = m.TRIN
-
-    # Arkivet henter vinduets historiske måned på kildens egen delta-kolonne.
-    assert arkiv.grupper == ("ifdb_archive",)
-    assert arkiv.mode == "period"
-    # The reconciliation has its own group, so the archive step needs no exclusion.
-    assert arkiv.undtag == ()
-
-    # Afstemningen beviser vinduets egen måned mod IFDB, nøgle for nøgle. Den er
-    # fatal med vilje: er måneden ikke komplet i arkivet, må markøren ikke rykke,
-    # for så ville et hul blive passeret og først opdaget, når alt var kørt.
-    assert afstemning.assets == (m._WINDOW_RECONCILIATION,)
-    assert afstemning.mode == "period" and afstemning.fatal is True
-
-    # Anden halvdel udpeges ved gruppe og asset, aldrig ved jobnavn: et job kan
-    # slås sammen eller omdøbes uden merge-konflikt, og så fejler hvert vindue.
-    assert "job" not in {f.name for f in dataclasses.fields(m.Trin)}
-    assert "fhir_sof_dfm" in sof_dso.grupper and "fhir_dso_sync_dfm" in sof_dso.grupper
-    assert "dso_sync_dim_borger" in sof_dso.assets and sof_dso.mode == ""
-
-    # Verifikationsporten fejler ved design på kendte brud og må ikke være fatal.
-    assert verifikation.fatal is False
-    assert all(t.fatal for t in m.TRIN if t.navn != "verifikation")
-
-
 def test_posten_koerer_byggerne_i_deres_egen_delta():
     """Posten må ALDRIG køre i vinduets periode.
 
@@ -281,8 +245,12 @@ def test_loekken_stopper_ved_foerste_fatale_fejl_men_koerer_videre_efter_roed_po
 def test_markoeren_er_sin_egen_raekke_adskilt_fra_de_daglige_checkpoints():
     # Scope skal være noget andet end den daglige kædes, ellers kan en daglig kørsel
     # skubbe markøren frem til nu, og historikken springes over.
-    assert m.MARKOER_SCOPE == "backfill"
-    assert (m.MARKOER_SCHEMA, m.MARKOER_TABEL) == ("arc", "ifdb_fuldload")
+    import inspect
+
+    from core.dfm_manager import DfmManager
+
+    daglig_scope = inspect.signature(DfmManager.get_checkpoint).parameters["scope"].default
+    assert m.MARKOER_SCOPE != daglig_scope
 
 
 def _ctx_with_runs(runs):
@@ -464,7 +432,7 @@ def test_trinkoersler_aabner_sof_backfill_porten_for_hele_vinduet(monkeypatch):
         8_000_000,
         barn,
     )
-    assert plan.active and plan.disable_indexes
+    assert plan.active and not plan.disable_indexes
 
 
 def test_trinkoersler_arver_indeksportens_tags_fra_koerslen(monkeypatch):

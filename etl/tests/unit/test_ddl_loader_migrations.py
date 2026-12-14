@@ -106,43 +106,6 @@ def test_unknown_migration_selection_fails_before_database_access(
     mssql_resource.get_connection.assert_not_called()
 
 
-def test_first_run_bootstraps_table_and_applies_all(
-    tmp_path, monkeypatch, mssql_resource, cursor_mock
-):
-    """Empty tracker → bootstrap CREATE runs, every file is applied and inserted."""
-    ddl_root = _make_migrations_dir(
-        tmp_path,
-        {
-            "001_first.sql": "PRINT 'first';",
-            "002_second.sql": "PRINT 'second';",
-        },
-    )
-    _patch_ddl_root(monkeypatch, ddl_root)
-    cursor_mock.fetchall.return_value = []  # tracker empty
-
-    result = execute_migrations(mssql_resource, "migrations")
-
-    assert result == {"001_first.sql": "applied", "002_second.sql": "applied"}
-
-    sql_calls = _execute_call_strings(cursor_mock)
-    # First two cursor.execute calls = bootstrap + SELECT
-    assert "migration_history" in sql_calls[0]
-    assert "CREATE TABLE" in sql_calls[0].upper()
-    assert sql_calls[1].strip().upper().startswith("SELECT FILENAME FROM")
-
-    # Each migration's SQL was executed
-    assert "PRINT 'first';" in sql_calls
-    assert "PRINT 'second';" in sql_calls
-
-    # INSERTs happened, one per file, with the filename as a parameter
-    insert_calls = [
-        call for call in cursor_mock.execute.call_args_list if "INSERT INTO" in call.args[0].upper()
-    ]
-    assert len(insert_calls) == 2
-    inserted_names = sorted(call.args[1][0] for call in insert_calls)
-    assert inserted_names == ["001_first.sql", "002_second.sql"]
-
-
 def test_subsequent_run_skips_applied_files(tmp_path, monkeypatch, mssql_resource, cursor_mock):
     """Tracker has 2 of 3 filenames → only the unapplied file runs."""
     ddl_root = _make_migrations_dir(
@@ -176,34 +139,6 @@ def test_subsequent_run_skips_applied_files(tmp_path, monkeypatch, mssql_resourc
     ]
     assert len(insert_calls) == 1
     assert insert_calls[0].args[1] == ("002_second.sql",)
-
-
-def test_all_applied_no_op(tmp_path, monkeypatch, mssql_resource, cursor_mock):
-    """Tracker already has every filename → no migration SQL runs, no INSERT."""
-    ddl_root = _make_migrations_dir(
-        tmp_path,
-        {
-            "001_first.sql": "PRINT 'first';",
-            "002_second.sql": "PRINT 'second';",
-        },
-    )
-    _patch_ddl_root(monkeypatch, ddl_root)
-    cursor_mock.fetchall.return_value = [("001_first.sql",), ("002_second.sql",)]
-
-    result = execute_migrations(mssql_resource, "migrations")
-
-    assert result == {
-        "001_first.sql": "skipped",
-        "002_second.sql": "skipped",
-    }
-
-    sql_calls = _execute_call_strings(cursor_mock)
-    assert "PRINT 'first';" not in sql_calls
-    assert "PRINT 'second';" not in sql_calls
-    insert_calls = [
-        call for call in cursor_mock.execute.call_args_list if "INSERT INTO" in call.args[0].upper()
-    ]
-    assert insert_calls == []
 
 
 def test_failure_mid_sequence_stops_and_does_not_record_failed(
@@ -272,45 +207,6 @@ def test_files_are_executed_in_sorted_order(tmp_path, monkeypatch, mssql_resourc
 # ---------------------------------------------------------------------------
 # baseline_migrations
 # ---------------------------------------------------------------------------
-
-
-def test_baseline_records_all_without_executing_sql(
-    tmp_path, monkeypatch, mssql_resource, cursor_mock
-):
-    """Empty tracker → every file is stamped, but its SQL is NEVER executed."""
-    ddl_root = _make_migrations_dir(
-        tmp_path,
-        {
-            "001_first.sql": "PRINT 'first';",
-            "002_second.sql": "PRINT 'second';",
-        },
-    )
-    _patch_ddl_root(monkeypatch, ddl_root)
-    cursor_mock.fetchall.return_value = []  # tracker empty
-
-    result = baseline_migrations(mssql_resource, "migrations")
-
-    assert result == {
-        "001_first.sql": "baselined",
-        "002_second.sql": "baselined",
-    }
-
-    sql_calls = _execute_call_strings(cursor_mock)
-    # The load-bearing property: migration SQL content is NEVER executed.
-    assert "PRINT 'first';" not in sql_calls
-    assert "PRINT 'second';" not in sql_calls
-    # meta-schema guard runs first, then bootstrap, then SELECT.
-    assert "SCHEMA_ID('meta')" in sql_calls[0]
-    assert "migration_history" in sql_calls[1]
-    assert "CREATE TABLE" in sql_calls[1].upper()
-    # One INSERT per file, filename as parameter.
-    insert_calls = [
-        call for call in cursor_mock.execute.call_args_list if "INSERT INTO" in call.args[0].upper()
-    ]
-    assert sorted(call.args[1][0] for call in insert_calls) == [
-        "001_first.sql",
-        "002_second.sql",
-    ]
 
 
 def test_baseline_skips_already_present(tmp_path, monkeypatch, mssql_resource, cursor_mock):

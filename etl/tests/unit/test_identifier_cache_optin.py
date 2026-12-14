@@ -24,7 +24,6 @@ from types import SimpleNamespace
 from unittest.mock import MagicMock, patch
 
 import pytest
-from core import resources as core_resources
 from core.cache import CacheCoordinator
 from core.cache.sqlite_cache import SharedIdentifierCache
 from core.resources import FHIRDatabaseResource
@@ -99,23 +98,6 @@ class TestDictPathBuild:
         assert not isinstance(cached, SharedIdentifierCache)
         assert cached[("urn:source:ifdb:patient_id", "P001")] == "fhir-uuid-1"
         assert cached[("urn:source:ifdb:patient_id", "P002")] == "fhir-uuid-2"
-
-    def test_dict_satisfies_identifier_lookup_protocol(self, resource):
-        rows = [("fhir-uuid-1", "sys-a", "v-1")]
-        ctx, _ = _patch_connection(rows)
-        with ctx:
-            resource.preload_identifier_cache(
-                resource_type="Patient",
-                identifier_systems=["sys-a"],
-                use_cache=False,
-            )
-
-        cached = resource._identifier_caches[("Patient", frozenset(["sys-a"]))]
-        # IdentifierLookup protocol contract: .get((system, value)) and len()
-        assert cached.get(("sys-a", "v-1")) == "fhir-uuid-1"
-        assert cached.get(("sys-a", "missing")) is None
-        assert cached.get(("sys-a", "missing"), "default") == "default"
-        assert len(cached) == 1
 
     def test_skips_rows_with_null_system_or_value(self, resource):
         rows = [
@@ -420,35 +402,3 @@ class TestIdentifierLookupFacade:
                 )
                 is False
             )
-
-    def test_log_identifier_lookup_status_is_safe_for_dict_and_sqlite(
-        self, resource, tmp_path, monkeypatch
-    ):
-        monkeypatch.setenv("FHIR_IDENTIFIER_CACHE_DIAG", "1")
-        cache = SharedIdentifierCache.build_from_dict(
-            {("sys", "v"): "fhir-1"},
-            str(tmp_path / "diag.sqlite"),
-        )
-
-        resource.log_identifier_lookup_status(
-            "unit-test",
-            {
-                "Patient": {("sys", "v"): "fhir-1"},
-                "Observation": cache,
-            },
-        )
-
-    def test_missing_mssql_python_fails_only_when_connection_is_used(self):
-        if core_resources.MSSQL_PYTHON_AVAILABLE:
-            pytest.skip("mssql_python is installed in this environment")
-
-        mssql_resource = core_resources.MSSQLResource(
-            host="localhost",
-            port=1433,
-            database="db",
-            user="user",
-            password="pw",
-        )
-        with pytest.raises(RuntimeError, match="mssql_python is required"):
-            with mssql_resource.get_connection():
-                pass

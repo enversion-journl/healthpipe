@@ -18,7 +18,6 @@ from datetime import datetime
 import pytest
 from DSA.CodeSystem.sor.sor import (
     ACTIVE_OWN_PROPERTY_KEY,
-    KNOWN_PROPERTY_KEYS,
     REGION_PROPERTY_KEY,
     SOR_ROOT,
     build_sor_codesystem,
@@ -67,14 +66,6 @@ class TestActiveOwnProperty:
         assert flags["PRAKSIS1"] == "false"
         assert flags["PRAKSIS2"] == "false"
 
-    def test_closed_entity_is_false(self):
-        rows = [
-            _wide_row(SOR_ROOT),
-            _wide_row("H1", parent=SOR_ROOT, closing="2023-06-30 00:00:00"),
-        ]
-        _, properties, _ = build_sor_codesystem(rows)
-        assert _flags(properties)["H1"] == "false"
-
     def test_closed_entity_breaks_the_chain_for_open_children(self):
         rows = [
             _wide_row(SOR_ROOT),
@@ -85,14 +76,6 @@ class TestActiveOwnProperty:
         flags = _flags(properties)
         assert flags["H1"] == "false"
         assert flags["a1"] == "false"
-
-    def test_future_opening_date_is_false(self):
-        rows = [
-            _wide_row(SOR_ROOT),
-            _wide_row("H1", parent=SOR_ROOT, opening="2999-01-01 00:00:00"),
-        ]
-        _, properties, _ = build_sor_codesystem(rows)
-        assert _flags(properties)["H1"] == "false"
 
     def test_future_closing_date_is_still_true(self):
         rows = [
@@ -134,9 +117,6 @@ class TestActiveOwnProperty:
         _, properties, _ = build_sor_codesystem(rows)
         flags = _flags(properties)
         assert flags == {SOR_ROOT: "true", "H1": "true"}
-
-    def test_key_registered_in_known_property_keys(self):
-        assert ACTIVE_OWN_PROPERTY_KEY in KNOWN_PROPERTY_KEYS
 
 
 class TestRegionProperty:

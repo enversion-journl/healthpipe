@@ -28,7 +28,7 @@ import subprocess
 from pathlib import Path
 
 import pytest
-from DSA.FHIR.utils.ifdb.xml_aktivitetsresultat import (
+from DSI.oracle.ifdb_xml.aktivitetsresultat_parser import (
     parse_aktivitetsresultat_xml,
 )
 

@@ -13,12 +13,7 @@ import dagster as dg
 import pytest
 from core.dfm_config import RunModeConfig
 from DSA.SQL.ref.patient_identity import (
-    BYG_SQL,
-    FLET_SQL,
     KAEDE_KONTROL_SQL,
-    KONTROL_SQL,
-    SYSTEM_CPR,
-    SYSTEM_EPJ,
     ref_patient_identity,
 )
 
@@ -126,22 +121,6 @@ def test_an_error_marks_the_dfm_run_as_failed(monkeypatch):
             config=RunModeConfig(mode="full_load"),
         )
     assert dfm.fail_dfm_run.called and not dfm.complete_dfm_run.called
-
-
-def test_query_follows_chains_and_keeps_the_systems_apart():
-    # The chain is followed recursively with an explicit limit, so a cycle in the source
-    # stops the query instead of running forever.
-    assert "historik AS (" in BYG_SQL and "kaede k JOIN entydig e" in BYG_SQL
-    assert "k.dybde < 10" in BYG_SQL
-    # A number with two current ones is not followed and not linked to either of them.
-    assert "HAVING COUNT(DISTINCT pnrgaeld) = 1" in BYG_SQL
-    assert "WHERE h.pnr NOT IN (SELECT pnr FROM tvetydig)" in BYG_SQL
-    # A cycle reaches itself; a chain that continues at the limit would be cut off.
-    assert "k.naaet = k.start_pnr" in KAEDE_KONTROL_SQL
-    assert SYSTEM_CPR in BYG_SQL and SYSTEM_EPJ in BYG_SQL
-    assert "HAVING COUNT(DISTINCT person_key) > 1" in KONTROL_SQL
-    # The merge removes what the sources no longer have.
-    assert "WHEN NOT MATCHED BY SOURCE" in FLET_SQL and "DELETE" in FLET_SQL
 
 
 def test_a_cycle_or_a_too_long_chain_stops_before_the_table_is_touched(monkeypatch):

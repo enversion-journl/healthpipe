@@ -20,45 +20,38 @@ dso_lineage:
     omnummerering af F_ID opdaterer den samme række. Markører uden F_ID danner
     intet udredningsforløb, så en borger, der kun har sådanne markører, findes
     ikke her, men i fct.UdredningsretMarkoer.
-  Privacy: >
-    CPR opløses til dw_ek_Borger i staging og forlader aldrig staging-laget.
-    Rå CPR findes kun i arc.udredningsret_mont, som aldrig synkroniseres til DSO.
-    Hashet CPR gør det derimod: arkivets helbredsforloeb_noegle er en SHA2_256
-    over CPR, og clean_code_Udredningsforloeb bærer det digest ordret, så den
-    kolonne er et genberegneligt, stabilt pseudonym. Den er derfor holdt ude af
-    DSO-synkroniseringen (exclude_columns, beslutning U18) og står NULL på DSO —
-    både her og på dim.Udredningsforloeb. På DSA er den fortsat
-    forretningsnøglen. clean_code_UdredningsretMarkoer er ikke berørt:
-    markoer_noegle er en ny hash AF helbredsforløbsnøglen, ikke nøglen selv.
+  Privacy: "CPR-nummeret erstattes af dw_ek_Borger og er ikke at finde på DSO. Hashværdien af CPR-nummeret er derimod et stabilt pseudonym; derfor synkroniseres clean_code_Udredningsforloeb ikke til DSO og står tom dér, både her og på dim.Udredningsforloeb."
 
   SourceSystems:
     - sds_udredningsret: [LPR_Udredningsret.UdredningsretMont]
 
   Columns:
-    dw_ek_Udredningsforloeb: { Type: PK, DataType: INT, FK-Target: dim.Udredningsforloeb, Description: "Entitetsnøgle fra map.Udredningsforloeb — delt PK med transaktionsdimensionen dim.Udredningsforloeb." }
-    clean_code_Udredningsforloeb: { DataType: VARCHAR(100), Expr: "UDREDFORL_{helbredsforloeb_noegle}_{startdato uden bindestreger}_{loebenummer}", Description: "Forretningsnøgle på DSA. Bærer arkivets CPR-hash og synkroniseres derfor IKKE til DSO (exclude_columns, beslutning U18) — kolonnen står NULL dér." }
-    dw_ek_Helbredsforloeb: { DataType: INT, FK-None: true, Description: "Grupperingsnøgle mintet i map.Helbredsforloeb; ingen dimension. Samler forløbene under ét helbredsforløb og afgrænser retireringen af forsvundne forløb (spec afsnit 6)." }
+    dw_ek_Udredningsforloeb: { Type: PK, DataType: INT, FK-Target: dim.Udredningsforloeb, Description: "Nøgle til udredningsforløbet; samme nøgle som i dim.Udredningsforloeb." }
+    clean_code_Udredningsforloeb: { DataType: VARCHAR(100), Expr: "UDREDFORL_{helbredsforloeb_noegle}_{startdato uden bindestreger}_{loebenummer}", Description: "Forretningsnøgle, der identificerer forløbet entydigt. Bærer en hashværdi af CPR-nummeret og synkroniseres derfor ikke til DSO; kolonnen står tom dér." }
+    dw_ek_Helbredsforloeb: { DataType: INT, FK-None: true, Description: "Nøgle til helbredsforløbet; samler udredningsforløbene under ét helbredsforløb." }
     dw_ek_Borger: { Type: FK, DataType: INT, FK-Target: dim.Borger, Source: [sds_udredningsret.LPR_Udredningsret.UdredningsretMont.CPR], Description: "CPR opløses i staging mod dim.Borger (fallback tidligere_cpr) og lagres aldrig; -1 ukendt CPR, -2 strukturelt tomt CPR." }
     dw_ek_Organisation_forloeb: { Type: FK, DataType: INT, FK-Target: dim.Organisation, Source: [sds_udredningsret.LPR_Udredningsret.UdredningsretMont.ANSVARLIG_ENHED_FORLOB], Description: "SOR-koden for forløbets ansvarlige enhed, opslået direkte mod dim.Organisation.kode; blank og uden match giver -1." }
     dw_ek_Organisation_kontakt: { Type: FK, DataType: INT, FK-Target: dim.Organisation, Source: [sds_udredningsret.LPR_Udredningsret.UdredningsretMont.ANSVARLIG_ENHED_KONTAKT], Description: "SOR-koden for den kontaktansvarlige enhed; blank og uden match giver -1." }
-    dw_ek_UdredningsretKlassifikation: { Type: FK, DataType: INT, FK-Target: dim.UdredningsretKlassifikation, Description: "Den primære analysedimension — hashet clean_code over de otte indikatorattributter, materialiseret i staging." }
-    dw_ek_Dato_start: { Type: FK, DataType: INT, FK-Target: dim.Dato, Source: [sds_udredningsret.LPR_Udredningsret.UdredningsretMont.FORLOEBSMARKOER_DATO], Description: "Startmarkørens dato: tidligste henvist-markør, ellers forløbets tidligste markør (beslutning U4)." }
-    dw_ek_Dato_slut: { Type: FK, DataType: INT, FK-Target: dim.Dato, Source: [sds_udredningsret.LPR_Udredningsret.UdredningsretMont.FORLOEBSMARKOER_DATO], Description: "Slutmarkørens dato; åbne og afbrudte forløb får BLANK-sentinel 99999998, ikke UKENDT (beslutning U2)." }
+    dw_ek_UdredningsretKlassifikation: { Type: FK, DataType: INT, FK-Target: dim.UdredningsretKlassifikation, Description: "Nøgle til forløbets klassifikation i dim.UdredningsretKlassifikation, den primære analysedimension." }
+    dw_ek_Dato_start: { Type: FK, DataType: INT, FK-Target: dim.Dato, Source: [sds_udredningsret.LPR_Udredningsret.UdredningsretMont.FORLOEBSMARKOER_DATO], Description: "Startmarkørens dato: tidligste henvist-markør, ellers forløbets tidligste markør." }
+    dw_ek_Dato_slut: { Type: FK, DataType: INT, FK-Target: dim.Dato, Source: [sds_udredningsret.LPR_Udredningsret.UdredningsretMont.FORLOEBSMARKOER_DATO], Description: "Slutmarkørens dato; åbne og afbrudte forløb får 99999998 (tom dato) og ikke ukendt." }
     dw_ek_Dato_opgoerelse: { Type: FK, DataType: INT, FK-Target: dim.Dato, Source: [sds_udredningsret.LPR_Udredningsret.UdredningsretMont.OPGPER], Description: "Opgørelseskvartalets første dag ('2K26' giver 2026-04-01); andet format giver BLANK-sentinel." }
 
-    udredningstid_dage: { Type: Measure, DataType: INT, Source: [sds_udredningsret.LPR_Udredningsret.UdredningsretMont.H], Description: "Leverancens egen udredningstid i dage, kun båret når indgaar_i_indikator = 1 (beslutning U2) — ellers NULL." }
-    indgaar_i_indikator: { DataType: BIT, Expr: "1 når forløbet har både en henvist-markør og en ikke-henvist markør med MRK_H = '1' — leverancens egen indikatorafgrænsning." }
-    overholdt: { DataType: BIT, Source: [sds_udredningsret.LPR_Udredningsret.UdredningsretMont.MRK_ST_L], Expr: "'1' giver 1, '0' giver 0, blank giver NULL." }
-    inden_30_dage: { DataType: BIT, Source: [sds_udredningsret.LPR_Udredningsret.UdredningsretMont.MRK_ST_H], Expr: "'1' giver 1, '0' giver 0, blank giver NULL." }
+    udredningstid_dage: { Type: Measure, DataType: INT, Source: [sds_udredningsret.LPR_Udredningsret.UdredningsretMont.H], Description: "Leverancens egen udredningstid i dage; kun udfyldt, når indgaar_i_indikator = 1." }
+    indgaar_i_indikator: { DataType: BIT, Expr: "1 når forløbet har både en henvist-markør og en ikke-henvist markør med MRK_H = '1' — leverancens egen indikatorafgrænsning.", Description: "1 hvis forløbet indgår i leverancens indikator for udredningsretten, ellers 0." }
+    overholdt: { DataType: BIT, Source: [sds_udredningsret.LPR_Udredningsret.UdredningsretMont.MRK_ST_L], Expr: "'1' giver 1, '0' giver 0, blank giver NULL.", Description: "1 hvis udredningsretten er overholdt, 0 hvis den ikke er; tom, hvis forløbet ikke er opgjort." }
+    inden_30_dage: { DataType: BIT, Source: [sds_udredningsret.LPR_Udredningsret.UdredningsretMont.MRK_ST_H], Expr: "'1' giver 1, '0' giver 0, blank giver NULL.", Description: "1 hvis udredningen er sket inden for 30 dage, 0 hvis ikke; tom, hvis forløbet ikke er opgjort." }
     alder_ved_henvisning: { DataType: SMALLINT, Source: [sds_udredningsret.LPR_Udredningsret.UdredningsretMont.ALDER], Description: "Leverancens aldersfelt på attributmarkøren; ikke-numerisk værdi giver NULL." }
     aktionsdiagnose_kode: { DataType: NVARCHAR(20), Source: [sds_udredningsret.LPR_Udredningsret.UdredningsretMont.C_ADIAG], Description: "Degenereret attribut — gentaget fra dim.Udredningsforloeb, så en diagnosefiltrering ikke kræver join." }
     diagnosekontakt_uuid: { DataType: NVARCHAR(36), Source: [sds_udredningsret.LPR_Udredningsret.UdredningsretMont.C_ADIAG_KONTAKT], Description: "Degenereret attribut: kontakten aktionsdiagnosen er registreret på." }
     helbredsforloeb_id: { DataType: NVARCHAR(50), Source: [sds_udredningsret.LPR_Udredningsret.UdredningsretMont.DW_EK_HelbredsForloeb], Description: "SDS' egen surrogatnøgle som senest leveret — degenereret attribut, aldrig en nøgle (omnummereret ved kilden)." }
-    antal_markoerer: { Type: Measure, DataType: INT, Source: [sds_udredningsret.LPR_Udredningsret.UdredningsretMont.FORLOEBSMARKOER], Expr: "COUNT over forløbets levende markørrækker i arkivet efter dubletreduktion (beslutning U6)." }
-    antal_udredningsplaner: { Type: Measure, DataType: INT, Source: [sds_udredningsret.LPR_Udredningsret.UdredningsretMont.FORLOEBSMARKOER], Expr: "Antal af forløbets markører i gruppen udredningsplan." }
-    antal_afbrydelser: { Type: Measure, DataType: INT, Source: [sds_udredningsret.LPR_Udredningsret.UdredningsretMont.FORLOEBSMARKOER], Expr: "Antal af forløbets markører i gruppen afbrudt." }
-    dw_haendelsestidspunkt: { DataType: DATETIME2, Source: [sds_udredningsret.LPR_Udredningsret.UdredningsretMont.FORLOEBSMARKOER_DATO], Expr: "Startmarkørens dato som tidsstempel — forløbets hændelsestidspunkt." }
-    dw_is_deleted: { DataType: BIT, Expr: "1 når forløbet ikke længere dannes af leverancens levende markører — retireres, aldrig slettes, og genoplives når clean_code'en dukker op igen (spec afsnit 6)." }
+    antal_markoerer: { Type: Measure, DataType: INT, Source: [sds_udredningsret.LPR_Udredningsret.UdredningsretMont.FORLOEBSMARKOER], Expr: "COUNT over forløbets markørrækker efter fjernelse af dubletter.", Description: "Antal markører i forløbet." }
+    antal_udredningsplaner: { Type: Measure, DataType: INT, Source: [sds_udredningsret.LPR_Udredningsret.UdredningsretMont.FORLOEBSMARKOER], Expr: "Antal af forløbets markører i gruppen udredningsplan.", Description: "Antal udredningsplaner i forløbet." }
+    antal_afbrydelser: { Type: Measure, DataType: INT, Source: [sds_udredningsret.LPR_Udredningsret.UdredningsretMont.FORLOEBSMARKOER], Expr: "Antal af forløbets markører i gruppen afbrudt.", Description: "Antal afbrydelser i forløbet." }
+    dw_haendelsestidspunkt: { DataType: DATETIME2, Source: [sds_udredningsret.LPR_Udredningsret.UdredningsretMont.FORLOEBSMARKOER_DATO], Expr: "Startmarkørens dato som tidsstempel — forløbets hændelsestidspunkt.", Description: "Datoen på forløbets startmarkør." }
+    dw_sk_Borger: { Type: FK, DataType: INT, FK-Target: dim.Borger, Expr: "dim.Borger.dw_sk_Borger for den levende version, hvor dw_valid_from <= dw_haendelsestidspunkt < dw_valid_to; dw_ek_Borger -1 og -2 føres uændret over", Description: "Den version af borgeren (adresse m.m.), der gjaldt ved forløbets start. -1 når borgeren eller en gældende version ikke findes, eller når dw_haendelsestidspunkt mangler. -2 fra dw_ek_Borger står uændret." }
+    populationsansvar: { DataType: NVARCHAR(50), Expr: "dim.Borger.populationsansvar for den version, dw_sk_Borger peger på; NULL når dw_sk_Borger ikke peger på en version", Description: "Sygehuset med populationsansvar fra den version af borgeren, dw_sk_Borger peger på. NULL når der ikke er en gældende version, eller når versionen ikke har noget populationsansvar." }
+    dw_is_deleted: { DataType: BIT, Expr: "1 når forløbet ikke længere dannes af leverancens markører; rækken slettes aldrig og genoplives, når forløbet vender tilbage.", Description: "1 hvis forløbet ikke længere indgår i leverancen, ellers 0; rækken slettes aldrig." }
   Notes:
-    - "Transaktionsdimension: dw_ek_Udredningsforloeb er en delt nøgle med dim.Udredningsforloeb (begge sourced fra map.Udredningsforloeb via clean_code_Udredningsforloeb) — derfor ingen separat dimensionsnøgle."
+    - "Transaktionsdimension: dw_ek_Udredningsforloeb er en delt nøgle med dim.Udredningsforloeb, så der ikke er en separat dimensionsnøgle."
     - "Kontroltotal i fact-asset'et: levende fact-rækker og SUM(indgaar_i_indikator) sammenholdes med hele arkivet grupperet på (helbredsforloeb_noegle, F_ID) — afvigelse fejler kørslen."

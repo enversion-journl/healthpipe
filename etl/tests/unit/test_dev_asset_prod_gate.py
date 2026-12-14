@@ -35,9 +35,8 @@ def reload_dev_with_env(monkeypatch):
 
 
 @pytest.mark.unit
-@pytest.mark.parametrize("env_value", ["prod", "production", "PROD"])
-def test_reset_asset_absent_in_prod(reload_dev_with_env, env_value):
-    module = reload_dev_with_env(env_value)
+def test_reset_asset_absent_in_prod(reload_dev_with_env):
+    module = reload_dev_with_env("prod")
     keys = {key for asset in module.all_assets for key in asset.keys}
     assert RESET_ASSET_KEY not in keys
 

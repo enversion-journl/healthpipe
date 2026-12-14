@@ -21,7 +21,7 @@ from contextlib import contextmanager, nullcontext
 from unittest.mock import MagicMock, call, patch
 
 import pytest
-from core.fhir.direct_upsert import _BATCH_MAX_RETRIES
+from core.fhir.direct_upsert import _BATCH_MAX_RETRIES, _BATCH_RETRY_BACKOFFS
 from core.resources import FHIRDatabaseResource
 from fhir.resources.R4B.patient import Patient
 
@@ -350,15 +350,14 @@ class TestBatchUpsertResourcesFallback:
             patch("core.resources.dg.get_dagster_logger", return_value=MagicMock()),
             patch("core.fhir.direct_upsert.time.sleep"),
         ):
-            successes, failures, failed_ids = resource.batch_upsert_resources(
+            result = resource.batch_upsert_resources(
                 resources=[patient],
                 resource_type="Patient",
                 batch_size=500,
             )
 
-        assert successes == 1
-        assert failures == 0
-        assert failed_ids == []
+        assert tuple(result) == (1, 0, [])
+        assert result.recovered == 1
         assert patient.id == "existing-pat"
         lookup_call = cursor.execute.call_args_list[-2]
         assert "'urn:source:ifdb:patient_id'" in lookup_call.args[0]
@@ -439,7 +438,7 @@ class TestBatchUpsertResourceDictsFallback:
         assert failed_ids == []
         assert cursor.executemany.call_count == 1 + _BATCH_MAX_RETRIES
         connection.rollback.assert_not_called()
-        assert mock_sleep.call_count == _BATCH_MAX_RETRIES
+        assert mock_sleep.call_args_list == [call(delay) for delay in _BATCH_RETRY_BACKOFFS]
         # 1 x SELECT max(txid) + 2 x fallback inserts
         assert cursor.execute.call_count == 3
         assert connection.commit.call_count == 2
@@ -616,15 +615,14 @@ class TestBatchUpsertResourceDictsFallback:
             patch("core.resources.dg.get_dagster_logger", return_value=MagicMock()),
             patch("core.fhir.direct_upsert.time.sleep"),
         ):
-            successes, failures, failed_ids = resource.batch_upsert_resource_dicts(
+            result = resource.batch_upsert_resource_dicts(
                 resource_dicts=rows,
                 resource_type="Observation",
                 batch_size=500,
             )
 
-        assert successes == 1
-        assert failures == 0
-        assert failed_ids == []
+        assert tuple(result) == (1, 0, [])
+        assert result.recovered == 1
         assert rows[0][1]["id"] == "existing-obs"
         lookup_call = cursor.execute.call_args_list[-2]
         assert "'urn:source:ifdb:observation_id'" in lookup_call.args[0]
@@ -634,30 +632,6 @@ class TestBatchUpsertResourceDictsFallback:
         assert retry_call.args[1][0] == "existing-obs"
         assert '"existing-obs"' in retry_call.args[1][2]
         assert connection.commit.call_count == 2
-
-    def test_backoff_delays_match_configured_values(self) -> None:
-        resource = _build_resource()
-        connection, cursor = _build_connection_and_cursor()
-
-        cursor.executemany.side_effect = RuntimeError("persistent failure")
-
-        with (
-            patch("core.resources.BATCH_UPSERT_FALLBACK_ERROR", RuntimeError),
-            patch.object(
-                FHIRDatabaseResource,
-                "get_connection",
-                return_value=_connection_ctx(connection),
-            ),
-            patch("core.resources.dg.get_dagster_logger", return_value=MagicMock()),
-            patch("core.fhir.direct_upsert.time.sleep") as mock_sleep,
-        ):
-            resource.batch_upsert_resource_dicts(
-                resource_dicts=_sample_dict_resources(),
-                resource_type="Observation",
-                batch_size=500,
-            )
-
-        assert mock_sleep.call_args_list == [call(0.5), call(1.0)]
 
 
 _CPR = "0101011234"
@@ -940,54 +914,6 @@ class TestUniqueViolationRecoveryPolicy:
             patch("core.resources.dg.get_dagster_logger", return_value=logger or MagicMock()),
             patch("core.fhir.direct_upsert.time.sleep"),
         )
-
-    def test_object_path_counts_recovered_row(self) -> None:
-        resource = _build_resource()
-        connection, cursor = _build_connection_and_cursor()
-        cursor.executemany.side_effect = RuntimeError("simulated db batch failure")
-        # SELECT max(txid); insert kolliderer; opslag finder én række; re-upsert lykkes.
-        cursor.execute.side_effect = [None, self._unique_violation(), None, None]
-        cursor.fetchall.return_value = [("existing-pat",)]
-
-        p1, p2, p3, p4 = self._patches(connection)
-        with p1, p2, p3, p4:
-            result = resource.batch_upsert_resources(
-                resources=[_sample_patient_with_identifier()],
-                resource_type="Patient",
-                batch_size=500,
-            )
-
-        assert tuple(result) == (1, 0, [])
-        assert result.recovered == 1
-
-    def test_dict_path_counts_recovered_row(self) -> None:
-        resource = _build_resource()
-        connection, cursor = _build_connection_and_cursor()
-        cursor.executemany.side_effect = RuntimeError("simulated db batch failure")
-        cursor.execute.side_effect = [None, self._unique_violation(), None, None]
-        cursor.fetchall.return_value = [("existing-obs",)]
-        rows = [
-            (
-                "incoming-obs",
-                {
-                    "resourceType": "Observation",
-                    "id": "incoming-obs",
-                    "identifier": [{"system": "urn:source:ifdb:observation_id", "value": "OBS-1"}],
-                },
-            )
-        ]
-
-        p1, p2, p3, p4 = self._patches(connection)
-        with p1, p2, p3, p4:
-            result = resource.batch_upsert_resource_dicts(
-                resource_dicts=rows,
-                resource_type="Observation",
-                batch_size=500,
-            )
-
-        assert tuple(result) == (1, 0, [])
-        assert result.recovered == 1
-        assert rows[0][1]["id"] == "existing-obs"
 
     def test_recovered_is_zero_when_nothing_collides(self) -> None:
         resource = _build_resource()

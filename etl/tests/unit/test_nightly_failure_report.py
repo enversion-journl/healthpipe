@@ -96,29 +96,26 @@ class TestTruncateTrace:
 
 @pytest.mark.unit
 class TestResolveDeploymentEnv:
-    def test_development_location_is_dev(self, monkeypatch):
+    @pytest.mark.parametrize(
+        ("location", "postfix", "expected"),
+        [
+            ("development", None, "dev"),
+            (None, "release-1-2-3", "qa"),
+            (None, "main-1-2-3", "prod"),
+            (None, "feature-jira-123-fix", None),
+        ],
+    )
+    def test_environment_from_location_or_postfix(self, monkeypatch, location, postfix, expected):
         monkeypatch.delenv("NIGHTLY_REPORT_ENV", raising=False)
-        monkeypatch.setenv("DAGSTER_CODE_LOCATION_NAME", "development")
-        monkeypatch.delenv("DAGSTER_BRANCH_POSTFIX", raising=False)
-        assert resolve_deployment_env() == "dev"
-
-    def test_release_postfix_is_qa(self, monkeypatch):
-        monkeypatch.delenv("NIGHTLY_REPORT_ENV", raising=False)
-        monkeypatch.delenv("DAGSTER_CODE_LOCATION_NAME", raising=False)
-        monkeypatch.setenv("DAGSTER_BRANCH_POSTFIX", "release-1-2-3")
-        assert resolve_deployment_env() == "qa"
-
-    def test_main_postfix_is_prod(self, monkeypatch):
-        monkeypatch.delenv("NIGHTLY_REPORT_ENV", raising=False)
-        monkeypatch.delenv("DAGSTER_CODE_LOCATION_NAME", raising=False)
-        monkeypatch.setenv("DAGSTER_BRANCH_POSTFIX", "main-1-2-3")
-        assert resolve_deployment_env() == "prod"
-
-    def test_feature_postfix_is_none(self, monkeypatch):
-        monkeypatch.delenv("NIGHTLY_REPORT_ENV", raising=False)
-        monkeypatch.delenv("DAGSTER_CODE_LOCATION_NAME", raising=False)
-        monkeypatch.setenv("DAGSTER_BRANCH_POSTFIX", "feature-jira-123-fix")
-        assert resolve_deployment_env() is None
+        for name, value in (
+            ("DAGSTER_CODE_LOCATION_NAME", location),
+            ("DAGSTER_BRANCH_POSTFIX", postfix),
+        ):
+            if value is None:
+                monkeypatch.delenv(name, raising=False)
+            else:
+                monkeypatch.setenv(name, value)
+        assert resolve_deployment_env() == expected
 
     def test_override_wins(self, monkeypatch):
         monkeypatch.setenv("NIGHTLY_REPORT_ENV", "qa")
@@ -128,34 +125,31 @@ class TestResolveDeploymentEnv:
 
 @pytest.mark.unit
 class TestIsAutomationRun:
-    def test_schedule_triggered_reported(self):
-        assert is_automation_run({"dagster/schedule_name": "ifdb_dfm_daily_schedule"})
-
-    def test_sensor_triggered_reported(self):
-        assert is_automation_run({"dagster/triggered_by": "dfm_base_job_success_sensor"})
-
-    def test_adhoc_run_not_reported(self):
-        assert not is_automation_run({"user": "analyst"})
-        assert not is_automation_run(None)
+    @pytest.mark.parametrize(
+        ("tags", "expected"),
+        [
+            ({"dagster/schedule_name": "ifdb_dfm_daily_schedule"}, True),
+            ({"dagster/triggered_by": "dfm_base_job_success_sensor"}, True),
+            ({"user": "analyst"}, False),
+            (None, False),
+        ],
+    )
+    def test_only_schedule_and_sensor_runs_are_reported(self, tags, expected):
+        assert is_automation_run(tags) is expected
 
 
 @pytest.mark.unit
 class TestReportDate:
-    def _dt(self, hour, minute=0):
+    @pytest.mark.parametrize(
+        ("hour", "minute", "expected"),
+        [(23, 0, "2026-07-11"), (5, 0, "2026-07-10"), (6, 59, "2026-07-10"), (7, 30, "2026-07-11")],
+    )
+    def test_run_files_for_the_next_morning_report(self, hour, minute, expected):
         from datetime import datetime
         from zoneinfo import ZoneInfo
 
-        return datetime(2026, 7, 10, hour, minute, tzinfo=ZoneInfo("Europe/Copenhagen"))
-
-    def test_late_evening_files_for_next_morning(self):
-        assert report_date(self._dt(23)) == "2026-07-11"
-
-    def test_early_morning_files_for_same_morning(self):
-        assert report_date(self._dt(5)) == "2026-07-10"
-        assert report_date(self._dt(6, 59)) == "2026-07-10"
-
-    def test_after_agent_deadline_rolls_to_next_morning(self):
-        assert report_date(self._dt(7, 30)) == "2026-07-11"
+        run_time = datetime(2026, 7, 10, hour, minute, tzinfo=ZoneInfo("Europe/Copenhagen"))
+        assert report_date(run_time) == expected
 
 
 class _Err:

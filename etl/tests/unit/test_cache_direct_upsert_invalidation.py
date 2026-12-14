@@ -8,7 +8,6 @@
 
 from __future__ import annotations
 
-import os
 from pathlib import Path
 from unittest.mock import MagicMock, patch
 
@@ -77,139 +76,65 @@ def _patch_connection():
     return patch.object(FHIRDatabaseResource, "get_connection", get_connection_mock)
 
 
-def test_batch_upsert_resources_invalidate_true_keeps_file_for_reopen(tmp_path: Path) -> None:
-    resource = _build_resource(tmp_path)
-    db_path = _seed_lookup(
-        tmp_path=tmp_path,
-        resource=resource,
-        resource_type="Patient",
-        system=_PATIENT_SYSTEM,
-        value=_PATIENT_VALUE,
-        fhir_id="patient-uuid-1",
-    )
-    reader = SqliteIdentifierCache(db_path)
+def _write_resources(resource: FHIRDatabaseResource, invalidate_cache: bool):
     payload = MagicMock()
     payload.id = None
     payload.json.return_value = '{"resourceType":"Patient"}'
-
     with _patch_connection():
-        successes, failures, _failed_ids = resource.batch_upsert_resources(
+        return resource.batch_upsert_resources(
             resources=[payload],
             resource_type="Patient",
             batch_size=100,
-            invalidate_cache=True,
+            invalidate_cache=invalidate_cache,
         )
 
-    assert successes == 1
-    assert failures == 0
-    reader.close()  # force lazy reopen path
-    assert os.path.exists(db_path)
-    assert reader.get((_PATIENT_SYSTEM, _PATIENT_VALUE)) == "patient-uuid-1"
-    assert (tmp_path / "patient.invalidated").exists()
 
-
-def test_batch_upsert_resources_invalidate_false_skips_marker(tmp_path: Path) -> None:
-    resource = _build_resource(tmp_path)
-    db_path = _seed_lookup(
-        tmp_path=tmp_path,
-        resource=resource,
-        resource_type="Patient",
-        system=_PATIENT_SYSTEM,
-        value=_PATIENT_VALUE,
-        fhir_id="patient-uuid-1",
-    )
-    payload = MagicMock()
-    payload.id = None
-    payload.json.return_value = '{"resourceType":"Patient"}'
-
-    with _patch_connection():
-        successes, failures, _failed_ids = resource.batch_upsert_resources(
-            resources=[payload],
-            resource_type="Patient",
-            batch_size=100,
-            invalidate_cache=False,
+def _write_resource_dicts(resource: FHIRDatabaseResource, invalidate_cache: bool):
+    resource_dicts = [("obs-1", {"resourceType": "Observation"})]
+    with (
+        patch.object(
+            FHIRDatabaseResource,
+            "_prepare_resource_dicts_for_upsert",
+            return_value=(resource_dicts, 0, []),
+        ),
+        patch.object(FHIRDatabaseResource, "_resolve_dict_upsert_workers", return_value=1),
+        patch.object(
+            FHIRDatabaseResource,
+            "_upsert_dicts_single_connection",
+            return_value=(1, 0, []),
+        ),
+    ):
+        return resource.batch_upsert_resource_dicts(
+            resource_dicts=resource_dicts,
+            resource_type="Observation",
+            invalidate_cache=invalidate_cache,
         )
 
-    assert successes == 1
-    assert failures == 0
-    assert os.path.exists(db_path)
-    assert not (tmp_path / "patient.invalidated").exists()
 
-
-def test_batch_upsert_resource_dicts_invalidate_true_keeps_file_for_reopen(
-    tmp_path: Path,
+@pytest.mark.parametrize("invalidate_cache", [True, False])
+@pytest.mark.parametrize(
+    ("writer", "resource_type", "system", "value"),
+    [
+        (_write_resources, "Patient", _PATIENT_SYSTEM, _PATIENT_VALUE),
+        (_write_resource_dicts, "Observation", _OBS_SYSTEM, _OBS_VALUE),
+    ],
+    ids=["resources", "resource_dicts"],
+)
+def test_successful_write_marks_cache_invalidated_only_when_asked(
+    tmp_path: Path, writer, resource_type, system, value, invalidate_cache
 ) -> None:
     resource = _build_resource(tmp_path)
-    db_path = _seed_lookup(
+    _seed_lookup(
         tmp_path=tmp_path,
         resource=resource,
-        resource_type="Observation",
-        system=_OBS_SYSTEM,
-        value=_OBS_VALUE,
-        fhir_id="observation-uuid-1",
+        resource_type=resource_type,
+        system=system,
+        value=value,
+        fhir_id=f"{resource_type.lower()}-uuid-1",
     )
-    reader = SqliteIdentifierCache(db_path)
-    resource_dicts = [("obs-1", {"resourceType": "Observation"})]
 
-    with (
-        patch.object(
-            FHIRDatabaseResource,
-            "_prepare_resource_dicts_for_upsert",
-            return_value=(resource_dicts, 0, []),
-        ),
-        patch.object(FHIRDatabaseResource, "_resolve_dict_upsert_workers", return_value=1),
-        patch.object(
-            FHIRDatabaseResource,
-            "_upsert_dicts_single_connection",
-            return_value=(1, 0, []),
-        ),
-    ):
-        successes, failures, _failed_ids = resource.batch_upsert_resource_dicts(
-            resource_dicts=resource_dicts,
-            resource_type="Observation",
-            invalidate_cache=True,
-        )
+    successes, failures, _failed_ids = writer(resource, invalidate_cache)
 
     assert successes == 1
     assert failures == 0
-    reader.close()  # force lazy reopen path
-    assert os.path.exists(db_path)
-    assert reader.get((_OBS_SYSTEM, _OBS_VALUE)) == "observation-uuid-1"
-    assert (tmp_path / "observation.invalidated").exists()
-
-
-def test_batch_upsert_resource_dicts_invalidate_false_skips_marker(tmp_path: Path) -> None:
-    resource = _build_resource(tmp_path)
-    db_path = _seed_lookup(
-        tmp_path=tmp_path,
-        resource=resource,
-        resource_type="Observation",
-        system=_OBS_SYSTEM,
-        value=_OBS_VALUE,
-        fhir_id="observation-uuid-1",
-    )
-    resource_dicts = [("obs-1", {"resourceType": "Observation"})]
-
-    with (
-        patch.object(
-            FHIRDatabaseResource,
-            "_prepare_resource_dicts_for_upsert",
-            return_value=(resource_dicts, 0, []),
-        ),
-        patch.object(FHIRDatabaseResource, "_resolve_dict_upsert_workers", return_value=1),
-        patch.object(
-            FHIRDatabaseResource,
-            "_upsert_dicts_single_connection",
-            return_value=(1, 0, []),
-        ),
-    ):
-        successes, failures, _failed_ids = resource.batch_upsert_resource_dicts(
-            resource_dicts=resource_dicts,
-            resource_type="Observation",
-            invalidate_cache=False,
-        )
-
-    assert successes == 1
-    assert failures == 0
-    assert os.path.exists(db_path)
-    assert not (tmp_path / "observation.invalidated").exists()
+    assert (tmp_path / f"{resource_type.lower()}.invalidated").exists() is invalidate_cache

@@ -363,3 +363,29 @@ BEGIN
     PRINT 'Oprettede fhir.SFI_datapoint_store_efterslaeb (holdetabel til efterslæbere)';
 END
 GO
+
+-- ============================================================================
+-- fhir.SFI_datapoint_store_genopbygning
+-- Ressourcelisten til en genopbygning af storen i portioner: hver kilderessource med storens
+-- partition for dens kildedato. Første portion fylder den, de næste læser deres skiver
+-- herfra, og den tømmes, når sidste skive er inde. Normalt tom.
+-- ============================================================================
+IF NOT EXISTS (
+    SELECT *
+    FROM sys.objects
+    WHERE object_id = OBJECT_ID(N'[fhir].[SFI_datapoint_store_genopbygning]') AND type = 'U'
+)
+BEGIN
+    CREATE TABLE [fhir].[SFI_datapoint_store_genopbygning] (
+        [partition_number] INT NOT NULL,
+        [source_resource] NVARCHAR(50) NOT NULL,
+        [source_resource_id] NVARCHAR(255) NOT NULL
+    ) ON [PRIMARY];
+
+    CREATE CLUSTERED INDEX [IX_FHIR_SFI_datapoint_store_genopbygning_partition_number]
+        ON [fhir].[SFI_datapoint_store_genopbygning] ([partition_number])
+        WITH (DATA_COMPRESSION = PAGE);
+
+    PRINT 'Oprettede fhir.SFI_datapoint_store_genopbygning (ressourceliste til genopbygning)';
+END
+GO

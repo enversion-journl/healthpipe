@@ -37,7 +37,6 @@ _PRODUCERS = [
 sof_condition_dfm = create_sof_dfm_asset(
     asset_name="sof_condition_dfm",
     config_key="condition_view",
-    checkpoint_resource="Condition",
     deps=_PRODUCERS,
 )
 
@@ -46,7 +45,6 @@ sof_condition_dfm = create_sof_dfm_asset(
 sof_condition_supplementary_code_dfm = create_sof_dfm_asset(
     asset_name="sof_condition_supplementary_code_dfm",
     config_key="condition_supplementary_code_view",
-    checkpoint_resource="Condition_SupplementaryCode",
     deps=["fhir_sof_infrastructure", "sof_condition_dfm"],
 )
 
@@ -55,7 +53,6 @@ sof_condition_supplementary_code_dfm = create_sof_dfm_asset(
 sof_condition_henvisning_dfm = create_sof_dfm_asset(
     asset_name="sof_condition_henvisning_dfm",
     config_key="condition_henvisning_view",
-    checkpoint_resource="Condition_henvisning",
     deps=["fhir_sof_infrastructure", "sof_condition_dfm"],
 )
 

@@ -890,6 +890,14 @@ class TestResolveFkTargetEgenskaber:
         result = _resolve_fk_target("DW_EK_Dato_Faktura", None, self._table_names())
         assert result == "dim.Dato"
 
+    def test_version_key_resolves_to_dimension(self):
+        result = _resolve_fk_target("dw_sk_Borger", None, self._table_names())
+        assert result == "dim.Borger"
+
+    def test_version_key_with_role_resolves_to_first_segment(self):
+        result = _resolve_fk_target("dw_sk_Borger_nuv", None, self._table_names())
+        assert result == "dim.Borger"
+
     def test_unresolved_egenskaber_when_dim_missing(self):
         result = _resolve_fk_target("DW_EK_BudgetEgenskaber", None, {"dim.Budget"})
         assert result == "dim.BudgetEgenskaber"
@@ -1420,6 +1428,31 @@ class TestFhirRelationships:
         targets = {r["target"] for r in fhir_rels}
         assert "fhir.Patient" in targets
         assert "fhir.Organization" in targets
+
+    def test_fhir_warehouse_keys_resolve_to_dimensions(self):
+        fhir_table = {
+            "id": "fhir.Encounter",
+            "name": "fhir.Encounter",
+            "type": "fhir",
+            "columns": [
+                {"name": "dw_ek_Borger", "fk": True, "fk_target": None},
+                {"name": "dw_sk_Borger", "fk": True, "fk_target": None},
+                {"name": "dw_ek_Organisation_henvist_til", "fk": True, "fk_target": None},
+                {"name": "dw_ek_Ukendt", "fk": True, "fk_target": None},
+            ],
+        }
+        all_tables = [
+            fhir_table,
+            {"id": "dim.Borger", "name": "dim.Borger", "type": "dim"},
+            {"id": "dim.Organisation", "name": "dim.Organisation", "type": "dim"},
+            {"id": "fhir.Encounter", "name": "fhir.Encounter", "type": "fhir"},
+        ]
+        rels = extract_relationships(fhir_table, all_tables)
+        assert {(r["key"], r["target"]) for r in rels} == {
+            ("dw_ek_Borger", "dim.Borger"),
+            ("dw_sk_Borger", "dim.Borger"),
+            ("dw_ek_Organisation_henvist_til", "dim.Organisation"),
+        }
 
     def test_patient_has_no_fhir_refs(self, all_tables):
         """Patient only has patient_id (self-ref) and ifdb_* columns — no outgoing refs."""

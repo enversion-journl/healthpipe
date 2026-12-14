@@ -110,20 +110,13 @@ def test_ext_er_indekseret_paa_den_noegle_merge_joiner_paa(arc, exc):
 
 
 @pytest.mark.parametrize(("arc", "exc"), _pairs(), ids=lambda v: getattr(v, "target_table", ""))
-def test_noeglekolonner_kan_indekseres(arc, exc):
-    """NVARCHAR(MAX) på en nøgle gør ext-indekset umuligt og MERGE'en langsom."""
+def test_noeglekolonner_kan_indekseres_og_er_not_null(arc, exc):
+    """En nøgle skal kunne indekseres (ikke MAX) og være NOT NULL af hensyn til PK og MERGE."""
     assert exc.column_types, f"{arc.target_table}: uden column_types bliver alt NVARCHAR(MAX)"
     for key in arc.merge_keys:
         typ = exc.column_types.get(key)
         assert typ is not None, f"{arc.target_table}: nøglen {key} mangler i column_types"
         assert "MAX" not in typ.upper(), f"{arc.target_table}.{key} er {typ}"
-
-
-@pytest.mark.parametrize(("arc", "exc"), _pairs(), ids=lambda v: getattr(v, "target_table", ""))
-def test_noeglekolonner_er_not_null(arc, exc):
-    """En nullable merge-nøgle gør både PK og MERGE-adfærd uforudsigelig."""
-    for key in arc.merge_keys:
-        typ = exc.column_types.get(key, "")
         assert "NOT NULL" in typ.upper(), f"{arc.target_table}.{key} er {typ!r}"
 
 

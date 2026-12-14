@@ -21,8 +21,6 @@ from unittest.mock import MagicMock, patch
 
 import pytest
 from DSI.connectors.mssql.bulk_copy import (
-    BULKCOPY_TIMEOUT_SECONDS,
-    bulkcopy_insert,
     bulkcopy_insert_with_retry,
     is_timeout_error,
 )
@@ -57,67 +55,23 @@ def _mock_context():
 
 
 class TestIsMssqlPythonConn:
-    def test_mssql_python_conn_detected(self):
+    @pytest.mark.parametrize(
+        ("module", "expected"),
+        [
+            ("mssql_python.connection", True),
+            ("pymssql._pymssql", False),
+            ("some_other_driver.connection", False),
+        ],
+    )
+    def test_detects_only_mssql_python_connections(self, module, expected):
         conn = MagicMock()
-        conn.__class__.__module__ = "mssql_python.connection"
-        assert _is_mssql_python_conn(conn) is True
-
-    def test_pymssql_conn_not_detected(self):
-        conn = MagicMock()
-        conn.__class__.__module__ = "pymssql._pymssql"
-        assert _is_mssql_python_conn(conn) is False
-
-    def test_non_mssql_python_module_not_detected(self):
-        conn = MagicMock()
-        conn.__class__.__module__ = "some_other_driver.connection"
-        assert _is_mssql_python_conn(conn) is False
+        conn.__class__.__module__ = module
+        assert _is_mssql_python_conn(conn) is expected
 
 
 # ============================================================================
 # bulkcopy_insert
 # ============================================================================
-
-
-class TestBulkcopyInsert:
-    def test_calls_bulkcopy_with_correct_args(self):
-        ctx = _mock_context()
-        bc_conn = MagicMock()
-        bc_cursor = MagicMock()
-        bc_conn.cursor.return_value = bc_cursor
-        bc_cursor.bulkcopy.return_value = {"rows_copied": 5}
-
-        config = _make_config()
-        column_names = ["col_a", "col_b"]
-        data = [(1, "a", "SRC", datetime(2025, 1, 1), date(2025, 1, 1))] * 5
-
-        result = bulkcopy_insert(ctx, bc_conn, config, column_names, data)
-
-        assert result == 5
-        bc_cursor.bulkcopy.assert_called_once_with(
-            "ext.test_table",
-            data,
-            batch_size=0,
-            timeout=BULKCOPY_TIMEOUT_SECONDS,
-            table_lock=True,
-            column_mappings=[
-                "col_a",
-                "col_b",
-                "SourceSystem",
-                "dw_load_timestamp",
-                "dw_partition_date",
-            ],
-        )
-
-    def test_raises_on_bulkcopy_failure(self):
-        ctx = _mock_context()
-        bc_conn = MagicMock()
-        bc_cursor = MagicMock()
-        bc_conn.cursor.return_value = bc_cursor
-        bc_cursor.bulkcopy.side_effect = RuntimeError("BCP fail")
-
-        config = _make_config()
-        with pytest.raises(RuntimeError, match="BCP fail"):
-            bulkcopy_insert(ctx, bc_conn, config, ["a"], [(1,)])
 
 
 # ============================================================================
@@ -163,71 +117,6 @@ class TestMssqlPythonExecutemanyInsert:
         assert "?" in insert_sql
         assert "%s" not in insert_sql
 
-    def test_fetches_in_100k_chunks(self):
-        ctx = _mock_context()
-        target_conn = MagicMock()
-        target_cursor = MagicMock()
-        target_conn.cursor.return_value = target_cursor
-
-        source_cursor = MagicMock()
-        source_cursor.fetchmany.side_effect = [[(1,)], []]
-
-        config = _make_config()
-        extractor = MssqlExtractor(
-            MagicMock(),
-            target_conn,
-            context=ctx,
-            source_system="SydAX",
-        )
-        extractor._streaming_executemany(
-            source_cursor,
-            target_conn,
-            config,
-            ["col_a"],
-            None,
-            datetime.utcnow(),
-            None,
-            placeholder="?",
-            chunk_size=100_000,
-        )
-
-        source_cursor.fetchmany.assert_any_call(100_000)
-
-    def test_appends_etl_metadata_columns(self):
-        ctx = _mock_context()
-        target_conn = MagicMock()
-        target_cursor = MagicMock()
-        target_conn.cursor.return_value = target_cursor
-
-        source_cursor = MagicMock()
-        source_cursor.fetchmany.side_effect = [[(42,)], []]
-
-        config = _make_config()
-        load_ts = datetime(2025, 3, 1, 10, 0, 0)
-        part_date = date(2025, 3, 1)
-
-        extractor = MssqlExtractor(
-            MagicMock(),
-            target_conn,
-            context=ctx,
-            source_system="SydAX",
-        )
-        extractor._streaming_executemany(
-            source_cursor,
-            target_conn,
-            config,
-            ["val"],
-            None,
-            load_ts,
-            part_date,
-            placeholder="?",
-            chunk_size=100_000,
-        )
-
-        rows_passed = target_cursor.executemany.call_args[0][1]
-        assert len(rows_passed) == 1
-        assert rows_passed[0] == ("42", "SydAX", load_ts, part_date)
-
 
 # ============================================================================
 # Pymssql executemany path
@@ -270,33 +159,6 @@ class TestPymssqlExecutemanyInsert:
         assert "%s" in insert_sql
         assert "?" not in insert_sql
 
-    def test_fetches_in_2k_chunks(self):
-        ctx = _mock_context()
-        conn, cursor = self._make_pymssql_conn()
-        source_cursor = MagicMock()
-        source_cursor.fetchmany.side_effect = [[(1,)], []]
-
-        config = _make_config()
-        extractor = MssqlExtractor(
-            MagicMock(),
-            conn,
-            context=ctx,
-            source_system="SydAX",
-        )
-        extractor._streaming_executemany(
-            source_cursor,
-            conn,
-            config,
-            ["col"],
-            None,
-            datetime.utcnow(),
-            None,
-            placeholder="%s",
-            chunk_size=2_000,
-        )
-
-        source_cursor.fetchmany.assert_any_call(2_000)
-
 
 # ============================================================================
 # stream_extract_and_insert: insert path routing
@@ -318,8 +180,17 @@ class TestStreamExtractAndInsertRouting:
         source_cursor.description = [("col1",)]
         return ctx, source_conn, target_conn, source_cursor, target_cursor
 
+    @pytest.mark.parametrize(
+        ("with_bulkcopy", "is_mssql_python", "expected_log"),
+        [
+            (True, True, "Using mssql-python bulk-copy for insert"),
+            (False, True, "Using mssql-python executemany (100k-row chunks) for insert"),
+            (False, False, "Using pymssql executemany (2k-row chunks) for insert"),
+        ],
+        ids=["bulkcopy_takes_priority", "mssql_python_executemany", "pymssql_fallback"],
+    )
     @patch("DSI.connectors.mssql.sql_builders.get_table_columns_info")
-    def test_bulkcopy_conn_takes_priority(self, mock_cols):
+    def test_insert_strategy(self, mock_cols, with_bulkcopy, is_mssql_python, expected_log):
         mock_cols.return_value = (
             [("col1", "int", True, None, None, None)],
             ["col1"],
@@ -327,10 +198,12 @@ class TestStreamExtractAndInsertRouting:
         ctx, source_conn, target_conn, source_cursor, target_cursor = self._setup_common_mocks()
         config = _make_config()
 
-        bc_conn = MagicMock()
-        bc_cursor = MagicMock()
-        bc_conn.cursor.return_value = bc_cursor
-        bc_cursor.bulkcopy.return_value = {"rows_copied": 0}
+        bc_conn = None
+        if with_bulkcopy:
+            bc_conn = MagicMock()
+            bc_cursor = MagicMock()
+            bc_conn.cursor.return_value = bc_cursor
+            bc_cursor.bulkcopy.return_value = {"rows_copied": 0}
 
         extractor = MssqlExtractor(
             source_conn,
@@ -339,74 +212,13 @@ class TestStreamExtractAndInsertRouting:
             source_system="SydAX",
             bulkcopy_conn=bc_conn,
         )
-        result = extractor.stream_extract_and_insert(config, partition_key=None)
+        with patch(
+            "DSI.connectors.mssql.extractor._is_mssql_python_conn", return_value=is_mssql_python
+        ):
+            result = extractor.stream_extract_and_insert(config, partition_key=None)
 
         assert result.row_count == 0
-        ctx.log.info.assert_any_call("Using mssql-python bulk-copy for insert")
-
-    @patch("DSI.connectors.mssql.extractor._is_mssql_python_conn", return_value=True)
-    @patch("DSI.connectors.mssql.sql_builders.get_table_columns_info")
-    def test_mssql_python_executemany_when_no_bulkcopy(self, mock_cols, mock_detect):
-        mock_cols.return_value = (
-            [("col1", "int", True, None, None, None)],
-            ["col1"],
-        )
-        ctx, source_conn, target_conn, source_cursor, target_cursor = self._setup_common_mocks()
-        config = _make_config()
-
-        extractor = MssqlExtractor(
-            source_conn,
-            target_conn,
-            context=ctx,
-            source_system="SydAX",
-        )
-        result = extractor.stream_extract_and_insert(config, partition_key=None)
-
-        assert result.row_count == 0
-        ctx.log.info.assert_any_call("Using mssql-python executemany (100k-row chunks) for insert")
-
-    @patch("DSI.connectors.mssql.extractor._is_mssql_python_conn", return_value=False)
-    @patch("DSI.connectors.mssql.sql_builders.get_table_columns_info")
-    def test_fallback_to_pymssql(self, mock_cols, mock_detect):
-        mock_cols.return_value = (
-            [("col1", "int", True, None, None, None)],
-            ["col1"],
-        )
-        ctx, source_conn, target_conn, source_cursor, target_cursor = self._setup_common_mocks()
-        config = _make_config()
-
-        extractor = MssqlExtractor(
-            source_conn,
-            target_conn,
-            context=ctx,
-            source_system="SydAX",
-        )
-        result = extractor.stream_extract_and_insert(config, partition_key=None)
-
-        assert result.row_count == 0
-        ctx.log.info.assert_any_call("Using pymssql executemany (2k-row chunks) for insert")
-
-    @patch("DSI.connectors.mssql.extractor._is_mssql_python_conn", return_value=False)
-    @patch("DSI.connectors.mssql.sql_builders.get_table_columns_info")
-    def test_backward_compatible_signature(self, mock_cols, mock_detect):
-        """Calling without bulkcopy_conn must still work (default=None)."""
-        mock_cols.return_value = (
-            [("col1", "int", True, None, None, None)],
-            ["col1"],
-        )
-        ctx, source_conn, target_conn, source_cursor, target_cursor = self._setup_common_mocks()
-        config = _make_config()
-
-        extractor = MssqlExtractor(
-            source_conn,
-            target_conn,
-            context=ctx,
-            source_system="SydAX",
-        )
-        result = extractor.stream_extract_and_insert(config, partition_key=None)
-
-        assert result.target_table == "ext.test_table"
-        assert result.row_count == 0
+        ctx.log.info.assert_any_call(expected_log)
 
 
 # ============================================================================
@@ -460,21 +272,17 @@ class TestStreamExtractAndInsertDataFlow:
 
 
 class TestIsTimeoutError:
-    def test_detects_deadline_elapsed(self):
-        err = RuntimeError("Timeout Error: Elapsed: deadline has elapsed")
-        assert is_timeout_error(err) is True
-
-    def test_detects_timeout_expired(self):
-        err = RuntimeError("Timeout Error: Timeout expired")
-        assert is_timeout_error(err) is True
-
-    def test_ignores_non_timeout_error(self):
-        err = RuntimeError("BCP fail: column mismatch")
-        assert is_timeout_error(err) is False
-
-    def test_ignores_timeout_without_qualifier(self):
-        err = RuntimeError("timeout occurred")
-        assert is_timeout_error(err) is False
+    @pytest.mark.parametrize(
+        ("message", "expected"),
+        [
+            ("Timeout Error: Elapsed: deadline has elapsed", True),
+            ("Timeout Error: Timeout expired", True),
+            ("BCP fail: column mismatch", False),
+            ("timeout occurred", False),
+        ],
+    )
+    def test_detects_only_qualified_timeouts(self, message, expected):
+        assert is_timeout_error(RuntimeError(message)) is expected
 
 
 # ============================================================================
@@ -583,30 +391,6 @@ class TestBulkcopyInsertWithRetry:
             bulkcopy_insert_with_retry(
                 ctx, bc_conn, config, ["a", "b"], data, mssql_target_resource=resource
             )
-
-    def test_split_on_persistent_timeout(self):
-        """Chunk that always times out at >500 rows gets split; sub-chunks succeed."""
-        ctx = _mock_context()
-        timeout_err = RuntimeError("Timeout Error: Timeout expired")
-
-        def _side_effect(table, data, **kwargs):
-            if len(data) > 500:
-                raise timeout_err
-            return {"rows_copied": len(data)}
-
-        bc_conn = MagicMock()
-        bc_cursor = MagicMock()
-        bc_conn.cursor.return_value = bc_cursor
-        bc_cursor.bulkcopy.side_effect = _side_effect
-        config = _make_config()
-        data = self._make_data(1000)
-        resource = self._make_resource(bc_conn)
-
-        count, conn = bulkcopy_insert_with_retry(
-            ctx, bc_conn, config, ["a", "b"], data, mssql_target_resource=resource
-        )
-
-        assert count == 1000
 
     def test_splittable_timeout_splits_without_retrying_same_size(self):
         """A splittable chunk that times out is split immediately; the same

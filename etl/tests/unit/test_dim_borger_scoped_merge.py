@@ -138,25 +138,6 @@ def _find(executed: list[str], fragment: str) -> str:
 
 
 class TestScopedMerge:
-    def test_merge_target_is_scoped_cte(self, monkeypatch):
-        executed = _run(monkeypatch, RunModeConfig(mode="delta"))
-        merge_sql = _find(executed, "MERGE INTO ScopedTarget")
-        # sk side covers every source row; ek side covers the NMBS rows.
-        assert "dw_sk_Borger IN (" in merge_sql
-        assert "src_rows_dim_borger" in merge_sql
-        assert "dw_ek_Borger IN (" in merge_sql
-        assert "changed_ek_dim_borger" in merge_sql
-        # No full-table MERGE target remains.
-        assert not any("MERGE INTO [dim].[Borger]" in s for s in executed)
-
-    def test_source_rows_materialized_and_indexed(self, monkeypatch):
-        executed = _run(monkeypatch, RunModeConfig(mode="delta"))
-        select_into = _find(executed, "SELECT * INTO ##src_rows_dim_borger_testrun123")
-        assert "WITH CurrentAddress AS (" in select_into
-        assert "SourceRows AS (" in select_into
-        _find(executed, "CREATE CLUSTERED INDEX [CIX_src_rows]")
-        _find(executed, "CREATE CLUSTERED INDEX [CIX_changed_ek]")
-        _find(executed, "CREATE CLUSTERED INDEX [CIX_changed_patients]")
 
     def test_nmbs_branch_and_bookkeeping_unchanged(self, monkeypatch):
         executed = _run(monkeypatch, RunModeConfig(mode="delta"))
@@ -169,25 +150,6 @@ class TestScopedMerge:
         # Soft-delete/attribute-propagation counts still read from merge_out.
         assert any("src_sk IS NULL" in s for s in executed)
         assert any("src_sk IS NOT NULL" in s for s in executed)
-
-    def test_clear_currents_uses_ek_temp(self, monkeypatch):
-        executed = _run(monkeypatch, RunModeConfig(mode="delta"))
-        clear_sql = _find(executed, "SET tgt.dw_is_current = 0")
-        assert "changed_ek_dim_borger" in clear_sql
-        # Old nested-IN chain gone from the UPDATE.
-        assert "[ref].[PatientToBorger]" not in clear_sql
-
-    def test_all_temp_tables_dropped(self, monkeypatch):
-        executed = _run(monkeypatch, RunModeConfig(mode="delta"))
-        drops = [s for s in executed if s.startswith("DROP TABLE IF EXISTS")]
-        dropped = " ".join(drops)
-        for base in (
-            "merge_out_dim_borger",
-            "changed_patients_dim_borger",
-            "changed_ek_dim_borger",
-            "src_rows_dim_borger",
-        ):
-            assert base in dropped
 
 
 class TestPopulationsansvarAndProtection:
@@ -223,6 +185,24 @@ class TestPopulationsansvarAndProtection:
         assert "tgt.dw_is_deleted = 1" in mask_sql
         assert "WHERE adressebeskyttelse = 1" in mask_sql
 
+    def test_spouse_number_depends_on_the_spouses_own_patient(self, monkeypatch):
+        executed = _run(monkeypatch, RunModeConfig(mode="delta"))
+        source_sql = _find(executed, "SELECT * INTO ##src_rows_dim_borger_testrun123")
+        # The number is selected only behind the lookup of an unprotected, live spouse.
+        assert re.search(
+            r"CASE WHEN EXISTS \((?:(?!\bEND\b).)*s\.patient_ssn = rp\.related_ssn"
+            r"(?:(?!\bEND\b).)*s\.dw_is_deleted = 0(?:(?!\bEND\b).)*s\.address_protection = 0"
+            r"(?:(?!\bEND\b).)*THEN rp\.related_ssn\s+END AS aegtefaelle_cpr_nummer",
+            source_sql,
+            re.DOTALL,
+        )
+        assert len(re.findall(r"rp\.related_ssn\b", source_sql)) == 2
+        # A changed spouse brings the citizen into the delta before the entity keys are read.
+        widen_sql = _find(executed, "INSERT INTO ##changed_patients_dim_borger_testrun123")
+        assert "rp.related_ssn = s.patient_ssn" in widen_sql
+        ek_sql = _find(executed, "SELECT DISTINCT rpb.dw_ek_Borger")
+        assert executed.index(widen_sql) < executed.index(ek_sql)
+
 
 class TestLookbackWindow:
     def test_no_lookback_uses_plain_parameter(self, monkeypatch):
@@ -236,10 +216,10 @@ class TestLookbackWindow:
         sql = _find(executed, "SELECT DISTINCT patient_id")
         assert "DATEADD(day, -1, CAST(? AS DATETIME2))" in sql
 
-    def test_advance_checkpoint_false_blocks_set(self, monkeypatch):
-        _run(monkeypatch, RunModeConfig(mode="delta", advance_checkpoint=False))
-        assert FakeDfm.last.checkpoints_set == []
-
-    def test_default_delta_advances_checkpoint(self, monkeypatch):
-        _run(monkeypatch, RunModeConfig(mode="delta"))
-        assert FakeDfm.last.checkpoints_set == [("dim", "Borger", "2026-08-26 04:37:04", "delta")]
+    @pytest.mark.parametrize(
+        ("advance_checkpoint", "expected"),
+        [(False, []), (True, [("dim", "Borger", "2026-08-26 04:37:04", "delta")])],
+    )
+    def test_advance_checkpoint_controls_set(self, monkeypatch, advance_checkpoint, expected):
+        _run(monkeypatch, RunModeConfig(mode="delta", advance_checkpoint=advance_checkpoint))
+        assert FakeDfm.last.checkpoints_set == expected

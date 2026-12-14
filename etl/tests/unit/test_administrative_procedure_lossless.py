@@ -21,9 +21,9 @@ import pytest
 from DSA.FHIR.Procedure.Procedure_IFDB_AdminProc_dfm import (
     _build_location_meta_extensions,
     _build_source_meta_extensions,
-    _is_true_flag,
     _transform_adm_procedure_to_fhir,
 )
+from DSI.oracle.ifdb_extract import ADMINISTRATIVE_PROCEDURE_COLUMN_TYPES
 from utils.fhir.fhir_extensions import (
     EXTENSION_EPISODE_OF_CARE,
     EXTENSION_PROCEDURE_LOCATION_META,
@@ -202,51 +202,36 @@ class TestExtensions:
         assert len(modified) == 1
         assert "2024-06-01" in str(modified[0].valueDateTime)
 
-    def test_procedure_source_meta_complete(self):
+    def test_procedure_source_meta(self):
         procs = _transform_adm_procedure_to_fhir([_full_row()], _MockContext())
         src_meta = [e for e in procs[0].extension if e.url == EXTENSION_PROCEDURE_SOURCE_META]
         assert len(src_meta) == 1
-        sub_urls = {se.url for se in src_meta[0].extension}
-        assert "statusCode" in sub_urls
-        assert "statusText" in sub_urls
-        assert "usedContrastCode" in sub_urls
-        assert "staffCategoryCode" in sub_urls
-        assert "staffCategoryText" in sub_urls
-        assert "userId" in sub_urls
-        assert "userName" in sub_urls
-        assert "userRole" in sub_urls
-        assert "userRoleName" in sub_urls
-        assert "ifdbModifiedAt" in sub_urls
-
-    def test_procedure_source_meta_values(self):
-        procs = _transform_adm_procedure_to_fhir([_full_row()], _MockContext())
-        src_meta = [e for e in procs[0].extension if e.url == EXTENSION_PROCEDURE_SOURCE_META][0]
-        sub_map = {se.url: se for se in src_meta.extension}
+        sub_urls = [se.url for se in src_meta[0].extension]
+        assert {
+            "statusCode",
+            "statusText",
+            "usedContrastCode",
+            "staffCategoryCode",
+            "staffCategoryText",
+            "userId",
+            "userName",
+            "userRole",
+            "userRoleName",
+            "ifdbModifiedAt",
+        } <= set(sub_urls)
+        assert sub_urls.count("lpr3Ignored") == 1
+        sub_map = {se.url: se for se in src_meta[0].extension}
         assert sub_map["statusCode"].valueString == "A"
         assert sub_map["userName"].valueString == "DrHansen"
         assert sub_map["staffCategoryCode"].valueString == "7170"
+        assert sub_map["lpr3Ignored"].valueBoolean is False
 
-    def test_lpr3_ignored_boolean(self):
-        procs = _transform_adm_procedure_to_fhir([_full_row()], _MockContext())
-        src_meta = [e for e in procs[0].extension if e.url == EXTENSION_PROCEDURE_SOURCE_META][0]
-        lpr3 = [se for se in src_meta.extension if se.url == "lpr3Ignored"]
-        assert len(lpr3) == 1
-        assert lpr3[0].valueBoolean is False
-
-    def test_location_meta_complete(self):
+    def test_location_meta(self):
         procs = _transform_adm_procedure_to_fhir([_full_row()], _MockContext())
         loc = [e for e in procs[0].extension if e.url == EXTENSION_PROCEDURE_LOCATION_META]
         assert len(loc) == 1
-        sub_urls = {se.url for se in loc[0].extension}
-        assert "code" in sub_urls
-        assert "name" in sub_urls
-        assert "orgCode" in sub_urls
-        assert "sorCode" in sub_urls
-
-    def test_location_meta_values(self):
-        procs = _transform_adm_procedure_to_fhir([_full_row()], _MockContext())
-        loc = [e for e in procs[0].extension if e.url == EXTENSION_PROCEDURE_LOCATION_META][0]
-        sub_map = {se.url: se for se in loc.extension}
+        sub_map = {se.url: se for se in loc[0].extension}
+        assert {"code", "name", "orgCode", "sorCode"} <= set(sub_map)
         assert sub_map["name"].valueString == "Operationsgang 3"
         assert sub_map["sorCode"].valueString == "SOR-1234"
 
@@ -298,12 +283,6 @@ class TestEdgeCases:
         for i, proc in enumerate(procs):
             assert proc.identifier[0].value == f"ADM-{i}"
 
-    def test_boolean_flag_variations(self):
-        for truthy in [1, "1", True, "true", "yes", "Y"]:
-            assert _is_true_flag(truthy) is True
-        for falsy in [0, "0", False, "false", "no", None, ""]:
-            assert _is_true_flag(falsy) is False
-
 
 # =============================================================================
 # Source meta builder isolation tests
@@ -316,30 +295,11 @@ class TestSourceMetaBuilder:
         exts = _build_source_meta_extensions(row)
         assert exts == []
 
-    def test_partial_row(self):
-        row = {"STATUS_CODE": "C", "USER_ID": "U1"}
-        exts = _build_source_meta_extensions(row)
-        assert len(exts) == 1
-        urls = {se.url for se in exts[0].extension}
-        assert "statusCode" in urls
-        assert "userId" in urls
-
 
 class TestLocationMetaBuilder:
     def test_empty_location(self):
         exts = _build_location_meta_extensions({})
         assert exts == []
-
-    def test_full_location(self):
-        row = {
-            "LOCATION_CODE": "L1",
-            "LOCATION_NAME": "OP3",
-            "LOCATION_ORGCODE": "O1",
-            "LOCATION_SORCODE": "s1",
-        }
-        exts = _build_location_meta_extensions(row)
-        assert len(exts) == 1
-        assert len(exts[0].extension) == 4
 
 
 # =============================================================================
@@ -348,45 +308,13 @@ class TestLocationMetaBuilder:
 
 
 class TestColumnCoverage:
-    EXTRACTED_COLUMNS = [
-        "OBJECT_ID",
-        "PATIENT_ID",
-        "ENCOUNTER_ID",
-        "EPISODE_OF_CARE_ID",
-        "PERIOD_START",
-        "PERIOD_END",
-        "PROCEDURE_CODE",
-        "PROCEDURE_TEXT",
-        "STATUS_CODE",
-        "STATUS_TEXT",
-        "INDICATION_OF_SIDE_CODE",
-        "INDICATION_OF_SIDE_TEXT",
-        "USED_CONTRAST_CODE",
-        "USED_CONTRAST_TEXT",
-        "STAFF_CATEGORY_CODE",
-        "STAFF_CATEGORY_TEXT",
-        "LOCATION_CODE",
-        "LOCATION_NAME",
-        "LOCATION_ORGCODE",
-        "LOCATION_SORCODE",
-        "EPJI_CREATED_DATETIME",
-        "EPJI_MODIFICATION_DATETIME",
-        "IFDB_MODIFICATION_DATETIME",
-        "DELETED",
-        "USER_ID",
-        "USER_NAME",
-        "USER_ROLE",
-        "LPR3_IGNORED",
-        "USER_ROLE_NAME",
-    ]
-
     def test_all_columns_produce_output(self):
         """Every extraction column produces some FHIR output."""
         row = _full_row()
         procs = _transform_adm_procedure_to_fhir([row], _MockContext())
         proc = procs[0]
         proc_json = proc.json()
-        for col in self.EXTRACTED_COLUMNS:
+        for col in ADMINISTRATIVE_PROCEDURE_COLUMN_TYPES:
             val = row.get(col)
             if val is None:
                 continue

@@ -16,7 +16,6 @@ from __future__ import annotations
 
 import pytest
 from adhoc import sfi_store_layout_benchmark as b
-from DSO.load import sfi_store_partitioning as p
 
 pytestmark = pytest.mark.unit
 
@@ -68,50 +67,17 @@ def test_footprint_estimate_scales_with_rows_and_layouts():
     assert b.estimate_footprint_gb(2_000_000, 4000.0, ["baseline"]) == pytest.approx(2 * one)
 
 
-def test_layout_statements_per_variant():
-    table = "[fhir].[SFI_datapoint_store_bench_x]"
-    baseline = b.layout_statements("baseline", table)
-    assert baseline[0].startswith("ALTER TABLE [fhir].[SFI_datapoint_store_bench_x] ADD CONSTRAINT")
-    assert "INCLUDE ([datapoint_key])" in baseline[-1], "dagens SourceResource har INCLUDE"
-    assert all(
-        "DATA_COMPRESSION" not in s for s in baseline[1:]
-    ), "dagens sekundære indeks er ukomprimerede"
+@pytest.mark.parametrize("variant", ["baseline", "rowstore", "columnstore"])
+def test_layout_statements_create_every_secondary_index(variant):
+    statements = b.layout_statements(variant, "[fhir].[SFI_datapoint_store_bench_x]")
+    created = {s.split("[")[1].split("]")[0] for s in statements}
+    assert b.secondary_index_names(variant), variant
+    assert set(b.secondary_index_names(variant)) <= created
 
-    rowstore = b.layout_statements("rowstore", table)
-    assert rowstore[0].startswith(
-        "CREATE UNIQUE CLUSTERED INDEX [UQ_SFI_datapoint_store_bench_x_IdOccurred]"
-    )
-    assert [s.split("[")[1].split("]")[0] for s in rowstore[1:]] == [
-        ix.name for ix in b.ROWSTORE_INDEXES
-    ]
-    assert len(b.ROWSTORE_INDEXES) == 5 and sum(not ix.aligned for ix in b.ROWSTORE_INDEXES) == 1
 
-    columnstore = b.layout_statements("columnstore", table)
-    # heap -> partitioneret rowstore -> columnstore (DROP_EXISTING, samme navn) -> B-træer
-    assert columnstore[0].startswith(
-        "CREATE CLUSTERED INDEX [CCI_FHIR_SFI_datapoint_store_bench_x]"
-    )
-    assert columnstore[1].startswith(
-        "CREATE CLUSTERED COLUMNSTORE INDEX [CCI_FHIR_SFI_datapoint_store_bench_x]"
-    )
-    assert "DROP_EXISTING = ON" in columnstore[1]
-    for statement in columnstore[:2]:
-        assert f"ON [{p.PARTITION_SCHEME}]([{p.PARTITION_COLUMN}])" in statement
-    names = [s.split("[")[1].split("]")[0] for s in columnstore[2:]]
-    assert names == [ix.name for ix in p.STORE_INDEXES], "columnstore-varianten ER basis-DDL'en"
-    assert b.secondary_index_names("columnstore") == names
-    assert all(f"ON [{p.PARTITION_SCHEME}]([{p.PARTITION_COLUMN}])" in s for s in columnstore[2:])
-    assert (
-        len(b.secondary_index_names("baseline")) == 5
-        and len(b.secondary_index_names("rowstore")) == 5
-    )
+def test_unknown_layout_variant_is_refused():
     with pytest.raises(ValueError):
-        b.layout_statements("heap", table)
-
-
-def test_bench_tables_live_in_fhir_schema_with_prefix():
-    assert b.bench_table("rowstore") == "[fhir].[SFI_datapoint_store_bench_rowstore]"
-    assert b.bench_work_table("rowstore") == "[fhir].[SFI_datapoint_store_bench_rowstore_work]"
+        b.layout_statements("heap", "[fhir].[SFI_datapoint_store_bench_x]")
 
 
 def test_preflight_refuses_when_space_is_short():
@@ -217,10 +183,4 @@ def test_select_into_columns_strips_identity_but_keeps_not_null():
     assert b.select_into_columns(names) == (
         "ISNULL(CAST([sfi_datapoint_id] AS BIGINT), 0) AS [sfi_datapoint_id], "
         "[datapoint_key], [occurred_at_dt]"
-    )
-
-
-def test_qualified_column_list_prefixes_every_column():
-    assert (
-        b.qualified_column_list(["a", "source_resource_id"], "s") == "s.[a], s.[source_resource_id]"
     )

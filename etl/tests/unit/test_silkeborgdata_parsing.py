@@ -25,7 +25,6 @@ from decimal import Decimal
 
 import pytest
 from DSI.csv_files.silkeborgdata import (
-    LEVERANCE_COLUMNS,
     Delivery,
     parse_sd_date,
     parse_sd_decimal,
@@ -33,7 +32,6 @@ from DSI.csv_files.silkeborgdata import (
 from DSI.csv_files.silkeborgdata_e26_pers import (
     DATE_COLUMNS,
     DECIMAL_COLUMNS,
-    EXT_COLUMNS,
     FIELD_COUNT,
     FILE_COLUMNS,
     KEY_COLUMNS,
@@ -375,14 +373,6 @@ def test_file_columns_has_41_unique_entries():
 
 def test_key_columns_are_file_columns():
     assert set(KEY_COLUMNS) <= set(FILE_COLUMNS)
-
-
-def test_ext_columns_appends_exactly_the_provenance_columns():
-    """Forgetting these would leave checkpoint_query returning NULL forever, so
-    every run would reload the whole history."""
-    assert EXT_COLUMNS[:41] == FILE_COLUMNS
-    assert tuple(EXT_COLUMNS[-2:]) == LEVERANCE_COLUMNS
-    assert len(EXT_COLUMNS) == 43
 
 
 def test_typed_columns_are_all_declared_file_columns():

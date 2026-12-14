@@ -11,6 +11,11 @@ source tables (QR and QR items on staging and DSO) stay disabled instead of bein
 every write. Indexes the pipeline itself reads keep their usual gate. The switch is a row in
 ``meta.DFMState`` (scope ``sfi_consumers``): the asset ``sfi_consumers_absent_start`` sets it, and
 a run tag can override it for one run.
+
+``full_infrastructure_setup`` ends it once the full load's history is in: it rebuilds the
+consumer indexes, empties the store and turns the switch off. A second row (scope
+``sfi_consumers_finish``) then stands until the store is rebuilt in bounded portions; while it
+stands, the store's daily refresh stays paused.
 """
 
 from typing import Any
@@ -19,6 +24,7 @@ CONSUMERS_ABSENT_SCOPE = "sfi_consumers"
 CONSUMERS_ABSENT_SCHEMA = "fhir"
 CONSUMERS_ABSENT_TABLE = "SFI_datapoint_store"
 CONSUMERS_ABSENT_TAG = "sfi_datapoint/consumers_absent"
+FINISH_SCOPE = "sfi_consumers_finish"
 
 
 def sfi_consumers_absent(context: Any = None, dfm: Any = None) -> bool:
@@ -33,5 +39,13 @@ def sfi_consumers_absent(context: Any = None, dfm: Any = None) -> bool:
         dfm.get_checkpoint(
             CONSUMERS_ABSENT_SCHEMA, CONSUMERS_ABSENT_TABLE, scope=CONSUMERS_ABSENT_SCOPE
         )
+        is not None
+    )
+
+
+def sfi_store_rebuild_pending(dfm: Any) -> bool:
+    """Is the emptied store still being rebuilt in portions?"""
+    return (
+        dfm.get_checkpoint(CONSUMERS_ABSENT_SCHEMA, CONSUMERS_ABSENT_TABLE, scope=FINISH_SCOPE)
         is not None
     )

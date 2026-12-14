@@ -21,7 +21,6 @@ from DSA.FHIR.Questionnaire.Questionnaire_IFDB import (
     build_questionnaire_canonical,
     build_questionnaire_dict,
     build_questionnaire_from_xml,
-    build_questionnaire_identifier_value,
     build_questionnaire_version_pinned_reference,
 )
 
@@ -41,25 +40,17 @@ def _read_fixture(name: str) -> str:
 # ---------------------------------------------------------------------------
 
 
-def test_canonical_url_uses_safe_token():
-    assert build_questionnaire_canonical("RM_Generelle") == (
-        f"{QUESTIONNAIRE_CANONICAL_PREFIX}:RM_Generelle"
-    )
-    # Whitespace and disallowed characters are normalised so the URL stays safe.
-    assert build_questionnaire_canonical("RM Generelle / v2") == (
-        f"{QUESTIONNAIRE_CANONICAL_PREFIX}:RM-Generelle-v2"
-    )
-
-
-def test_canonical_url_for_missing_model_name_uses_placeholder():
-    assert build_questionnaire_canonical(None) == (f"{QUESTIONNAIRE_CANONICAL_PREFIX}:unspecified")
-
-
-def test_identifier_value_stable():
-    assert (
-        build_questionnaire_identifier_value("RM_Generelle", "2026-05-01")
-        == "RM_Generelle|2026-05-01"
-    )
+@pytest.mark.parametrize(
+    ("model_name", "token"),
+    [
+        ("RM_Generelle", "RM_Generelle"),
+        # Whitespace and disallowed characters are normalised so the URL stays safe.
+        ("RM Generelle / v2", "RM-Generelle-v2"),
+        (None, "unspecified"),
+    ],
+)
+def test_canonical_url_uses_safe_token(model_name, token):
+    assert build_questionnaire_canonical(model_name) == f"{QUESTIONNAIRE_CANONICAL_PREFIX}:{token}"
 
 
 def test_version_pinned_reference_requires_version():
@@ -252,18 +243,6 @@ def test_questionnaire_preserves_repeated_sfi_codes_with_distinct_item_ids():
     repeated = [it for it in q["item"] if it["linkId"] == "Maalinger.Mal:BT_SYS"]
     assert link_ids.count("Maalinger.Mal:BT_SYS") == 2
     assert len({it["id"] for it in repeated}) == 2
-
-
-def test_questionnaire_uses_native_structure_without_extensions():
-    xml = _read_fixture("case_05_qr_gcs_total.xml")
-    q = build_questionnaire_from_xml(
-        xml_string=xml,
-        aktivitets_id=5005,
-        model_name="RM_Generelle",
-        model_version="2026-05-01",
-    )
-    for item in q["item"]:
-        assert "extension" not in item
 
 
 def test_questionnaire_accepts_existing_resource_id_from_lookup():

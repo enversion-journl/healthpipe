@@ -114,7 +114,9 @@ OUTER APPLY (
 Sorteringen og filteret på `dw_is_deleted` følger `dbo.GetBorgerSK_TVF`, fordi soft-deletede
 versioner i `dim.Borger` kan overlappe en levende version. Funktionen selv bruges ikke, fordi
 den læser med NOLOCK: en nøgle, der blev læst fra en `dim_Borger`-version, som siden blev
-rullet tilbage, ville aldrig blive genberegnet.
+rullet tilbage, ville aldrig blive genberegnet. Versionsopslaget bygges af
+`borger_version_apply` i `utils/sql/borger_version.py`, som borgernøglerne på fct- og
+dm-tabellerne også bruger ([dwh_borger_keys.md](dwh_borger_keys.md)).
 
 `row_time.t` er rækkens **tidspunkt** som DATETIME2(0). Det er klokkeslættet, som IFDB
 leverer det (dansk lokaltid). Et eventuelt offset fjernes uden omregning, og YYYY og YYYY-MM

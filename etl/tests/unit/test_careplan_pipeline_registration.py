@@ -8,7 +8,6 @@
 
 import pytest
 from core.dfm_config import RunModeConfig
-from dagster import AssetKey
 from DSA.FHIR.CarePlan.CarePlan_IFDB_dfm import ARCHIVE_TABLE, fhir_server_careplan_dfm
 from DSA.FHIR.SqlOnFhir.CarePlan_dfm import sof_careplan_activity_dfm, sof_careplan_dfm
 from DSA.FHIR.utils.dfm_query import build_fhir_archive_query
@@ -19,17 +18,6 @@ from tests.utils.asset_graph_helpers import (
     SOF_PREFIXES,
     assert_deps,
 )
-
-
-def _single_asset_group(asset_def, asset_name: str) -> str:
-    return asset_def.group_names_by_key[AssetKey.from_user_string(asset_name)]
-
-
-@pytest.mark.unit
-def test_careplan_transform_runs_in_the_dfm_group() -> None:
-    assert (
-        _single_asset_group(fhir_server_careplan_dfm, "fhir_server_careplan_dfm") == "fhir_ifdb_dfm"
-    )
 
 
 @pytest.mark.unit
@@ -63,10 +51,6 @@ def test_sof_careplan_assets_follow_the_transform() -> None:
         "sof_careplan_activity_dfm",
         allowed_prefixes=SOF_PREFIXES,
         required={"fhir_sof_infrastructure", "sof_careplan_dfm"},
-    )
-    assert (
-        _single_asset_group(sof_careplan_activity_dfm, "sof_careplan_activity_dfm")
-        == "fhir_sof_dfm"
     )
 
 

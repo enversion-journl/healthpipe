@@ -51,15 +51,7 @@ def test_source_budget_defaults_and_env(monkeypatch):
 
 
 @pytest.mark.unit
-def test_max_source_connections_default_is_sixteen():
-    # Env-tunable (EXT_MAX_SOURCE_CONNECTIONS); default raised 8 -> 16 to let the
-    # benchmark probe beyond the previous sweet spot.
-    assert MAX_SOURCE_CONNECTIONS == 16
-
-
-@pytest.mark.unit
 def test_clamp_worker_count_clamps_to_max():
-    assert clamp_worker_count(_cfg(4)) == 4
-    assert clamp_worker_count(_cfg(16)) == 16  # within the (raised) cap
-    assert clamp_worker_count(_cfg(32)) == MAX_SOURCE_CONNECTIONS == 16  # clamped
     assert clamp_worker_count(_cfg(1)) == 1
+    assert clamp_worker_count(_cfg(MAX_SOURCE_CONNECTIONS)) == MAX_SOURCE_CONNECTIONS
+    assert clamp_worker_count(_cfg(MAX_SOURCE_CONNECTIONS + 1)) == MAX_SOURCE_CONNECTIONS

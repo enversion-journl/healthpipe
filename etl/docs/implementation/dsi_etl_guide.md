@@ -530,6 +530,10 @@ unique in the source and stable across updates. It is a `tuple`, and a one-eleme
 tuple **needs the trailing comma** (the dataclass raises a clear error if you pass a
 bare string).
 
+For SydAX, read [the SydAX archive key rule](../source_systems/sydax/arkiv/README.md) first:
+RDW, the reporting database we extract SydAX from, gives some of its `<Table>Id` surrogates new
+values on reload. The folder has one decision note per source table.
+
 **Do deletes need detecting?** See [Delete detection](#delete-detection) below.
 
 ### 3. Write the archive DDL

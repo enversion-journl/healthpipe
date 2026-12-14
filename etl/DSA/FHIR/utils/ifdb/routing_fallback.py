@@ -25,7 +25,7 @@ from DSA.FHIR.utils.ifdb.routing import (
     RoutingResolver,
     TargetResource,
 )
-from DSA.FHIR.utils.ifdb.xml_aktivitetsresultat import AktivitetsresultatRow
+from DSI.oracle.ifdb_xml.aktivitetsresultat_parser import AktivitetsresultatRow
 
 
 @dataclass(frozen=True, slots=True)

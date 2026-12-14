@@ -14,7 +14,7 @@ import sys
 import webbrowser
 from pathlib import Path
 from typing import Any, cast
-from urllib.parse import urljoin
+from urllib.parse import urljoin, urlparse
 
 import requests
 import yaml
@@ -49,7 +49,8 @@ class FHIRHelper:
 
     def open_profile(self, profile_url: str, version: str = "latest") -> str:
         """Open FHIR profile in browser"""
-        if "hl7.dk" in profile_url:
+        host = urlparse(profile_url).hostname or ""
+        if host == "hl7.dk" or host.endswith(".hl7.dk"):
             # Danish core profile
             profile_name = profile_url.split("/")[-1]
             if "|" in profile_name:
@@ -58,7 +59,7 @@ class FHIRHelper:
                 self.config["fhir_references"]["dk_core"]["base_url"],
                 f"StructureDefinition/{profile_name}",
             )
-        elif "hl7.org" in profile_url:
+        elif host == "hl7.org" or host.endswith(".hl7.org"):
             # Standard FHIR profile
             profile_name = profile_url.split("/")[-1]
             if "|" in profile_name:

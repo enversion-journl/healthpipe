@@ -38,19 +38,3 @@ class TestBuildDeletionLookup:
         cursor = _cursor([(" 01.02 ", 0)])
         result = _build_deletion_lookup(cursor)
         assert result == {"01.02": False}
-
-
-class TestAktivReflectsDeletionLookup:
-    def test_live_code_is_active(self):
-        deletion_lookup = {"01.02": False}
-        assert (not deletion_lookup.get("01.02", False)) is True
-
-    def test_deleted_code_is_inactive(self):
-        deletion_lookup = {"01.02": True}
-        assert (not deletion_lookup.get("01.02", False)) is False
-
-    def test_code_missing_from_archive_defaults_active(self):
-        # Should not happen in practice (arc.epji_location never hard-deletes
-        # rows), but a missing lookup entry must not silently deactivate a concept.
-        deletion_lookup: dict[str, bool] = {}
-        assert (not deletion_lookup.get("unknown", False)) is True

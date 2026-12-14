@@ -18,57 +18,59 @@ dso_lineage:
     vurderes under flere takstsystemer og er én række pr. vurdering.
 
   SourceSystems:
-    - sds_drg: [DRG.DRGKONTAKT, DRG.DRGSGHFORLOB, DRGPSYK.Psyk_kontakt, DRGPSYK.Psyk_forloeb]
+    - sds_drg: [DRG.DRGKONTAKT, DRG.DRGSGHFORLOB, DRG.DIAGNOSER, DRG.PROCEDURE, DRGPSYK.Psyk_kontakt, DRGPSYK.Psyk_forloeb, DRGPSYK.Psyk_Diagnose, DRGPSYK.Psyk_procedure]
 
   Columns:
-    dw_ek_DRGKontakt: { Type: PK, DataType: INT, FK-Target: dim.DRGKontakt }
-    clean_code_DRGKontakt: { DataType: NVARCHAR(255), Expr: "DRGKONTAKT_{leverancetype}_{takstsystem}_{KONTAKT_VAERDI}" }
-    leverancetype: { DataType: NVARCHAR(10), Expr: "'DRG' | 'DRGPSYK' — degenereret skivenøgle (grain + kontroltotal)" }
+    dw_ek_DRGKontakt: { Type: PK, DataType: INT, FK-Target: dim.DRGKontakt, Description: "Nøgle til kontakten; samme nøgle som i dim.DRGKontakt." }
+    clean_code_DRGKontakt: { DataType: NVARCHAR(255), Expr: "DRGKONTAKT_{leverancetype}_{takstsystem}_{KONTAKT_VAERDI}", Description: "Forretningsnøgle, der identificerer kontakten entydigt; dannet af leverancetype, takstsystem og kontaktens id." }
+    leverancetype: { DataType: NVARCHAR(10), Expr: "'DRG' | 'DRGPSYK' — degenereret skivenøgle (grain + kontroltotal)", Description: "Leverancen, kontakten kommer fra: DRG eller DRGPSYK (psykiatri)." }
     takstsystem: { DataType: NVARCHAR(3), Source: [sds_drg.DRG.DRGKONTAKT.takstsystem], Description: "Degenereret skivenøgle — udledt af leverancens filnavn." }
     aktivitetsaar: { DataType: SMALLINT, Source: [sds_drg.DRG.DRGKONTAKT.AKTIVITETSAAR], Description: "Kategorisk årsskive (leverancens arkiv-enhed), ikke en kalenderhændelse — derfor SMALLINT og ikke en dw_ek_Dato-rolle." }
 
     dw_ek_Borger: { Type: FK, DataType: INT, FK-Target: dim.Borger, Source: [sds_drg.DRG.DRGKONTAKT.CPR, sds_drg.DRGPSYK.Psyk_kontakt.CPRnummer], Description: "CPR opløst i staging (tidligere_cpr-fallback); -1 ukendt, -2 strukturelt tom." }
-    dw_ek_DRGKontaktKlassifikation: { Type: FK, DataType: INT, FK-Target: dim.DRGKontaktKlassifikation, Description: "Den primære analysedimension — hashet clean_code over den fulde attributkombination, materialiseret i staging." }
-    dw_ek_DRGDiagnoseGruppe: { Type: FK, DataType: INT, FK-Target: bridge.DRGDiagnoseGruppe, Description: "Gruppenøgle for kontaktens distinkte diagnosesæt; foldes ud til koder via bridge.DRGDiagnoseGruppe. -1 = tomt sæt (ingen diagnoser)." }
-    dw_ek_DRGProcedureGruppe: { Type: FK, DataType: INT, FK-Target: bridge.DRGProcedureGruppe, Description: "Gruppenøgle for kontaktens distinkte sæt af (procedure, producerende enhed); foldes ud via bridge.DRGProcedureGruppe. -1 = tomt sæt." }
-    dw_ek_Organisation_sygehus: { Type: FK, DataType: INT, FK-Target: dim.Organisation, Source: [sds_drg.DRG.DRGKONTAKT.SYGEHUS, sds_drg.DRGPSYK.Psyk_kontakt.SYGEHUS] }
-    dw_ek_Organisation_kontaktansvar: { Type: FK, DataType: INT, FK-Target: dim.Organisation, Source: [sds_drg.DRG.DRGKONTAKT.DRG_KONTAKT_ENHED, sds_drg.DRGPSYK.Psyk_kontakt.KONTAKT_ENHED] }
-    dw_ek_Organisation_forloebselement: { Type: FK, DataType: INT, FK-Target: dim.Organisation, Source: [sds_drg.DRG.DRGKONTAKT.DRG_FORLOBSELEMENT_ENHED] }
-    dw_ek_Organisation_henvisende: { Type: FK, DataType: INT, FK-Target: dim.Organisation, Source: [sds_drg.DRG.DRGKONTAKT.HENVISENDEINSTANS] }
-    dw_ek_Dato_ind: { Type: FK, DataType: INT, FK-Target: dim.Dato, Source: [sds_drg.DRG.DRGKONTAKT.INDTIDSPUNKT_DRGKONTAKT, sds_drg.DRGPSYK.Psyk_kontakt.INDTIDSPUNKT_KONTAKT] }
-    dato_tid_ind: { DataType: DATETIME2, Source: [sds_drg.DRG.DRGKONTAKT.INDTIDSPUNKT_DRGKONTAKT, sds_drg.DRGPSYK.Psyk_kontakt.INDTIDSPUNKT_KONTAKT] }
-    dw_ek_Dato_ud: { Type: FK, DataType: INT, FK-Target: dim.Dato, Source: [sds_drg.DRG.DRGKONTAKT.UDTIDSPUNKT_DRGKONTAKT, sds_drg.DRGPSYK.Psyk_kontakt.UDTIDSPUNKT_KONTAKT] }
-    dato_tid_ud: { DataType: DATETIME2, Source: [sds_drg.DRG.DRGKONTAKT.UDTIDSPUNKT_DRGKONTAKT, sds_drg.DRGPSYK.Psyk_kontakt.UDTIDSPUNKT_KONTAKT] }
-    dw_ek_Dato_henvisning: { Type: FK, DataType: INT, FK-Target: dim.Dato, Source: [sds_drg.DRG.DRGKONTAKT.HENVISNINGSTIDSPUNKT] }
+    dw_ek_DRGKontaktKlassifikation: { Type: FK, DataType: INT, FK-Target: dim.DRGKontaktKlassifikation, Description: "Nøgle til kontaktens klassifikation i dim.DRGKontaktKlassifikation, den primære analysedimension.", Source: [sds_drg.DRG.DRGKONTAKT.takstsystem, sds_drg.DRG.DRGKONTAKT.DRG, sds_drg.DRG.DRGKONTAKT.MDC, sds_drg.DRG.DRGKONTAKT.DRG_GROUPER, sds_drg.DRG.DRGKONTAKT.REGEL, sds_drg.DRG.DRGKONTAKT.RTC, sds_drg.DRG.DRGKONTAKT.D90UA05, sds_drg.DRG.DRGKONTAKT.DRGKONTAKTTYPE, sds_drg.DRG.DRGKONTAKT.KONTAKTTYPE, sds_drg.DRGPSYK.Psyk_kontakt.KONTAKTTYPE, sds_drg.DRG.DRGKONTAKT.PRIORITET, sds_drg.DRGPSYK.Psyk_kontakt.PRIORITET, sds_drg.DRG.DRGKONTAKT.KONTAKTAARSAG, sds_drg.DRG.DRGKONTAKT.AFSLUTNINGSMAADE, sds_drg.DRG.DRGKONTAKT.HENVISNINGSMAADE, sds_drg.DRG.DRGKONTAKT.HENVISNINGSAARSAG, sds_drg.DRG.DRGKONTAKT.BETALINGSAFTALE, sds_drg.DRG.DRGKONTAKT.BETALER, sds_drg.DRG.DRGKONTAKT.SPECIALISERINGSNIVEAU, sds_drg.DRG.DRGKONTAKT.SYGEHUSTYPE, sds_drg.DRGPSYK.Psyk_kontakt.SYGEHUSTYPE, sds_drg.DRG.DRGKONTAKT.TRIMPUNKT, sds_drg.DRG.DRGKONTAKT.PRIS_DRG] }
+    dw_ek_DRGDiagnoseGruppe: { Type: FK, DataType: INT, FK-Target: bridge.DRGDiagnoseGruppe, Description: "Gruppenøgle for kontaktens distinkte diagnosesæt; foldes ud til koder via bridge.DRGDiagnoseGruppe. -1 = tomt sæt (ingen diagnoser).", Source: [sds_drg.DRG.DIAGNOSER.DIAGNOSE, sds_drg.DRGPSYK.Psyk_Diagnose.Diagnose, sds_drg.DRG.DIAGNOSER.ART, sds_drg.DRGPSYK.Psyk_Diagnose.ART, sds_drg.DRG.DIAGNOSER.SIDEANGIVELSE, sds_drg.DRGPSYK.Psyk_Diagnose.SIDEANGIVELSE] }
+    dw_ek_DRGProcedureGruppe: { Type: FK, DataType: INT, FK-Target: bridge.DRGProcedureGruppe, Description: "Gruppenøgle for kontaktens distinkte sæt af (procedure, producerende enhed); foldes ud via bridge.DRGProcedureGruppe. -1 = tomt sæt.", Source: [sds_drg.DRG.PROCEDURE.PROCEDURE, sds_drg.DRGPSYK.Psyk_procedure.PROCEDUREKODE, sds_drg.DRG.PROCEDURE.SIDEANGIVELSE, sds_drg.DRGPSYK.Psyk_procedure.SIDEANGIVELSE, sds_drg.DRG.PROCEDURE.HANDLINGSSPEC, sds_drg.DRGPSYK.Psyk_procedure.HANDLINGSSPEC, sds_drg.DRG.PROCEDURE.KONTRAST, sds_drg.DRGPSYK.Psyk_procedure.KONTRAST, sds_drg.DRG.PROCEDURE.PRODUCERENDE_ENHED, sds_drg.DRGPSYK.Psyk_procedure.PRODUCERENDE_ENHED] }
+    dw_ek_Organisation_sygehus: { Type: FK, DataType: INT, FK-Target: dim.Organisation, Source: [sds_drg.DRG.DRGKONTAKT.SYGEHUS, sds_drg.DRGPSYK.Psyk_kontakt.SYGEHUS], Description: "Nøgle til det sygehus, kontakten hører til." }
+    dw_ek_Organisation_kontaktansvar: { Type: FK, DataType: INT, FK-Target: dim.Organisation, Source: [sds_drg.DRG.DRGKONTAKT.DRG_KONTAKT_ENHED, sds_drg.DRGPSYK.Psyk_kontakt.KONTAKT_ENHED], Description: "Nøgle til den enhed, der har ansvaret for kontakten." }
+    dw_ek_Organisation_forloebselement: { Type: FK, DataType: INT, FK-Target: dim.Organisation, Source: [sds_drg.DRG.DRGKONTAKT.DRG_FORLOBSELEMENT_ENHED], Description: "Nøgle til den enhed, der har forløbselementet." }
+    dw_ek_Organisation_henvisende: { Type: FK, DataType: INT, FK-Target: dim.Organisation, Source: [sds_drg.DRG.DRGKONTAKT.HENVISENDEINSTANS], Description: "Nøgle til den henvisende instans." }
+    dw_ek_Dato_ind: { Type: FK, DataType: INT, FK-Target: dim.Dato, Source: [sds_drg.DRG.DRGKONTAKT.INDTIDSPUNKT_DRGKONTAKT, sds_drg.DRGPSYK.Psyk_kontakt.INDTIDSPUNKT_KONTAKT], Description: "Datoen, hvor kontakten begyndte." }
+    dato_tid_ind: { DataType: DATETIME2, Source: [sds_drg.DRG.DRGKONTAKT.INDTIDSPUNKT_DRGKONTAKT, sds_drg.DRGPSYK.Psyk_kontakt.INDTIDSPUNKT_KONTAKT], Description: "Tidspunktet, hvor kontakten begyndte." }
+    dw_ek_Dato_ud: { Type: FK, DataType: INT, FK-Target: dim.Dato, Source: [sds_drg.DRG.DRGKONTAKT.UDTIDSPUNKT_DRGKONTAKT, sds_drg.DRGPSYK.Psyk_kontakt.UDTIDSPUNKT_KONTAKT], Description: "Datoen, hvor kontakten sluttede." }
+    dato_tid_ud: { DataType: DATETIME2, Source: [sds_drg.DRG.DRGKONTAKT.UDTIDSPUNKT_DRGKONTAKT, sds_drg.DRGPSYK.Psyk_kontakt.UDTIDSPUNKT_KONTAKT], Description: "Tidspunktet, hvor kontakten sluttede." }
+    dw_ek_Dato_henvisning: { Type: FK, DataType: INT, FK-Target: dim.Dato, Source: [sds_drg.DRG.DRGKONTAKT.HENVISNINGSTIDSPUNKT], Description: "Datoen for henvisningen." }
 
-    pris_drg: { Type: Measure, DataType: DECIMAL(19,4), Source: [sds_drg.DRG.DRGKONTAKT.PRIS_DRG] }
-    langliggerpris: { Type: Measure, DataType: DECIMAL(19,4), Source: [sds_drg.DRG.DRGKONTAKT.LANGLIGGERPRIS] }
-    totalpris_drg: { Type: Measure, DataType: DECIMAL(19,4), Source: [sds_drg.DRG.DRGKONTAKT.TOTALPRIS_DRG] }
-    langliggerdage: { Type: Measure, DataType: INT, Source: [sds_drg.DRG.DRGKONTAKT.LANGLIGGERDAGE] }
-    liggedage: { Type: Measure, DataType: INT, Source: [sds_drg.DRG.DRGKONTAKT.LIGGEDAGE] }
-    kontaktdage: { Type: Measure, DataType: INT, Source: [sds_drg.DRG.DRGKONTAKT.KONTAKTDAGE] }
-    varighed_time: { Type: Measure, DataType: DECIMAL(19,4), Source: [sds_drg.DRG.DRGKONTAKT.VARIGHED_TIME] }
+    pris_drg: { Type: Measure, DataType: DECIMAL(19,4), Source: [sds_drg.DRG.DRGKONTAKT.PRIS_DRG], Description: "DRG-pris for kontakten." }
+    langliggerpris: { Type: Measure, DataType: DECIMAL(19,4), Source: [sds_drg.DRG.DRGKONTAKT.LANGLIGGERPRIS], Description: "Langliggerpris for kontakten." }
+    totalpris_drg: { Type: Measure, DataType: DECIMAL(19,4), Source: [sds_drg.DRG.DRGKONTAKT.TOTALPRIS_DRG], Description: "Samlet DRG-pris for kontakten." }
+    langliggerdage: { Type: Measure, DataType: INT, Source: [sds_drg.DRG.DRGKONTAKT.LANGLIGGERDAGE], Description: "Antal langliggerdage på kontakten." }
+    liggedage: { Type: Measure, DataType: INT, Source: [sds_drg.DRG.DRGKONTAKT.LIGGEDAGE], Description: "Antal liggedage på kontakten." }
+    kontaktdage: { Type: Measure, DataType: INT, Source: [sds_drg.DRG.DRGKONTAKT.KONTAKTDAGE], Description: "Antal kontaktdage på kontakten." }
+    varighed_time: { Type: Measure, DataType: DECIMAL(19,4), Source: [sds_drg.DRG.DRGKONTAKT.VARIGHED_TIME], Description: "Kontaktens varighed i timer." }
 
     forloeb_totalpris: { Type: Measure, DataType: DECIMAL(19,4), Source: [sds_drg.DRG.DRGSGHFORLOB.TOTALPRIS_DRGSGHF], Description: "Kun på den bærende kontakt (tungeste)." }
-    forloeb_pris_drg: { Type: Measure, DataType: DECIMAL(19,4), Source: [sds_drg.DRG.DRGSGHFORLOB.PRIS_DRG_DRGSGHF] }
-    forloeb_langliggerpris: { Type: Measure, DataType: DECIMAL(19,4), Source: [sds_drg.DRG.DRGSGHFORLOB.LANGLIGGERPRIS_DRGSGHF] }
+    forloeb_pris_drg: { Type: Measure, DataType: DECIMAL(19,4), Source: [sds_drg.DRG.DRGSGHFORLOB.PRIS_DRG_DRGSGHF], Description: "DRG-pris for hele forløbet." }
+    forloeb_langliggerpris: { Type: Measure, DataType: DECIMAL(19,4), Source: [sds_drg.DRG.DRGSGHFORLOB.LANGLIGGERPRIS_DRGSGHF], Description: "Langliggerpris for hele forløbet." }
     forloeb_loensumafgift_pris: { Type: Measure, DataType: DECIMAL(19,4), Source: [sds_drg.DRG.DRGSGHFORLOB.LONSUMAFGIFT_PRIS_DRGSGHF] }
     forloeb_loensumafgift_langliggerpris: { Type: Measure, DataType: DECIMAL(19,4), Source: [sds_drg.DRG.DRGSGHFORLOB.LONSUMAFGIFT_LANGLIGGERPRIS] }
-    forloeb_antal_kontakter: { Type: Measure, DataType: INT, Source: [sds_drg.DRG.DRGSGHFORLOB.ANTAL_I_FORLOB] }
+    forloeb_antal_kontakter: { Type: Measure, DataType: INT, Source: [sds_drg.DRG.DRGSGHFORLOB.ANTAL_I_FORLOB], Description: "Antal kontakter i forløbet." }
     forloeb_mrk_naerhed_1: { DataType: NVARCHAR(6), Source: [sds_drg.DRG.DRGSGHFORLOB.MRK_NAERHED_1] }
     forloeb_mrk_naerhed_2: { DataType: NVARCHAR(6), Source: [sds_drg.DRG.DRGSGHFORLOB.MRK_NAERHED_2] }
     forloeb_mrk_naerhed_4: { DataType: NVARCHAR(6), Source: [sds_drg.DRG.DRGSGHFORLOB.MRK_NAERHED_4] }
-    forloeb_mrk_kirurgi: { DataType: NVARCHAR(6), Source: [sds_drg.DRG.DRGSGHFORLOB.MRK_Kirurgi] }
+    forloeb_mrk_kirurgi: { DataType: NVARCHAR(6), Source: [sds_drg.DRG.DRGSGHFORLOB.MRK_Kirurgi], Description: "Markering af kirurgi i forløbet." }
     forloeb_pris_psykiatriforloeb: { Type: Measure, DataType: DECIMAL(19,4), Source: [sds_drg.DRGPSYK.Psyk_forloeb.PRIS_PsykiatriForloeb], Description: "Kun på den bærende kontakt (forløbets første)." }
     forloeb_dtd_justeret_takst: { Type: Measure, DataType: DECIMAL(19,4), Source: [sds_drg.DRGPSYK.Psyk_forloeb.DtdJusteretTakst] }
     forloeb_loensumafgift_pris_psyk: { Type: Measure, DataType: DECIMAL(19,4), Source: [sds_drg.DRGPSYK.Psyk_forloeb.LONSUMAFGIFT_PRIS_Forloeb] }
-    forloeb_liggedage: { Type: Measure, DataType: DECIMAL(19,4), Source: [sds_drg.DRGPSYK.Psyk_forloeb.LIGGEDAGE_Forloeb] }
-    forloeb_antal_kontakter_psyk: { Type: Measure, DataType: INT, Source: [sds_drg.DRGPSYK.Psyk_forloeb.ANTAL_I_FORLOEB] }
+    forloeb_liggedage: { Type: Measure, DataType: DECIMAL(19,4), Source: [sds_drg.DRGPSYK.Psyk_forloeb.LIGGEDAGE_Forloeb], Description: "Antal liggedage i forløbet." }
+    forloeb_antal_kontakter_psyk: { Type: Measure, DataType: INT, Source: [sds_drg.DRGPSYK.Psyk_forloeb.ANTAL_I_FORLOEB], Description: "Antal kontakter i det psykiatriske forløb." }
 
     tungeste_drgkontakt: { DataType: NVARCHAR(6), Source: [sds_drg.DRG.DRGKONTAKT.TUNGESTE_DRGKONTAKT], Description: "Degenereret bærer-flag." }
     udfaldsgivende_kontakt: { DataType: NVARCHAR(6), Source: [sds_drg.DRG.DRGKONTAKT.UDFALDSGIVENDE_KONTAKT], Description: "Degenereret flag — afviger fra tungeste på ~10 % af kontakterne." }
-    dw_haendelsestidspunkt: { DataType: DATETIME2, Source: [sds_drg.DRG.DRGKONTAKT.INDTIDSPUNKT_DRGKONTAKT, sds_drg.DRGPSYK.Psyk_kontakt.INDTIDSPUNKT_KONTAKT] }
-    dw_is_deleted: { DataType: BIT, Expr: "Arkivets soft-delete båret igennem — en tilbagetrukket kontakt retireres, aldrig slettes" }
+    dw_haendelsestidspunkt: { DataType: DATETIME2, Source: [sds_drg.DRG.DRGKONTAKT.INDTIDSPUNKT_DRGKONTAKT, sds_drg.DRGPSYK.Psyk_kontakt.INDTIDSPUNKT_KONTAKT], Description: "Tidspunktet, hvor kontakten begyndte." }
+    dw_sk_Borger: { Type: FK, DataType: INT, FK-Target: dim.Borger, Expr: "dim.Borger.dw_sk_Borger for den levende version, hvor dw_valid_from <= dw_haendelsestidspunkt < dw_valid_to; dw_ek_Borger -1 og -2 føres uændret over", Description: "Den version af borgeren (adresse m.m.), der gjaldt ved kontaktens start. -1 når borgeren eller en gældende version ikke findes, eller når dw_haendelsestidspunkt mangler. -2 fra dw_ek_Borger står uændret." }
+    populationsansvar: { DataType: NVARCHAR(50), Expr: "dim.Borger.populationsansvar for den version, dw_sk_Borger peger på; NULL når dw_sk_Borger ikke peger på en version", Description: "Sygehuset med populationsansvar fra den version af borgeren, dw_sk_Borger peger på. NULL når der ikke er en gældende version, eller når versionen ikke har noget populationsansvar." }
+    dw_is_deleted: { DataType: BIT, Expr: "Arkivets soft-delete båret igennem — en tilbagetrukket kontakt retireres, aldrig slettes", Description: "1 hvis kontakten er tilbagetrukket i leverancen, ellers 0; rækken slettes aldrig." }
   Notes:
-    - "Transaktionsdimension: dw_ek_DRGKontakt er en delt nøgle med dim.DRGKontakt (begge sourced fra map.DRGKontakt via clean_code_DRGKontakt)."
+    - "Transaktionsdimension: dw_ek_DRGKontakt er en delt nøgle med dim.DRGKontakt."
     - "Kontroltotal i fact-asset'et: levende rækker og SUM(totalpris_drg) == arkivet pr. (leverancetype, takstsystem, aktivitetsaar) — afvigelse fejler kørslen."

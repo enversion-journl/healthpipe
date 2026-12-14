@@ -8,12 +8,7 @@ dso_lineage:
   Type: dimension
   TableName: dim.DRGKontakt
   Domain: [DRG]
-  Description: >
-    Transaktionsdimension for DRG-kontakter: dw_ek_DRGKontakt er en delt
-    nøgle med fct.DRGKontakt via map.DRGKontakt. Bærer alt deskriptivt —
-    inkl. lav-frekvens- og fritekst-attributter — så facten er fri for
-    tekstkolonner. Leverancens egne demografifelter er autoritative for
-    afregningen; dim.Borger's adressehistorik er bevidst ikke en erstatning.
+  Description: "Transaktionsdimension for DRG-kontakter: dw_ek_DRGKontakt er en delt nøgle med fct.DRGKontakt. Bærer alle beskrivende oplysninger, også sjældne og fritekst, så facten kun har nøgler og tal. Leverancens egne oplysninger om alder, køn og bopæl er afgørende for afregningen; adressehistorikken i dim.Borger er ikke en erstatning."
   Grain: "Én række pr. (leverancetype, takstsystem, kontakt) — samme grain som facten."
   SCD: type1
 
@@ -21,41 +16,41 @@ dso_lineage:
     - sds_drg: [DRG.DRGKONTAKT, DRG.DRGSGHFORLOB, DRGPSYK.Psyk_kontakt, DRGPSYK.Psyk_forloeb]
 
   Columns:
-    dw_ek_DRGKontakt: { Type: PK, DataType: INT }
-    clean_code_DRGKontakt: { DataType: NVARCHAR(255), Expr: "DRGKONTAKT_{leverancetype}_{takstsystem}_{KONTAKT_VAERDI}" }
-    leverancetype: { DataType: NVARCHAR(10), Expr: "'DRG' | 'DRGPSYK'" }
-    takstsystem: { DataType: NVARCHAR(3), Source: [sds_drg.DRG.DRGKONTAKT.takstsystem] }
-    aktivitetsaar: { DataType: NVARCHAR(6), Source: [sds_drg.DRG.DRGKONTAKT.AKTIVITETSAAR] }
+    dw_ek_DRGKontakt: { Type: PK, DataType: INT, Description: "Nøgle til kontakten; samme nøgle som i fct.DRGKontakt." }
+    clean_code_DRGKontakt: { DataType: NVARCHAR(255), Expr: "DRGKONTAKT_{leverancetype}_{takstsystem}_{KONTAKT_VAERDI}", Description: "Forretningsnøgle, der identificerer kontakten entydigt; dannet af leverancetype, takstsystem og kontaktens id." }
+    leverancetype: { DataType: NVARCHAR(10), Expr: "'DRG' | 'DRGPSYK'", Description: "Leverancen, kontakten kommer fra: DRG eller DRGPSYK (psykiatri)." }
+    takstsystem: { DataType: NVARCHAR(3), Source: [sds_drg.DRG.DRGKONTAKT.takstsystem], Description: "Kode for det takstsystem, kontakten er afregnet efter." }
+    aktivitetsaar: { DataType: NVARCHAR(6), Source: [sds_drg.DRG.DRGKONTAKT.AKTIVITETSAAR], Description: "Aktivitetsåret, kontakten hører til." }
     forloeb_noegle: { DataType: NVARCHAR(36), Source: [sds_drg.DRG.DRGSGHFORLOB.DRGKONTAKT_ID_IND, sds_drg.DRGPSYK.Psyk_forloeb.DW_EK_Kontakt_foerste], Description: "Ind-/første-kontaktens KONTAKT_VAERDI — forløbsidentiteten opløst i arkivet." }
-    tungeste_drgkontakt: { DataType: NVARCHAR(6), Source: [sds_drg.DRG.DRGKONTAKT.TUNGESTE_DRGKONTAKT] }
-    udfaldsgivende_kontakt: { DataType: NVARCHAR(6), Source: [sds_drg.DRG.DRGKONTAKT.UDFALDSGIVENDE_KONTAKT] }
-    kontakt_afsluttet: { DataType: NVARCHAR(6), Source: [sds_drg.DRGPSYK.Psyk_kontakt.KONTAKT_AFSLUTTET] }
-    drg_kode: { DataType: NVARCHAR(10), Source: [sds_drg.DRG.DRGKONTAKT.DRG] }
-    drg_grouper: { DataType: NVARCHAR(10), Source: [sds_drg.DRG.DRGKONTAKT.DRG_GROUPER] }
-    mdc: { DataType: NVARCHAR(10), Source: [sds_drg.DRG.DRGKONTAKT.MDC] }
+    tungeste_drgkontakt: { DataType: NVARCHAR(6), Source: [sds_drg.DRG.DRGKONTAKT.TUNGESTE_DRGKONTAKT], Description: "Markerer den tungeste DRG-kontakt i forløbet." }
+    udfaldsgivende_kontakt: { DataType: NVARCHAR(6), Source: [sds_drg.DRG.DRGKONTAKT.UDFALDSGIVENDE_KONTAKT], Description: "Markerer den udfaldsgivende kontakt i forløbet." }
+    kontakt_afsluttet: { DataType: NVARCHAR(6), Source: [sds_drg.DRGPSYK.Psyk_kontakt.KONTAKT_AFSLUTTET], Description: "Angiver, om kontakten er afsluttet." }
+    drg_kode: { DataType: NVARCHAR(10), Source: [sds_drg.DRG.DRGKONTAKT.DRG], Description: "DRG-koden." }
+    drg_grouper: { DataType: NVARCHAR(10), Source: [sds_drg.DRG.DRGKONTAKT.DRG_GROUPER], Description: "DRG-koden, som den er beregnet af grouperen." }
+    mdc: { DataType: NVARCHAR(10), Source: [sds_drg.DRG.DRGKONTAKT.MDC], Description: "MDC-koden (hoveddiagnosegruppe)." }
     regel: { DataType: NVARCHAR(10), Source: [sds_drg.DRG.DRGKONTAKT.REGEL] }
     rtc: { DataType: NVARCHAR(10), Source: [sds_drg.DRG.DRGKONTAKT.RTC] }
     d90ua05: { DataType: NVARCHAR(10), Source: [sds_drg.DRG.DRGKONTAKT.D90UA05] }
-    trimpunkt: { DataType: NVARCHAR(10), Source: [sds_drg.DRG.DRGKONTAKT.TRIMPUNKT] }
-    kontakttype: { DataType: NVARCHAR(100), Source: [sds_drg.DRG.DRGKONTAKT.KONTAKTTYPE, sds_drg.DRGPSYK.Psyk_kontakt.KONTAKTTYPE] }
-    drgkontakttype: { DataType: NVARCHAR(100), Source: [sds_drg.DRG.DRGKONTAKT.DRGKONTAKTTYPE] }
-    prioritet: { DataType: NVARCHAR(100), Source: [sds_drg.DRG.DRGKONTAKT.PRIORITET, sds_drg.DRGPSYK.Psyk_kontakt.PRIORITET] }
-    kontaktaarsag: { DataType: NVARCHAR(100), Source: [sds_drg.DRG.DRGKONTAKT.KONTAKTAARSAG] }
-    afslutningsmaade: { DataType: NVARCHAR(100), Source: [sds_drg.DRG.DRGKONTAKT.AFSLUTNINGSMAADE] }
-    henvisningsmaade: { DataType: NVARCHAR(100), Source: [sds_drg.DRG.DRGKONTAKT.HENVISNINGSMAADE] }
-    henvisningsaarsag: { DataType: NVARCHAR(100), Source: [sds_drg.DRG.DRGKONTAKT.HENVISNINGSAARSAG] }
-    speciale: { DataType: NVARCHAR(480), Source: [sds_drg.DRG.DRGKONTAKT.SPECIALE, sds_drg.DRGPSYK.Psyk_kontakt.SPECIALE] }
-    sygehusnavn: { DataType: NVARCHAR(510), Source: [sds_drg.DRG.DRGKONTAKT.SYGEHUSNAVN, sds_drg.DRGPSYK.Psyk_kontakt.SYGEHUSNAVN] }
-    sygehustype: { DataType: NVARCHAR(10), Source: [sds_drg.DRG.DRGKONTAKT.SYGEHUSTYPE, sds_drg.DRGPSYK.Psyk_kontakt.SYGEHUSTYPE] }
-    sygehus_region: { DataType: NVARCHAR(20), Source: [sds_drg.DRG.DRGKONTAKT.SYGEHUS_REGION, sds_drg.DRGPSYK.Psyk_kontakt.SYGEHUS_REGION] }
-    kontaktansvar_enhedsnavn: { DataType: NVARCHAR(510), Source: [sds_drg.DRG.DRGKONTAKT.DRG_KONTAKT_ENHEDSNAVN, sds_drg.DRGPSYK.Psyk_kontakt.KONTAKT_ENHEDSNAVN] }
-    betalingsaftale: { DataType: NVARCHAR(100), Source: [sds_drg.DRG.DRGKONTAKT.BETALINGSAFTALE] }
-    betaler: { DataType: NVARCHAR(100), Source: [sds_drg.DRG.DRGKONTAKT.BETALER] }
-    specialiseringsniveau: { DataType: NVARCHAR(100), Source: [sds_drg.DRG.DRGKONTAKT.SPECIALISERINGSNIVEAU] }
-    bo_kom: { DataType: NVARCHAR(20), Source: [sds_drg.DRG.DRGKONTAKT.BO_KOM, sds_drg.DRGPSYK.Psyk_kontakt.BO_KOM] }
-    bo_region: { DataType: NVARCHAR(20), Source: [sds_drg.DRG.DRGKONTAKT.BO_REGION, sds_drg.DRGPSYK.Psyk_kontakt.BO_REGION] }
-    bo_kom_kilde: { DataType: NVARCHAR(10), Source: [sds_drg.DRG.DRGKONTAKT.BO_KOM_SOURCE, sds_drg.DRGPSYK.Psyk_kontakt.BO_KOM_SOURCE] }
-    betaler_kom: { DataType: NVARCHAR(20), Source: [sds_drg.DRG.DRGKONTAKT.BETALER_KOM] }
-    betaler_region: { DataType: NVARCHAR(20), Source: [sds_drg.DRG.DRGKONTAKT.BETALER_REGION] }
-    alder_aar: { DataType: NVARCHAR(11), Source: [sds_drg.DRG.DRGKONTAKT.ALDER_AAR, sds_drg.DRGPSYK.Psyk_kontakt.ALDER_AAR_IND] }
-    koen: { DataType: NVARCHAR(1), Source: [sds_drg.DRG.DRGKONTAKT.KOEN, sds_drg.DRGPSYK.Psyk_kontakt.KOEN] }
+    trimpunkt: { DataType: NVARCHAR(10), Source: [sds_drg.DRG.DRGKONTAKT.TRIMPUNKT], Description: "Trimpunkt for DRG-koden." }
+    kontakttype: { DataType: NVARCHAR(100), Source: [sds_drg.DRG.DRGKONTAKT.KONTAKTTYPE, sds_drg.DRGPSYK.Psyk_kontakt.KONTAKTTYPE], Description: "Kontaktens type." }
+    drgkontakttype: { DataType: NVARCHAR(100), Source: [sds_drg.DRG.DRGKONTAKT.DRGKONTAKTTYPE], Description: "Kontaktens DRG-kontakttype." }
+    prioritet: { DataType: NVARCHAR(100), Source: [sds_drg.DRG.DRGKONTAKT.PRIORITET, sds_drg.DRGPSYK.Psyk_kontakt.PRIORITET], Description: "Kontaktens prioritet." }
+    kontaktaarsag: { DataType: NVARCHAR(100), Source: [sds_drg.DRG.DRGKONTAKT.KONTAKTAARSAG], Description: "Årsag til kontakten." }
+    afslutningsmaade: { DataType: NVARCHAR(100), Source: [sds_drg.DRG.DRGKONTAKT.AFSLUTNINGSMAADE], Description: "Måden, kontakten blev afsluttet på." }
+    henvisningsmaade: { DataType: NVARCHAR(100), Source: [sds_drg.DRG.DRGKONTAKT.HENVISNINGSMAADE], Description: "Måden, patienten blev henvist på." }
+    henvisningsaarsag: { DataType: NVARCHAR(100), Source: [sds_drg.DRG.DRGKONTAKT.HENVISNINGSAARSAG], Description: "Årsag til henvisningen." }
+    speciale: { DataType: NVARCHAR(480), Source: [sds_drg.DRG.DRGKONTAKT.SPECIALE, sds_drg.DRGPSYK.Psyk_kontakt.SPECIALE], Description: "Specialet, kontakten hører til." }
+    sygehusnavn: { DataType: NVARCHAR(510), Source: [sds_drg.DRG.DRGKONTAKT.SYGEHUSNAVN, sds_drg.DRGPSYK.Psyk_kontakt.SYGEHUSNAVN], Description: "Navn på det sygehus, kontakten hører til." }
+    sygehustype: { DataType: NVARCHAR(10), Source: [sds_drg.DRG.DRGKONTAKT.SYGEHUSTYPE, sds_drg.DRGPSYK.Psyk_kontakt.SYGEHUSTYPE], Description: "Type af det sygehus, kontakten hører til." }
+    sygehus_region: { DataType: NVARCHAR(20), Source: [sds_drg.DRG.DRGKONTAKT.SYGEHUS_REGION, sds_drg.DRGPSYK.Psyk_kontakt.SYGEHUS_REGION], Description: "Den region, sygehuset ligger i." }
+    kontaktansvar_enhedsnavn: { DataType: NVARCHAR(510), Source: [sds_drg.DRG.DRGKONTAKT.DRG_KONTAKT_ENHEDSNAVN, sds_drg.DRGPSYK.Psyk_kontakt.KONTAKT_ENHEDSNAVN], Description: "Navn på den enhed, der har ansvaret for kontakten." }
+    betalingsaftale: { DataType: NVARCHAR(100), Source: [sds_drg.DRG.DRGKONTAKT.BETALINGSAFTALE], Description: "Betalingsaftale for kontakten." }
+    betaler: { DataType: NVARCHAR(100), Source: [sds_drg.DRG.DRGKONTAKT.BETALER], Description: "Betaleren for kontakten." }
+    specialiseringsniveau: { DataType: NVARCHAR(100), Source: [sds_drg.DRG.DRGKONTAKT.SPECIALISERINGSNIVEAU], Description: "Specialiseringsniveau for kontakten." }
+    bo_kom: { DataType: NVARCHAR(20), Source: [sds_drg.DRG.DRGKONTAKT.BO_KOM, sds_drg.DRGPSYK.Psyk_kontakt.BO_KOM], Description: "Patientens bopælskommune." }
+    bo_region: { DataType: NVARCHAR(20), Source: [sds_drg.DRG.DRGKONTAKT.BO_REGION, sds_drg.DRGPSYK.Psyk_kontakt.BO_REGION], Description: "Patientens bopælsregion." }
+    bo_kom_kilde: { DataType: NVARCHAR(10), Source: [sds_drg.DRG.DRGKONTAKT.BO_KOM_SOURCE, sds_drg.DRGPSYK.Psyk_kontakt.BO_KOM_SOURCE], Description: "Kilden til oplysningen om patientens bopælskommune." }
+    betaler_kom: { DataType: NVARCHAR(20), Source: [sds_drg.DRG.DRGKONTAKT.BETALER_KOM], Description: "Betalerens kommune." }
+    betaler_region: { DataType: NVARCHAR(20), Source: [sds_drg.DRG.DRGKONTAKT.BETALER_REGION], Description: "Betalerens region." }
+    alder_aar: { DataType: NVARCHAR(11), Source: [sds_drg.DRG.DRGKONTAKT.ALDER_AAR, sds_drg.DRGPSYK.Psyk_kontakt.ALDER_AAR_IND], Description: "Patientens alder i år." }
+    koen: { DataType: NVARCHAR(1), Source: [sds_drg.DRG.DRGKONTAKT.KOEN, sds_drg.DRGPSYK.Psyk_kontakt.KOEN], Description: "Patientens køn." }

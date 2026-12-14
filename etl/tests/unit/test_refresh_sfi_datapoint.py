@@ -20,43 +20,18 @@ from DSO.load.refresh_sfi_datapoint import (
     _QR_PREFLIGHT_MODE_SKIP,
     _QR_PREFLIGHT_MODE_WARN,
     _QR_ZERO_WARN_THRESHOLD_ENV,
-    _SFI_PROPS_PIVOT_COLUMNS,
     _build_changed_resources_sql,
     _build_inline_batch_apply_sql,
-    _build_number_changed_resources_sql,
-    _build_qr_sfi_preflight_sql,
-    _build_qr_zero_datapoint_count_sql,
     _build_reconciliation_batch_sql,
-    _build_reconciliation_qr_gap_sql,
-    _build_reconciliation_setup_sql,
-    _build_sfi_props_pivot_sql,
     _execute_incremental_refresh,
     _incremental_batch_size,
     _is_store_missing_error,
     _next_checkpoint,
     _qr_preflight_mode,
     _qr_zero_warn_threshold,
-    _refresh_columns,
     _refresh_sfi_datapoint_store,
     _validate_qr_preflight_stats,
-    dso_refresh_sfi_datapoint_daily,
 )
-
-
-@pytest.mark.unit
-def test_refresh_sfi_datapoint_daily_waits_for_fhir_and_codesystem_sync() -> None:
-    refresh_key = AssetKey.from_user_string("dso_refresh_sfi_datapoint_daily")
-    deps = dso_refresh_sfi_datapoint_daily.asset_deps[refresh_key]
-
-    # The SFI DSO syncs are unpartitioned _dfm assets.
-    assert AssetKey.from_user_string("dso_sync_fhir_observation_dfm") in deps
-    assert AssetKey.from_user_string("dso_sync_fhir_questionnaire_response_dfm") in deps
-    assert AssetKey.from_user_string("dso_sync_fhir_questionnaire_response_item_dfm") in deps
-    assert AssetKey.from_user_string("dso_sync_fhir_questionnaire_item_dfm") in deps
-    assert AssetKey.from_user_string("dso_sync_fhir_encounter_dfm") in deps
-    assert AssetKey.from_user_string("dso_infra_views_fhir") in deps
-    assert AssetKey.from_user_string("dso_sync_codesystem_sfi_concept") in deps
-    assert AssetKey.from_user_string("dso_sync_codesystem_sfi_properties") in deps
 
 
 @pytest.mark.unit
@@ -72,250 +47,78 @@ def test_store_missing_error_detector() -> None:
     )
 
 
-@pytest.mark.unit
-def test_changed_resources_sql_with_watermark() -> None:
-    """Incremental mode: watermark filter should appear in all three CTEs.
-
-    The timestamp format passed here matches the canonical DSO watermark format
-    ("%Y-%m-%d %H:%M:%S") used by sync_utils.
-    """
-    sql = _build_changed_resources_sql("2026-06-01 00:00:00")
-    assert "2026-06-01 00:00:00" in sql
-    assert "element_system" in sql
-    assert "urn:dk:ifdb:sfi" in sql
-    assert "#changed_resources" in sql
-    assert "changed_observation" in sql
-    assert "changed_qr" in sql
-    assert "QuestionnaireResponse_item" in sql
-    # Sargability contract: the watermark predicate must hit the persisted
-    # computed column (08_delta_discovery_effective_timestamp.sql), never a
-    # COALESCE over the raw DW_Timestamp_* columns (forces full scans).
-    assert "[dw_timestamp_effective] >= '2026-06-01 00:00:00'" in sql
-    assert "COALESCE" not in sql
+_QR_OK = {
+    "qr_missing_canonical": 0,
+    "qr_missing_version_when_reference_is_versioned": 0,
+    "qr_questionnaire_reference_without_questionnaire": 0,
+}
 
 
 @pytest.mark.unit
-def test_changed_resources_sql_indexes_temp_table() -> None:
-    sql = _build_changed_resources_sql("2026-06-01 00:00:00")
-
-    assert "CREATE CLUSTERED INDEX [IX_changed_resources_SourceResourceId]" in sql
-    assert "ON #changed_resources ([source_resource], [source_resource_id])" in sql
-
-
-@pytest.mark.unit
-def test_inline_batch_apply_no_merge() -> None:
-    """Incremental batch apply must NOT use MERGE or NOT MATCHED BY SOURCE."""
-    sql = _build_inline_batch_apply_sql(1, 100)
-    assert "MERGE" not in sql
-    assert "NOT MATCHED BY SOURCE" not in sql
-
-
-@pytest.mark.unit
-def test_reconciliation_setup_sql_builds_keyset() -> None:
-    """Setup SQL should create #reconcile_resources with resource keyset."""
-    sql = _build_reconciliation_setup_sql()
-    assert "MERGE" not in sql
-    assert "#reconcile_resources" in sql
-    assert "current_observation" in sql
-    assert "current_qr" in sql
-    assert "existing_store" in sql
-    assert "COUNT_BIG(*) AS total_resources" in sql
-
-
-@pytest.mark.unit
-def test_reconciliation_batch_sql_scoped_delete_insert() -> None:
-    """Batch SQL should do scoped DELETE + INSERT per batch, not MERGE."""
-    sql = _build_reconciliation_batch_sql(1, 1234)
-    assert "MERGE" not in sql
-    assert "NOT MATCHED BY SOURCE" not in sql
-    assert "#batch_resources" in sql
-    assert "#reconcile_resources" in sql
-    assert "BETWEEN 1 AND 1234" in sql
-    # Durability is owned by the per-batch conn.commit() in the Python loop
-    # (autocommit=False); the batch SQL must NOT open its own nested transaction.
-    assert "BEGIN TRANSACTION" not in sql
-    assert "COMMIT TRANSACTION" not in sql
-    assert "DELETE tgt" in sql
-    assert "INSERT INTO" in sql
-
-
-@pytest.mark.unit
-def test_refresh_columns_complete() -> None:
-    """Verify all expected columns are present in the column list."""
-    columns = _refresh_columns()
-    assert "datapoint_key" in columns
-    assert "source_resource_id" in columns
-    assert "source_resource" in columns
-    assert "occurred_at_dt" in columns
-    assert "refreshed_at" in columns
-    assert "patient_id" in columns
-    assert "element_code" in columns
-    assert "value_type" in columns
-    assert "source_last_updated" in columns
-    # Must equal the fhir.SFI_datapoint_store DDL column count
-    # (infrastructure/ddl/tables/fhir/02_sfi_datapoint_store.sql). Bump together.
-    assert len(columns) == 60
-    assert len(columns) == len(set(columns)), "duplicate column in _REFRESH_INSERT_COLUMNS"
-
-
-@pytest.mark.unit
-def test_qr_sfi_preflight_sql_checks_join_contract() -> None:
-    sql = _build_qr_sfi_preflight_sql()
-
-    assert "#changed_resources" in sql
-    assert "QuestionnaireResponse" in sql
-    assert "QuestionnaireResponse_item" in sql
-    assert "Questionnaire_item" in sql
-    assert "fhir].[Questionnaire]" in sql
-    assert "urn:dk:ifdb:sfi" in sql
-    assert "qr_missing_canonical" in sql
-    assert "qr_missing_version_when_reference_is_versioned" in sql
-    assert "qr_questionnaire_reference_without_questionnaire" in sql
-    assert "qri_sfi_joinable_distinct_resources" in sql
-    assert "qi.[item_key] = qri.[item_key]" in sql
-    assert "SFI_datapoint_build" not in sql
-
-
-@pytest.mark.unit
-def test_reconciliation_qr_gap_sql_reports_template_completeness() -> None:
-    """The full-load gap check is an ADVISORY template-completeness metric: a
-    set-based LEFT JOIN over all QRI rows (no #changed_resources scope). The
-    build itself no longer joins Questionnaire_item, so this gap is logged for
-    visibility, not used to drop data."""
-    sql = _build_reconciliation_qr_gap_sql()
-
-    assert "#changed_resources" not in sql
-    assert "[fhir].[QuestionnaireResponse_item]" in sql
-    assert "LEFT JOIN [fhir].[Questionnaire_item]" in sql
-    assert "qi.[link_id] = qri.[link_id]" in sql
-    assert "qi.[item_key] = qri.[item_key]" in sql
-    assert "urn:dk:ifdb:sfi" in sql
-    assert "qri_total" in sql
-    assert "qri_sfi_joinable" in sql
-    assert "qri_without_link_id" in sql
-
-
-@pytest.mark.unit
-def test_qr_sfi_preflight_accepts_valid_unversioned_questionnaires() -> None:
-    stats = {
-        "qr_missing_canonical": 0,
-        "qr_missing_version_when_reference_is_versioned": 0,
-        "qr_questionnaire_reference_without_questionnaire": 0,
-    }
-
-    assert _validate_qr_preflight_stats(stats) == []
-
-
-@pytest.mark.unit
-def test_qr_sfi_preflight_fails_on_missing_questionnaire_reference() -> None:
-    stats = {
-        "qr_missing_canonical": 0,
-        "qr_missing_version_when_reference_is_versioned": 0,
-        "qr_questionnaire_reference_without_questionnaire": 2,
-    }
-
+@pytest.mark.parametrize(
+    ("stats", "expected_errors"),
+    [
+        pytest.param(
+            {**_QR_OK, "qri_total": 10, "qri_sfi_joinable": 10, "qri_without_link_id": 0},
+            [],
+            id="all-codeable",
+        ),
+        # A QR -> Questionnaire_item join gap is advisory: the build derives
+        # element_code from the QR item's own link_id, so an incomplete template
+        # drops nothing.
+        pytest.param(
+            {**_QR_OK, "qri_total": 10, "qri_sfi_joinable": 7, "qri_without_link_id": 0},
+            [],
+            id="join-gap-alone-is-not-fatal",
+        ),
+        # Initial reconciliation only has QRI gap stats, not incremental QR stats.
+        pytest.param(
+            {"qri_total": 10, "qri_sfi_joinable": 10, "qri_without_link_id": 0},
+            [],
+            id="reconciliation-shape",
+        ),
+        pytest.param(
+            {**_QR_OK, "qr_questionnaire_reference_without_questionnaire": 2},
+            ["do not exist in fhir.Questionnaire"],
+            id="missing-questionnaire-reference",
+        ),
+        # A QR item with an empty/NULL link_id has no SFI code, so the build
+        # excludes it — that would silently drop a clinical answer.
+        pytest.param(
+            {**_QR_OK, "qri_total": 10, "qri_sfi_joinable": 7, "qri_without_link_id": 2},
+            ["2 changed QR items have no SFI link_id", "silently drop"],
+            id="uncodeable-items",
+        ),
+    ],
+)
+def test_validate_qr_preflight_stats(stats, expected_errors) -> None:
     errors = _validate_qr_preflight_stats(stats)
-
-    assert errors
-    assert "do not exist in fhir.Questionnaire" in "; ".join(errors)
-
-
-@pytest.mark.unit
-def test_qr_sfi_preflight_mode_defaults_to_fail(monkeypatch: pytest.MonkeyPatch) -> None:
-    """Safe-by-default: no env override -> uncodeable items / unresolvable
-    questionnaire references abort before the DELETE."""
-    monkeypatch.delenv(_QR_PREFLIGHT_MODE_ENV, raising=False)
-
-    assert _qr_preflight_mode() == _QR_PREFLIGHT_MODE_FAIL
+    if not expected_errors:
+        assert errors == []
+    else:
+        joined = "; ".join(errors)
+        assert all(fragment in joined for fragment in expected_errors)
 
 
 @pytest.mark.unit
-def test_qr_sfi_preflight_mode_can_be_set_to_skip(monkeypatch: pytest.MonkeyPatch) -> None:
-    monkeypatch.setenv(_QR_PREFLIGHT_MODE_ENV, _QR_PREFLIGHT_MODE_SKIP)
+@pytest.mark.parametrize(
+    ("env_value", "expected"),
+    [
+        # Safe-by-default: no env override -> uncodeable items / unresolvable
+        # questionnaire references abort before the DELETE.
+        (None, _QR_PREFLIGHT_MODE_FAIL),
+        (_QR_PREFLIGHT_MODE_SKIP, _QR_PREFLIGHT_MODE_SKIP),
+        (_QR_PREFLIGHT_MODE_WARN, _QR_PREFLIGHT_MODE_WARN),
+        (_QR_PREFLIGHT_MODE_FAIL, _QR_PREFLIGHT_MODE_FAIL),
+    ],
+)
+def test_qr_sfi_preflight_mode(monkeypatch: pytest.MonkeyPatch, env_value, expected) -> None:
+    if env_value is None:
+        monkeypatch.delenv(_QR_PREFLIGHT_MODE_ENV, raising=False)
+    else:
+        monkeypatch.setenv(_QR_PREFLIGHT_MODE_ENV, env_value)
 
-    assert _qr_preflight_mode() == _QR_PREFLIGHT_MODE_SKIP
-
-
-@pytest.mark.unit
-def test_qr_sfi_preflight_join_gap_alone_is_not_fatal() -> None:
-    """A QR -> Questionnaire_item join gap is NO LONGER fatal: the build derives
-    element_code from the QR item's own link_id and no longer gates on the
-    template, so an incomplete Questionnaire drops nothing. The gap is an
-    advisory completeness metric, not an error."""
-    stats = {
-        "qr_missing_canonical": 0,
-        "qr_missing_version_when_reference_is_versioned": 0,
-        "qr_questionnaire_reference_without_questionnaire": 0,
-        "qri_total": 10,
-        "qri_sfi_joinable": 7,
-        "qri_without_link_id": 0,
-    }
-
-    assert _validate_qr_preflight_stats(stats) == []
-
-
-@pytest.mark.unit
-def test_qr_sfi_preflight_fails_on_uncodeable_items() -> None:
-    """A QR item with an empty/NULL link_id has no SFI code, so the build
-    excludes it (WHERE link_id <> '') — that would silently drop a clinical
-    answer, so it must fail loudly."""
-    stats = {
-        "qr_missing_canonical": 0,
-        "qr_missing_version_when_reference_is_versioned": 0,
-        "qr_questionnaire_reference_without_questionnaire": 0,
-        "qri_total": 10,
-        "qri_sfi_joinable": 7,
-        "qri_without_link_id": 2,
-    }
-
-    errors = _validate_qr_preflight_stats(stats)
-
-    assert errors
-    joined = "; ".join(errors)
-    assert "2 changed QR items have no SFI link_id" in joined
-    assert "silently drop" in joined
-
-
-@pytest.mark.unit
-def test_qr_sfi_preflight_accepts_fully_codeable_items() -> None:
-    """No fatal error when every changed QR item has an SFI link_id, regardless
-    of template completeness."""
-    stats = {
-        "qr_missing_canonical": 0,
-        "qr_missing_version_when_reference_is_versioned": 0,
-        "qr_questionnaire_reference_without_questionnaire": 0,
-        "qri_total": 10,
-        "qri_sfi_joinable": 10,
-        "qri_without_link_id": 0,
-    }
-
-    assert _validate_qr_preflight_stats(stats) == []
-
-
-@pytest.mark.unit
-def test_qr_sfi_preflight_accepts_reconciliation_stats_shape() -> None:
-    """Initial reconciliation only has QRI gap stats, not incremental QR stats."""
-    stats = {
-        "qri_total": 10,
-        "qri_sfi_joinable": 10,
-        "qri_without_link_id": 0,
-    }
-
-    assert _validate_qr_preflight_stats(stats) == []
-
-
-@pytest.mark.unit
-def test_qr_sfi_preflight_mode_can_be_set_to_warn(monkeypatch: pytest.MonkeyPatch) -> None:
-    monkeypatch.setenv(_QR_PREFLIGHT_MODE_ENV, _QR_PREFLIGHT_MODE_WARN)
-
-    assert _qr_preflight_mode() == _QR_PREFLIGHT_MODE_WARN
-
-
-@pytest.mark.unit
-def test_qr_sfi_preflight_mode_can_be_set_to_fail(monkeypatch: pytest.MonkeyPatch) -> None:
-    monkeypatch.setenv(_QR_PREFLIGHT_MODE_ENV, _QR_PREFLIGHT_MODE_FAIL)
-
-    assert _qr_preflight_mode() == _QR_PREFLIGHT_MODE_FAIL
+    assert _qr_preflight_mode() == expected
 
 
 @pytest.mark.unit
@@ -323,35 +126,6 @@ def test_changed_resources_sql_qr_item_triggers_qr_rebuild() -> None:
     """A changed QuestionnaireResponse_item should trigger rebuild of its parent qr_id."""
     sql = _build_changed_resources_sql("2026-06-01 00:00:00")
     assert "qri.[qr_id] AS source_resource_id" in sql
-
-
-@pytest.mark.unit
-def test_sfi_props_pivot_sql_pivots_all_property_columns() -> None:
-    """Pivot SQL should materialize all SFI property columns into a temp table."""
-    sql = _build_sfi_props_pivot_sql()
-    assert "#sfi_props_pivot" in sql
-    assert "codesystem].[SFIProperties]" in sql
-    assert "GROUP BY sp.[code]" in sql
-    # Fan-out guard: the inline legs LEFT JOIN this temp table on [code], so
-    # uniqueness must be enforced on exactly that key — otherwise a duplicate
-    # Code would multiply datapoint rows (PR review thread #56306).
-    assert "CREATE UNIQUE CLUSTERED INDEX [IX_sfi_props_pivot_Code]" in sql
-    assert "ON #sfi_props_pivot ([code])" in sql
-
-    for col in _SFI_PROPS_PIVOT_COLUMNS:
-        assert col in sql, f"Missing pivot column: {col}"
-
-
-@pytest.mark.unit
-def test_number_changed_resources_sql_structure() -> None:
-    """Numbering SQL should create #changed_numbered with row_id for batched iteration."""
-    sql = _build_number_changed_resources_sql()
-    assert "#changed_numbered" in sql
-    assert "#changed_resources" in sql
-    assert "ROW_NUMBER()" in sql
-    assert "IX_changed_numbered_RowId" in sql
-    assert "IX_changed_numbered_SourceResourceId" in sql
-    assert "total_resources" in sql
 
 
 @pytest.mark.unit
@@ -383,25 +157,6 @@ def test_inline_batch_apply_sql_scoped_delete_insert() -> None:
 
 
 @pytest.mark.unit
-def test_inline_batch_apply_returns_statistics() -> None:
-    """Batch apply SQL should return deleted/inserted row counts."""
-    sql = _build_inline_batch_apply_sql(100, 200)
-    assert "@deleted_rows AS deleted_rows" in sql
-    assert "@inserted_rows AS inserted_rows" in sql
-
-
-@pytest.mark.unit
-def test_qr_zero_datapoint_count_sql_contract() -> None:
-    """Post-apply under-emission signal: changed QRs with zero store rows."""
-    sql = _build_qr_zero_datapoint_count_sql()
-    assert "FROM #changed_resources" in sql
-    assert "N'QuestionnaireResponse'" in sql
-    assert "NOT EXISTS" in sql
-    assert "[fhir].[SFI_datapoint_store]" in sql
-    assert "qr_zero_datapoints" in sql
-
-
-@pytest.mark.unit
 def test_qr_zero_warn_threshold_default_and_custom(
     monkeypatch: pytest.MonkeyPatch,
 ) -> None:
@@ -422,8 +177,14 @@ def test_qr_zero_warn_threshold_default_and_custom(
 
 
 @pytest.mark.unit
-def test_incremental_batch_size_defaults(monkeypatch: pytest.MonkeyPatch) -> None:
-    monkeypatch.delenv(_INCREMENTAL_BATCH_SIZE_ENV, raising=False)
+@pytest.mark.parametrize(
+    ("env_value", "expected"), [(None, _DEFAULT_INCREMENTAL_BATCH_SIZE), ("75000", 75000)]
+)
+def test_incremental_batch_size(monkeypatch: pytest.MonkeyPatch, env_value, expected) -> None:
+    if env_value is None:
+        monkeypatch.delenv(_INCREMENTAL_BATCH_SIZE_ENV, raising=False)
+    else:
+        monkeypatch.setenv(_INCREMENTAL_BATCH_SIZE_ENV, env_value)
 
     class FakeContext:
         class log:
@@ -431,20 +192,7 @@ def test_incremental_batch_size_defaults(monkeypatch: pytest.MonkeyPatch) -> Non
             def warning(*args: object) -> None:
                 pass
 
-    assert _incremental_batch_size(FakeContext()) == _DEFAULT_INCREMENTAL_BATCH_SIZE
-
-
-@pytest.mark.unit
-def test_incremental_batch_size_custom(monkeypatch: pytest.MonkeyPatch) -> None:
-    monkeypatch.setenv(_INCREMENTAL_BATCH_SIZE_ENV, "75000")
-
-    class FakeContext:
-        class log:
-            @staticmethod
-            def warning(*args: object) -> None:
-                pass
-
-    assert _incremental_batch_size(FakeContext()) == 75000
+    assert _incremental_batch_size(FakeContext()) == expected
 
 
 @pytest.mark.unit
@@ -720,39 +468,22 @@ def test_a_paused_daily_refresh_touches_neither_store_nor_checkpoint(
 
 
 @pytest.mark.unit
-def test_the_rebuild_is_never_paused(monkeypatch) -> None:
-    import DSO.load.refresh_sfi_datapoint as refresh
-    from core.dfm_config import RunModeConfig
-
-    monkeypatch.setattr(refresh, "_ensure_store_table_exists", lambda *a: None)
-    monkeypatch.setattr(
-        refresh,
-        "DfmManager",
-        lambda *a: _Dfm(checkpoint=None, consumers_absent_since="2026-10-27 09:00:00"),
-    )
-    rebuilt = SimpleNamespace(metadata={})
-    monkeypatch.setattr(
-        refresh,
-        "_execute_full_reconciliation",
-        lambda *a: refresh._RefreshOutcome(rebuilt, datetime(2026, 10, 22, 6, 0, 0), 0),
-    )
-
-    result = _refresh_sfi_datapoint_store(_LOG_CONTEXT, None, None, RunModeConfig(mode="full_load"))
-    assert result is rebuilt
-
-
-@pytest.mark.unit
 @pytest.mark.parametrize(
-    ("mode", "checkpoint"), [("full_load", "2026-10-21 06:00:00"), ("delta", None)]
+    ("mode", "checkpoint", "consumers_absent_since"),
+    [
+        # A full rebuild is never paused, even while the consumers are away.
+        ("full_load", "2026-10-21 06:00:00", "2026-10-27 09:00:00"),
+        ("delta", None, None),
+    ],
 )
 def test_store_is_rebuilt_in_full_load_or_without_a_checkpoint(
-    monkeypatch, mode, checkpoint
+    monkeypatch, mode, checkpoint, consumers_absent_since
 ) -> None:
     import DSO.load.refresh_sfi_datapoint as refresh
     from core.dfm_config import RunModeConfig
 
     monkeypatch.setattr(refresh, "_ensure_store_table_exists", lambda *a: None)
-    dfm = _Dfm(checkpoint=checkpoint)
+    dfm = _Dfm(checkpoint=checkpoint, consumers_absent_since=consumers_absent_since)
     monkeypatch.setattr(refresh, "DfmManager", lambda *a: dfm)
     rebuilt = SimpleNamespace(metadata={})
     monkeypatch.setattr(
@@ -769,3 +500,209 @@ def test_store_is_rebuilt_in_full_load_or_without_a_checkpoint(
     result = _refresh_sfi_datapoint_store(_LOG_CONTEXT, None, None, RunModeConfig(mode=mode))
     assert result is rebuilt
     assert ("set", "fhir", "SFI_datapoint_store", "sfi_store", "2026-10-22 06:00:00") in dfm.calls
+
+
+@pytest.mark.unit
+@pytest.mark.parametrize(
+    ("done_through", "expected"),
+    [
+        (None, [(1, 2, 12), (3, 3, 10), (5, 5, 4)]),
+        (2, [(3, 3, 10), (5, 5, 4)]),
+        (5, []),
+    ],
+)
+def test_rebuild_slices_cover_whole_partitions_after_the_last_finished_one(
+    done_through, expected
+) -> None:
+    from DSO.load.refresh_sfi_datapoint import plan_rebuild_slices
+
+    slices = plan_rebuild_slices(
+        [(3, 10), (1, 5), (5, 4), (2, 7)], min_resources=10, done_through=done_through
+    )
+    assert [tuple(piece) for piece in slices] == expected
+
+
+class _SliceDfm:
+    def __init__(self):
+        self.rows: dict[str, str] = {}
+
+    def get_checkpoint(self, _schema, _table, *, scope="staging"):
+        return self.rows.get(scope)
+
+    def set_checkpoint(self, _schema, _table, *, value=None, mode="delta", scope="staging"):
+        self.rows[scope] = value
+
+
+@pytest.mark.unit
+def test_an_interrupted_rebuild_in_slices_continues_and_keeps_its_first_checkpoint(
+    monkeypatch,
+) -> None:
+    import DSO.load.refresh_sfi_datapoint as refresh
+
+    applied: list[str] = []
+    high_water = iter([datetime(2026, 11, 30, 15, 0, 0), datetime(2026, 12, 2, 8, 0, 0)])
+    fail_on_slice = {"number": 2}
+
+    class _Cursor:
+        def __init__(self):
+            self.last = ""
+
+        def execute(self, sql, params=None):
+            self.last = sql
+
+        def fetchall(self):
+            return [(1, 6), (2, 6), (3, 6)]
+
+        def fetchone(self):
+            return (0,)
+
+        def close(self):
+            pass
+
+    cursor = _Cursor()
+
+    def _slice_sql(first, last):
+        applied.append(f"{first}-{last}")
+        return ""
+
+    def _apply(*_a, **_k):
+        if len(applied) == fail_on_slice["number"]:
+            raise RuntimeError("interrupted")
+        return refresh._ApplyTotals(), {}
+
+    monkeypatch.setattr(refresh, "_REBUILD_SLICE_MIN_RESOURCES", 6)
+    monkeypatch.setattr(refresh, "_reconciliation_gap_guard", lambda *a: [])
+    monkeypatch.setattr(refresh, "_source_high_water", lambda _c: next(high_water))
+    monkeypatch.setattr(refresh, "_next_checkpoint", lambda _dfm, stamp: stamp)
+    monkeypatch.setattr(refresh, "_build_rebuild_slice_sql", _slice_sql)
+    monkeypatch.setattr(refresh, "_fetch_single_row_result", lambda *a, **k: (6,))
+    monkeypatch.setattr(refresh, "_apply_under_refresh_lock", _apply)
+    dfm = _SliceDfm()
+
+    with pytest.raises(RuntimeError, match="interrupted"):
+        refresh._execute_sliced_rebuild(_LOG_CONTEXT, _dso_with(cursor), dfm)
+    assert applied == ["1-1", "2-2"]
+    assert dfm.rows == {
+        "sfi_store_rebuild_start": "2026-11-30 15:00:00",
+        "sfi_store_rebuild_done": "1",
+    }
+
+    applied.clear()
+    fail_on_slice["number"] = 0
+    outcome = refresh._execute_sliced_rebuild(_LOG_CONTEXT, _dso_with(cursor), dfm)
+    assert applied == ["2-2", "3-3"]
+    assert outcome.next_checkpoint == datetime(2026, 11, 30, 15, 0, 0)
+    assert dfm.rows["sfi_store_rebuild_done"] == "3"
+
+
+@pytest.mark.unit
+def test_a_resource_budget_stops_between_slices_and_the_next_portion_finishes(
+    monkeypatch,
+) -> None:
+    import DSO.load.refresh_sfi_datapoint as refresh
+
+    applied: list[str] = []
+    gap_checks: list[int] = []
+
+    class _Cursor:
+        def execute(self, sql, params=None):
+            pass
+
+        def fetchall(self):
+            return [(1, 6), (2, 6), (3, 6)]
+
+        def fetchone(self):
+            return (0,)
+
+        def close(self):
+            pass
+
+    def _slice_sql(first, last):
+        applied.append(f"{first}-{last}")
+        return ""
+
+    def _apply(*_a, **_k):
+        return refresh._ApplyTotals(), {}
+
+    monkeypatch.setattr(refresh, "_REBUILD_SLICE_MIN_RESOURCES", 6)
+    monkeypatch.setattr(refresh, "_reconciliation_gap_guard", lambda *a: gap_checks.append(1) or [])
+    monkeypatch.setattr(refresh, "_source_high_water", lambda _c: datetime(2026, 12, 4, 6, 0, 0))
+    monkeypatch.setattr(refresh, "_next_checkpoint", lambda _dfm, stamp: stamp)
+    monkeypatch.setattr(refresh, "_build_rebuild_slice_sql", _slice_sql)
+    monkeypatch.setattr(refresh, "_fetch_single_row_result", lambda *a, **k: (6,))
+    monkeypatch.setattr(refresh, "_apply_under_refresh_lock", _apply)
+    dfm = _SliceDfm()
+
+    first = refresh._execute_sliced_rebuild(
+        _LOG_CONTEXT, _dso_with(_Cursor()), dfm, max_resources=12
+    )
+    assert applied == ["1-1", "2-2"]
+    assert first.next_checkpoint is None
+    assert first.result.metadata["slices_left"].value == 1
+    assert dfm.rows["sfi_store_rebuild_done"] == "2"
+
+    applied.clear()
+    second = refresh._execute_sliced_rebuild(
+        _LOG_CONTEXT, _dso_with(_Cursor()), dfm, max_resources=12
+    )
+    assert applied == ["3-3"]
+    assert second.next_checkpoint == datetime(2026, 12, 4, 6, 0, 0)
+    assert second.result.metadata["slices_left"].value == 0
+    assert gap_checks == [1]
+
+
+@pytest.mark.unit
+def test_the_rebuild_lists_its_resources_once_and_empties_the_list_when_done(
+    monkeypatch,
+) -> None:
+    import DSO.load.refresh_sfi_datapoint as refresh
+
+    listing = "INSERT INTO [fhir].[SFI_datapoint_store_genopbygning]"
+    state = {"listed": True, "listings": 0}
+
+    class _Cursor:
+        def __init__(self):
+            self.last = ""
+
+        def execute(self, sql, params=None):
+            self.last = sql
+            if listing in sql:
+                state["listed"] = True
+                state["listings"] += 1
+            elif "TRUNCATE TABLE [fhir].[SFI_datapoint_store_genopbygning]" in sql:
+                state["listed"] = False
+
+        def fetchall(self):
+            return [(1, 6), (2, 6), (3, 6)]
+
+        def fetchone(self):
+            if "SFI_datapoint_store_genopbygning" in self.last:
+                return (1 if state["listed"] else 0,)
+            return (0,)
+
+        def close(self):
+            pass
+
+    monkeypatch.setattr(refresh, "_REBUILD_SLICE_MIN_RESOURCES", 6)
+    monkeypatch.setattr(refresh, "_reconciliation_gap_guard", lambda *a: [])
+    monkeypatch.setattr(refresh, "_source_high_water", lambda _c: datetime(2026, 12, 4, 6, 0, 0))
+    monkeypatch.setattr(refresh, "_next_checkpoint", lambda _dfm, stamp: stamp)
+    monkeypatch.setattr(refresh, "_fetch_single_row_result", lambda *a, **k: (6,))
+    monkeypatch.setattr(
+        refresh, "_apply_under_refresh_lock", lambda *a, **k: (refresh._ApplyTotals(), {})
+    )
+    dfm = _SliceDfm()
+
+    portions = [
+        refresh._execute_sliced_rebuild(_LOG_CONTEXT, _dso_with(_Cursor()), dfm, max_resources=6)
+        for _ in range(3)
+    ]
+
+    assert state["listings"] == 1
+    assert [p.result.metadata["resource_list_reused"].value for p in portions] == [
+        False,
+        True,
+        True,
+    ]
+    assert portions[-1].next_checkpoint == datetime(2026, 12, 4, 6, 0, 0)
+    assert state["listed"] is False

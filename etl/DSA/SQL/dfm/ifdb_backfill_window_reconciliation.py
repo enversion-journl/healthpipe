@@ -44,6 +44,8 @@ from DSI.oracle.ifdb_extract import build_oracle_where
 # Archive assets in ifdb_archive that have no _ARC subject, so no source query
 # to reconcile against. A test keeps this list in step with the definitions.
 ARCHIVES_WITHOUT_RECONCILIATION: tuple[str, ...] = (
+    # Derived from arc.ifdb_aktivitetsresultat.XML, not extracted from IFDB.
+    "arc_aktivitetsresultat_xml_ifdb",
     "arc_care_discharge_report_ifdb",
     "arc_care_discharge_report_receiver_ifdb",
     "arc_epikrise_ifdb",
@@ -52,6 +54,8 @@ ARCHIVES_WITHOUT_RECONCILIATION: tuple[str, ...] = (
     "arc_healthissue_ifdb",
     "arc_rehabilitation_plan_ifdb",
     "arc_rehabilitation_plan_receiver_ifdb",
+    # Derived from arc.ifdb_ris_ydelse.XML, not extracted from IFDB.
+    "arc_ris_ydelse_xml_ifdb",
 )
 
 

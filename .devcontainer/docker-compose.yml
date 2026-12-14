@@ -20,7 +20,7 @@ services:
       - FHIR_CLIENT_USERNAME=${FHIR_CLIENT_USERNAME:-root}
       - FHIR_CLIENT_PASSWORD=${FHIR_CLIENT_PASSWORD:-secret}
       # Non-secret paths belong here, next to the mount they are derived from — not
-      # in the root .env, which is a secret handed out via Bitwarden and therefore
+      # in the root .env, which is a secret handed out via the password vault and therefore
       # cannot be updated by a commit. `environment:` also overrides `env_file:`, so
       # a stale copy in someone's .env can't win, and these hold for every process
       # in the container (a plain `docker exec` too), not just the editor's.
@@ -33,9 +33,6 @@ services:
       # set the same variable in the Dockerfile (ENV PYTHONPATH=…/etl).
       - PYTHONPATH=/workspaces/healthpipe/etl
       - DATA_DIR=/workspaces/healthpipe/data
-      # Read by setup-git-signing.sh: signing on/off (unset means off) and the key's name in ~/.ssh.
-      - GIT_COMMIT_SIGNING=${GIT_COMMIT_SIGNING:-}
-      - GIT_SIGNING_KEY=${GIT_SIGNING_KEY:-}
     env_file:
       - ../.env
 

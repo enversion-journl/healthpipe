@@ -23,7 +23,6 @@ from datetime import datetime
 
 import pytest
 from DSA.FHIR.Condition.Condition_IFDB_Diagnose_dfm import _transform_diagnose_to_fhir
-from fhir.resources.R4B.condition import Condition
 from utils.fhir.identifier_systems import (
     SYSTEM_IFDB_DIAGNOSE,
     SYSTEM_IFDB_PATIENT_ID,
@@ -124,6 +123,9 @@ class TestClinicalStatus:
     def test_active_when_no_end(self):
         conds = _transform_diagnose_to_fhir([_full_row()], _MockContext())
         assert conds[0].clinicalStatus.coding[0].code == "active"
+        assert conds[0].clinicalStatus.coding[0].system == (
+            "http://terminology.hl7.org/CodeSystem/condition-clinical"
+        )
 
     def test_resolved_when_afslut_present(self):
         row = _full_row(AFSLUT_TIDSPUNKT=datetime(2024, 12, 1))
@@ -135,12 +137,6 @@ class TestClinicalStatus:
         conds = _transform_diagnose_to_fhir([row], _MockContext())
         assert conds[0].clinicalStatus is None
 
-    def test_clinical_status_system(self):
-        conds = _transform_diagnose_to_fhir([_full_row()], _MockContext())
-        assert conds[0].clinicalStatus.coding[0].system == (
-            "http://terminology.hl7.org/CodeSystem/condition-clinical"
-        )
-
 
 @pytest.mark.unit
 class TestVerificationStatus:
@@ -148,6 +144,7 @@ class TestVerificationStatus:
         conds = _transform_diagnose_to_fhir([_full_row()], _MockContext())
         vs = conds[0].verificationStatus
         assert vs.coding[0].code == "confirmed"
+        assert vs.coding[0].system == ("http://terminology.hl7.org/CodeSystem/condition-ver-status")
 
     def test_entered_in_error_when_deleted(self):
         row = _full_row(SLETTET=1)
@@ -155,65 +152,23 @@ class TestVerificationStatus:
         vs = conds[0].verificationStatus
         assert vs.coding[0].code == "entered-in-error"
 
-    def test_verification_status_system(self):
-        conds = _transform_diagnose_to_fhir([_full_row()], _MockContext())
-        vs = conds[0].verificationStatus
-        assert vs.coding[0].system == ("http://terminology.hl7.org/CodeSystem/condition-ver-status")
-
 
 @pytest.mark.unit
 class TestDeletedFlagVariants:
-    @pytest.mark.parametrize("flag", [1, "1", True, "true", "yes", "Y"])
-    def test_truthy_flags_map_to_deleted(self, flag):
-        row = _full_row(SLETTET=flag)
-        conds = _transform_diagnose_to_fhir([row], _MockContext())
-        assert conds[0].verificationStatus.coding[0].code == "entered-in-error"
-        assert conds[0].clinicalStatus is None
-
-    @pytest.mark.parametrize("flag", [0, "0", False, "false", "no", None])
-    def test_falsy_flags_map_to_active(self, flag):
-        row = _full_row(SLETTET=flag)
-        conds = _transform_diagnose_to_fhir([row], _MockContext())
-        assert conds[0].verificationStatus.coding[0].code == "confirmed"
-        assert conds[0].clinicalStatus.coding[0].code == "active"
+    # The archive delivers SLETTET as text; the full spelling matrix is tested on is_true_flag.
+    @pytest.mark.parametrize(
+        ("flag", "verification", "clinical"),
+        [("1", "entered-in-error", None), ("0", "confirmed", "active")],
+    )
+    def test_string_flags_from_the_archive(self, flag, verification, clinical):
+        conds = _transform_diagnose_to_fhir([_full_row(SLETTET=flag)], _MockContext())
+        assert conds[0].verificationStatus.coding[0].code == verification
+        clinical_status = conds[0].clinicalStatus
+        assert (clinical_status.coding[0].code if clinical_status else None) == clinical
 
 
 @pytest.mark.unit
 class TestEdgeCases:
-    def test_empty_input(self):
-        conds = _transform_diagnose_to_fhir([], _MockContext())
-        assert conds == []
-
-    def test_missing_optional_fields(self):
-        row = _full_row(
-            BESLUT_PERSID=None,
-            BESLUT_PERSNAVN=None,
-            BESLUT_BRUGERROLLE=None,
-            BESLUT_ADMENHED_KODE=None,
-            BESLUT_ADMENHED_NAVN=None,
-            BESLUT_ADMENHED_ORGKODE=None,
-            OPRET_PERSID=None,
-            OPRET_PERSNAVN=None,
-            OPRET_BRUGERROLLE=None,
-            OPRET_ADMENHED_KODE=None,
-            OPRET_ADMENHED_NAVN=None,
-            OPRET_ADMENHED_ORGKODE=None,
-        )
-        conds = _transform_diagnose_to_fhir([row], _MockContext())
-        assert len(conds) == 1
-        assert isinstance(conds[0], Condition)
-
-    def test_missing_code(self):
-        row = _full_row(DIAGNOSE_KODE=None, DIAGNOSE_KODETEKST=None)
-        conds = _transform_diagnose_to_fhir([row], _MockContext())
-        assert len(conds) == 1
-
-    def test_multiple_rows_deterministic(self):
-        rows = [_full_row(OBJEKT_ID=f"DIAG-{i}") for i in range(50)]
-        conds = _transform_diagnose_to_fhir(rows, _MockContext())
-        assert len(conds) == 50
-        for i, c in enumerate(conds):
-            assert c.identifier[0].value == f"DIAG-{i}"
 
     def test_resolved_plus_deleted_keeps_entered_in_error_without_clinical_status(self):
         row = _full_row(
@@ -261,21 +216,6 @@ class TestColumnCoverage:
         "OPRET_ADMENHED_NAVN",
         "OPRET_ADMENHED_ORGKODE",
     }
-
-    def test_mapped_columns_produce_output(self):
-        row = _full_row(AFSLUT_TIDSPUNKT=datetime(2024, 12, 1, 10, 0, 0))
-        conds = _transform_diagnose_to_fhir([row], _MockContext())
-        cond_json = conds[0].json()
-        for col in self.MAPPED_COLUMNS:
-            val = row.get(col)
-            if val is None:
-                continue
-            if isinstance(val, datetime):
-                assert str(val.year) in cond_json, f"Column {col} not in output"
-            elif isinstance(val, int):
-                continue
-            else:
-                assert str(val) in cond_json, f"Column {col} with value {val} not in output"
 
     def test_unmapped_columns_documented(self):
         """Columns not in FHIR output are explicitly documented as unmapped."""

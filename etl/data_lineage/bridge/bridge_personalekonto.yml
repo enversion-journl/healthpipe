@@ -31,9 +31,9 @@ dso_lineage:
     - silkeborgdata: [arc.silkeborgdata_e26_pers]
 
   Columns:
-    bk_practitioner_id:   { DataType: NVARCHAR(255), Description: "fhir.Practitioner.practitioner_id for kontoen eller SilkeborgData-personen." }
+    bk_practitioner_id:   { Type: PK, DataType: NVARCHAR(255), Description: "fhir.Practitioner.practitioner_id for kontoen eller SilkeborgData-personen.", Expr: "fhir.Practitioner.practitioner_id" }
     bk_identifier_staff:  { DataType: NVARCHAR(64), Source: [epji.EPJI.PRACTITIONER.EXTERNAL_ID], Description: "EPJ-kontoens personalekode med store og små bogstaver bevaret (case-sensitiv collation). NULL for SilkeborgData-rækker. Opslagsnøgle fra faktatabellernes practitioner_id." }
-    bk_source_table:      { DataType: NVARCHAR(100), Description: "fhir.Practitioner.source_table: 'epji_practitioner' eller 'silkeborgdata_e26_pers'." }
-    clean_code_Personale: { DataType: NVARCHAR(300), Source: [epji.EPJI.PRACTITIONER_IDENTIFIER.VALUE], Description: "Nøglen på den person, rækken hører til (som dim.Personale.clean_code_Personale)." }
+    bk_source_table:      { DataType: NVARCHAR(100), Description: "fhir.Practitioner.source_table: 'epji_practitioner' eller 'silkeborgdata_e26_pers'.", Expr: "fhir.Practitioner.source_table" }
+    clean_code_Personale: { DataType: NVARCHAR(300), Source: [epji.EPJI.PRACTITIONER_IDENTIFIER.VALUE], Description: "Nøglen på den person, rækken hører til; samme værdi som clean_code_Personale i dim.Personale." }
     dw_ek_Personale:      { Type: FK, DataType: INT, Source: [epji.EPJI.PRACTITIONER_IDENTIFIER.VALUE, silkeborgdata.arc.silkeborgdata_e26_pers.CprNr], Description: "Personen i dim.Personale. Kan skifte, når kontoen flytter til en anden person." }
     dw_is_deleted:        { DataType: BIT, Description: "1 når rækken er slettet i fhir.Practitioner (fx kontoen er forsvundet fra EPJ, eller SilkeborgData-rækken er et afløst CPR), eller når den ikke længere findes dér. Rækken slettes ikke. Rækken beholder sin person, så opslaget kan falde tilbage på den." }

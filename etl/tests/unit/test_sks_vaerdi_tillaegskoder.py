@@ -43,13 +43,12 @@ class TestHeltal:
     def test_kravspec_eksempler(self, vaerdi: str, forventet: str) -> None:
         assert convert_value_tillaegskode("TillaegskodeHeltal", vaerdi) == forventet
 
-    def test_optionel_variant(self) -> None:
-        assert convert_value_tillaegskode("TillaegskodeHeltalOptionel", "7") == "VPH0007"
-
-    def test_optionel_tom_eller_ugyldig_giver_none(self) -> None:
-        assert convert_value_tillaegskode("TillaegskodeHeltalOptionel", "") is None
-        assert convert_value_tillaegskode("TillaegskodeHeltalOptionel", None) is None
-        assert convert_value_tillaegskode("TillaegskodeHeltalOptionel", "abc") is None
+    @pytest.mark.parametrize(
+        ("vaerdi", "forventet"),
+        [("7", "VPH0007"), ("", None), (None, None), ("abc", None)],
+    )
+    def test_optionel_variant(self, vaerdi: str | None, forventet: str | None) -> None:
+        assert convert_value_tillaegskode("TillaegskodeHeltalOptionel", vaerdi) == forventet
 
 
 class TestKommatal:
@@ -88,31 +87,25 @@ class TestKommatal:
             ("2,552", "VPK2K552"),
             ("102,2", "VPK102K2"),
             ("1,45", "VPK01K45"),
+            # punktum som decimaltegn toleres
+            ("1.45", "VPK01K45"),
+            # efterstillede nuller normaliseres
+            ("0,40", "VPK000K4"),
+            # decimaler afrundes, naar formatet er fuldt
+            ("444,44", "VPK444K4"),
         ],
     )
-    def test_kravspec_og_prod_eksempler(self, vaerdi: str, forventet: str) -> None:
+    def test_eksempler_og_normalisering(self, vaerdi: str, forventet: str) -> None:
         assert convert_value_tillaegskode("TillaegskodeKommatal", vaerdi) == forventet
 
-    @pytest.mark.parametrize("vaerdi", ["999,99", "-999,99"])
-    def test_pdf_graenser_999_99_droppes(self, vaerdi: str) -> None:
+    # ±999,99 er PDF-graenserne; 1234,5 har en heltalsdel uden for udfaldsrummet
+    @pytest.mark.parametrize("vaerdi", ["999,99", "-999,99", "1234,5"])
+    def test_vaerdier_uden_for_udfaldsrummet_giver_ingen_kode(self, vaerdi: str) -> None:
         assert convert_value_tillaegskode("TillaegskodeKommatal", vaerdi) is None
 
-    def test_punktum_som_decimaltegn_toleres(self) -> None:
-        assert convert_value_tillaegskode("TillaegskodeKommatal", "1.45") == "VPK01K45"
-
-    def test_efterstillede_nuller_normaliseres(self) -> None:
-        assert convert_value_tillaegskode("TillaegskodeKommatal", "0,40") == "VPK000K4"
-
-    def test_decimaler_afrundes_naar_formatet_er_fuldt(self) -> None:
-        assert convert_value_tillaegskode("TillaegskodeKommatal", "444,44") == "VPK444K4"
-
-    def test_heltalsdel_udenfor_udfaldsrum_giver_ingen_kode(self) -> None:
-        assert convert_value_tillaegskode("TillaegskodeKommatal", "1234,5") is None
-
-    def test_optionel_tom_eller_ugyldig_giver_none(self) -> None:
-        assert convert_value_tillaegskode("TillaegskodeKommatalOptionel", "") is None
-        assert convert_value_tillaegskode("TillaegskodeKommatalOptionel", None) is None
-        assert convert_value_tillaegskode("TillaegskodeKommatalOptionel", "xyz") is None
+    @pytest.mark.parametrize("vaerdi", ["", None, "xyz"])
+    def test_optionel_tom_eller_ugyldig_giver_none(self, vaerdi: str | None) -> None:
+        assert convert_value_tillaegskode("TillaegskodeKommatalOptionel", vaerdi) is None
 
 
 class TestAfvisning:

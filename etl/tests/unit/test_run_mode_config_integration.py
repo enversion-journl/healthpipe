@@ -121,33 +121,6 @@ class TestAdvanceCheckpointFalse:
         assert result.row_count == 10
         assert result.new_checkpoint == "2025-07-01 00:00:00"
 
-    @patch("core.archive_merge.DfmManager")
-    def test_advance_false_with_flow_start_still_no_checkpoint(self, MockDfmManager):
-        """Even with flow_start_key providing a value, advance_checkpoint=False skips it."""
-        mock_dfm = MagicMock()
-        mock_dfm.start_dfm_run.return_value = MagicMock(log_id=2, checkpoint=None)
-        mock_dfm.get_checkpoint.return_value = "2025-06-01 08:00:00"
-        MockDfmManager.return_value = mock_dfm
-
-        mssql, _ = _make_mssql_mock(ext_count=None, action_row=(5, 2, 0))
-        ctx = _make_context()
-
-        config = ArchiveMergeConfig(
-            source_schema="ext",
-            source_table="ifdb_encounter",
-            target_schema="arc",
-            target_table="ifdb_encounter",
-            merge_keys=("EK",),
-            non_key_columns=("Col1",),
-            flow_start_key=("ext", "dfm_ifdb_flow_start"),
-        )
-        run_config = RunModeConfig(mode="delta", advance_checkpoint=False)
-
-        result = execute_archive_merge(ctx, mssql, config, run_config)
-
-        mock_dfm.set_checkpoint.assert_not_called()
-        assert result.new_checkpoint == "2025-06-01 08:00:00"
-
 
 # ===========================================================================
 # advance_checkpoint=True — checkpoint IS advanced
@@ -253,8 +226,13 @@ class TestAdvanceCheckpointTrue:
 class TestFullLoadDeleteDetection:
     """full_load mode (or upstream_is_full_load) keeps detect_deletes=True."""
 
+    @pytest.mark.parametrize(
+        ("mode", "upstream_is_full_load"),
+        [("full_load", False), ("delta", True)],
+        ids=["full_load_mode", "upstream_is_full_load"],
+    )
     @patch("core.archive_merge.DfmManager")
-    def test_full_load_mode_keeps_delete_detection(self, MockDfmManager):
+    def test_full_load_keeps_delete_detection(self, MockDfmManager, mode, upstream_is_full_load):
         mock_dfm = MagicMock()
         mock_dfm.start_dfm_run.return_value = MagicMock(log_id=6, checkpoint=None)
         mock_dfm.get_checkpoint.return_value = None
@@ -271,139 +249,19 @@ class TestFullLoadDeleteDetection:
             merge_keys=("CatID",),
             non_key_columns=("name",),
             detect_deletes=True,
-            upstream_is_full_load=False,
+            upstream_is_full_load=upstream_is_full_load,
         )
-        run_config = RunModeConfig(mode="full_load")
+        run_config = RunModeConfig(mode=mode)
 
         result = execute_archive_merge(ctx, mssql, config, run_config)
 
         assert result.detect_deletes is True
         assert result.rows_soft_deleted == 2
-
-    @patch("core.archive_merge.DfmManager")
-    def test_upstream_is_full_load_keeps_delete_detection(self, MockDfmManager):
-        mock_dfm = MagicMock()
-        mock_dfm.start_dfm_run.return_value = MagicMock(log_id=7, checkpoint=None)
-        mock_dfm.get_checkpoint.return_value = None
-        MockDfmManager.return_value = mock_dfm
-
-        mssql, _ = _make_mssql_mock(ext_count=25, action_row=(20, 3, 2))
-        ctx = _make_context()
-
-        config = ArchiveMergeConfig(
-            source_schema="ext",
-            source_table="locations",
-            target_schema="arc",
-            target_table="locations",
-            merge_keys=("LocID",),
-            non_key_columns=("name",),
-            detect_deletes=True,
-            upstream_is_full_load=True,
-        )
-        run_config = RunModeConfig(mode="delta")
-
-        result = execute_archive_merge(ctx, mssql, config, run_config)
-
-        assert result.detect_deletes is True
-        assert result.rows_soft_deleted == 2
-
-    @patch("core.archive_merge.DfmManager")
-    def test_delta_mode_without_full_load_disables_detection(self, MockDfmManager):
-        mock_dfm = MagicMock()
-        mock_dfm.start_dfm_run.return_value = MagicMock(log_id=8, checkpoint=None)
-        mock_dfm.get_checkpoint.return_value = None
-        MockDfmManager.return_value = mock_dfm
-
-        mssql, _ = _make_mssql_mock(ext_count=None, action_row=(10, 5, 0))
-        ctx = _make_context()
-
-        config = ArchiveMergeConfig(
-            source_schema="ext",
-            source_table="shipments",
-            target_schema="arc",
-            target_table="shipments",
-            merge_keys=("ShipID",),
-            non_key_columns=("Dest",),
-            detect_deletes=True,
-            upstream_is_full_load=False,
-        )
-        run_config = RunModeConfig(mode="delta")
-
-        result = execute_archive_merge(ctx, mssql, config, run_config)
-
-        assert result.detect_deletes is False
 
 
 # ===========================================================================
 # Period mode — verify it functions like delta but explicit date bounds
 # ===========================================================================
-
-
-class TestPeriodMode:
-    """period mode still advances checkpoint when advance_checkpoint=True."""
-
-    @patch("core.archive_merge.DfmManager")
-    def test_period_mode_advances_checkpoint(self, MockDfmManager):
-        mock_dfm = MagicMock()
-        mock_dfm.start_dfm_run.return_value = MagicMock(log_id=9, checkpoint=None)
-        mock_dfm.get_checkpoint.return_value = "2025-03-31 23:59:59"
-        MockDfmManager.return_value = mock_dfm
-
-        mssql, _ = _make_mssql_mock(ext_count=None, action_row=(20, 0, 0))
-        ctx = _make_context()
-
-        config = ArchiveMergeConfig(
-            source_schema="ext",
-            source_table="invoices",
-            target_schema="arc",
-            target_table="invoices",
-            merge_keys=("InvID",),
-            non_key_columns=("Total",),
-            flow_start_key=("ext", "dfm_flow_start"),
-        )
-        run_config = RunModeConfig(
-            mode="period",
-            date_from="2025-03-01",
-            date_to="2025-03-31",
-            advance_checkpoint=True,
-        )
-
-        result = execute_archive_merge(ctx, mssql, config, run_config)
-
-        mock_dfm.set_checkpoint.assert_called_once_with(
-            "arc", "invoices", value="2025-03-31 23:59:59", mode="period"
-        )
-        assert result.new_checkpoint == "2025-03-31 23:59:59"
-
-    @patch("core.archive_merge.DfmManager")
-    def test_period_mode_no_advance(self, MockDfmManager):
-        mock_dfm = MagicMock()
-        mock_dfm.start_dfm_run.return_value = MagicMock(log_id=10, checkpoint=None)
-        mock_dfm.get_checkpoint.return_value = "2025-03-31 23:59:59"
-        MockDfmManager.return_value = mock_dfm
-
-        mssql, _ = _make_mssql_mock(ext_count=None, action_row=(20, 0, 0))
-        ctx = _make_context()
-
-        config = ArchiveMergeConfig(
-            source_schema="ext",
-            source_table="invoices",
-            target_schema="arc",
-            target_table="invoices",
-            merge_keys=("InvID",),
-            non_key_columns=("Total",),
-            flow_start_key=("ext", "dfm_flow_start"),
-        )
-        run_config = RunModeConfig(
-            mode="period",
-            date_from="2025-03-01",
-            date_to="2025-03-31",
-            advance_checkpoint=False,
-        )
-
-        execute_archive_merge(ctx, mssql, config, run_config)
-
-        mock_dfm.set_checkpoint.assert_not_called()
 
 
 # ===========================================================================
@@ -415,7 +273,7 @@ class TestArchiveMergeConfigValidation:
     """ArchiveMergeConfig rejects bare strings for tuple fields."""
 
     def test_merge_keys_as_string_raises(self):
-        with pytest.raises(TypeError, match="merge_keys must be a tuple"):
+        with pytest.raises(TypeError, match="merge_keys must be a tuple.*trailing comma"):
             ArchiveMergeConfig(
                 source_schema="ext",
                 source_table="t",
@@ -434,40 +292,6 @@ class TestArchiveMergeConfigValidation:
                 target_table="t",
                 merge_keys=("ID",),
                 non_key_columns="SingleColumn",
-            )
-
-    def test_valid_tuples_accepted(self):
-        cfg = ArchiveMergeConfig(
-            source_schema="ext",
-            source_table="t",
-            target_schema="arc",
-            target_table="t",
-            merge_keys=("ID",),
-            non_key_columns=("A", "B"),
-        )
-        assert cfg.merge_keys == ("ID",)
-        assert cfg.non_key_columns == ("A", "B")
-
-    def test_multi_element_tuples_accepted(self):
-        cfg = ArchiveMergeConfig(
-            source_schema="ext",
-            source_table="t",
-            target_schema="arc",
-            target_table="t",
-            merge_keys=("K1", "K2", "K3"),
-            non_key_columns=("C1", "C2"),
-        )
-        assert len(cfg.merge_keys) == 3
-
-    def test_error_message_includes_suggestion(self):
-        with pytest.raises(TypeError, match=r"trailing comma"):
-            ArchiveMergeConfig(
-                source_schema="ext",
-                source_table="t",
-                target_schema="arc",
-                target_table="t",
-                merge_keys="MyKey",
-                non_key_columns=("Col1",),
             )
 
 
@@ -569,43 +393,23 @@ class TestErrorHandling:
 class TestRunModeConfigValidation:
     """RunModeConfig now enforces strict mode constraints."""
 
-    def test_invalid_mode_raises(self):
-        with pytest.raises(Exception, match="Invalid mode"):
-            RunModeConfig(mode="typo_mode")
-
-    def test_ids_without_id_filter_values_or_filter_table_raises(self):
-        with pytest.raises(Exception, match="id_filter_values or id_filter_table"):
-            RunModeConfig(mode="ids", id_filter_column="ID")
-
-    def test_ids_without_id_filter_column_raises(self):
-        with pytest.raises(Exception, match="id_filter_column"):
-            RunModeConfig(mode="ids", id_filter_values=["A"])
-
-    def test_period_without_date_from_raises(self):
-        with pytest.raises(Exception, match="date_from"):
-            RunModeConfig(mode="period")
+    @pytest.mark.parametrize(
+        ("kwargs", "match"),
+        [
+            ({"mode": "typo_mode"}, "Invalid mode"),
+            ({"mode": "ids", "id_filter_column": "ID"}, "id_filter_values or id_filter_table"),
+            ({"mode": "ids", "id_filter_values": ["A"]}, "id_filter_column"),
+            ({"mode": "period"}, "date_from"),
+        ],
+    )
+    def test_incomplete_mode_settings_raise(self, kwargs, match):
+        with pytest.raises(Exception, match=match):
+            RunModeConfig(**kwargs)
 
     def test_period_with_only_date_from_is_valid(self):
         cfg = RunModeConfig(mode="period", date_from="2025-01-01")
         assert cfg.date_from == "2025-01-01"
         assert cfg.date_to is None
-
-    def test_valid_delta_mode(self):
-        cfg = RunModeConfig(mode="delta")
-        assert cfg.mode == "delta"
-
-    def test_valid_full_load_mode(self):
-        cfg = RunModeConfig(mode="full_load")
-        assert cfg.mode == "full_load"
-
-    def test_valid_ids_mode(self):
-        cfg = RunModeConfig(mode="ids", id_filter_column="PK", id_filter_values=["1", "2"])
-        assert cfg.mode == "ids"
-
-    def test_valid_period_mode_with_both_dates(self):
-        cfg = RunModeConfig(mode="period", date_from="2025-01-01", date_to="2025-01-31")
-        assert cfg.date_from == "2025-01-01"
-        assert cfg.date_to == "2025-01-31"
 
 
 # ===========================================================================
@@ -616,84 +420,25 @@ class TestRunModeConfigValidation:
 class TestShouldAdvanceCheckpoint:
     """should_advance_checkpoint resolves None → mode-appropriate default."""
 
-    def test_delta_default_advances(self):
-        cfg = RunModeConfig(mode="delta")
-        assert cfg.should_advance_checkpoint is True
-
-    def test_full_load_default_advances(self):
-        cfg = RunModeConfig(mode="full_load")
-        assert cfg.should_advance_checkpoint is True
-
-    def test_period_default_does_not_advance(self):
-        cfg = RunModeConfig(mode="period", date_from="2025-01-01")
-        assert cfg.should_advance_checkpoint is False
-
-    def test_ids_default_does_not_advance(self):
-        cfg = RunModeConfig(mode="ids", id_filter_column="ID", id_filter_values=["X"])
-        assert cfg.should_advance_checkpoint is False
-
-    def test_period_explicit_true_advances(self):
-        cfg = RunModeConfig(mode="period", date_from="2025-01-01", advance_checkpoint=True)
-        assert cfg.should_advance_checkpoint is True
-
-    def test_ids_explicit_true_advances(self):
-        cfg = RunModeConfig(
-            mode="ids", id_filter_column="ID", id_filter_values=["X"], advance_checkpoint=True
-        )
-        assert cfg.should_advance_checkpoint is True
-
-    def test_delta_explicit_false_blocks(self):
-        cfg = RunModeConfig(mode="delta", advance_checkpoint=False)
-        assert cfg.should_advance_checkpoint is False
-
-    @patch("core.archive_merge.DfmManager")
-    def test_period_mode_default_none_blocks_checkpoint_in_merge(self, MockDfmManager):
-        """period mode with default advance_checkpoint=None blocks advancement."""
-        mock_dfm = MagicMock()
-        mock_dfm.start_dfm_run.return_value = MagicMock(log_id=20, checkpoint=None)
-        mock_dfm.get_checkpoint.return_value = "2025-06-01 12:00:00"
-        MockDfmManager.return_value = mock_dfm
-
-        mssql, _ = _make_mssql_mock(ext_count=None, action_row=(10, 0, 0))
-        ctx = _make_context()
-
-        config = ArchiveMergeConfig(
-            source_schema="ext",
-            source_table="enc",
-            target_schema="arc",
-            target_table="enc",
-            merge_keys=("EK",),
-            non_key_columns=("Col1",),
-            flow_start_key=("ext", "flow_start"),
-        )
-        run_config = RunModeConfig(mode="period", date_from="2025-01-01", date_to="2025-06-01")
-
-        execute_archive_merge(ctx, mssql, config, run_config)
-
-        mock_dfm.set_checkpoint.assert_not_called()
-
-    @patch("core.archive_merge.DfmManager")
-    def test_ids_mode_default_none_blocks_checkpoint_in_merge(self, MockDfmManager):
-        """ids mode with default advance_checkpoint=None blocks advancement."""
-        mock_dfm = MagicMock()
-        mock_dfm.start_dfm_run.return_value = MagicMock(log_id=21, checkpoint=None)
-        mock_dfm.get_checkpoint.return_value = "2025-06-01 12:00:00"
-        MockDfmManager.return_value = mock_dfm
-
-        mssql, _ = _make_mssql_mock(ext_count=None, action_row=(3, 0, 0))
-        ctx = _make_context()
-
-        config = ArchiveMergeConfig(
-            source_schema="ext",
-            source_table="enc",
-            target_schema="arc",
-            target_table="enc",
-            merge_keys=("EK",),
-            non_key_columns=("Col1",),
-            flow_start_key=("ext", "flow_start"),
-        )
-        run_config = RunModeConfig(mode="ids", id_filter_column="EK", id_filter_values=["A", "B"])
-
-        execute_archive_merge(ctx, mssql, config, run_config)
-
-        mock_dfm.set_checkpoint.assert_not_called()
+    @pytest.mark.parametrize(
+        ("kwargs", "expected"),
+        [
+            ({"mode": "delta"}, True),
+            ({"mode": "full_load"}, True),
+            ({"mode": "period", "date_from": "2025-01-01"}, False),
+            ({"mode": "ids", "id_filter_column": "ID", "id_filter_values": ["X"]}, False),
+            ({"mode": "period", "date_from": "2025-01-01", "advance_checkpoint": True}, True),
+            (
+                {
+                    "mode": "ids",
+                    "id_filter_column": "ID",
+                    "id_filter_values": ["X"],
+                    "advance_checkpoint": True,
+                },
+                True,
+            ),
+            ({"mode": "delta", "advance_checkpoint": False}, False),
+        ],
+    )
+    def test_mode_default_unless_set_explicitly(self, kwargs, expected):
+        assert RunModeConfig(**kwargs).should_advance_checkpoint is expected

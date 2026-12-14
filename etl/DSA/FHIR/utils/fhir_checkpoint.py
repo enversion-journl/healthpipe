@@ -16,6 +16,7 @@ def advance_fhir_checkpoint(
     config: Any,
     total_fetched: int,
     read_bound: str | None = None,
+    hold_back_to: str | None = None,
 ) -> str | None:
     """Advance the builder's fhir_server checkpoint to the latest safe point.
 
@@ -25,13 +26,16 @@ def advance_fhir_checkpoint(
     held back to the start of any archive MERGE still in flight
     (``DfmManager.safe_reader_checkpoint``). At worst a row is read twice,
     and posting is an idempotent upsert. ``read_bound`` replaces the read start
-    for a builder that read a bounded delta slice.
+    for a builder that read a bounded delta slice. ``hold_back_to`` keeps the checkpoint at or
+    below that value, for a builder that did not post some rows it read and must read them again.
 
     Returns the new checkpoint, or None when the run may not advance it.
     """
     if not (config.should_advance_checkpoint and total_fetched > 0):
         return None
     new_checkpoint = dfm.safe_reader_checkpoint(read_bound or getattr(run_ctx, "started_at", None))
+    if new_checkpoint and hold_back_to:
+        new_checkpoint = min(new_checkpoint, hold_back_to)
     if new_checkpoint:
         dfm.set_checkpoint("fhir_server", resource_name, value=new_checkpoint, mode=config.mode)
     return new_checkpoint

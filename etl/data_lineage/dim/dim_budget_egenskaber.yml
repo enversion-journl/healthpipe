@@ -15,21 +15,21 @@ dso_lineage:
     - sydax: [Finans.Budgetpost, Finans.Budgetmodel, Finans.BudgetpostStatus, Finans.BudgetbeløbType, Finans.BudgetmodelType, Finans.OmkostningsstedHierarki]
 
   Columns:
-    dw_ek_BudgetEgenskaber:    { Type: PK, DataType: INT }
-    bk_ref_budgetmodel_id:      { DataType: NVARCHAR(100), Source: [sydax.Finans.Budgetmodel.ref_BudgetmodelId] }
+    dw_ek_BudgetEgenskaber:    { Type: PK, DataType: INT, Description: "Nøgle til kombinationen af budgetegenskaber; bruges til at koble budgetposter til denne tabel." }
+    bk_ref_budgetmodel_id:      { DataType: NVARCHAR(100), Source: [sydax.Finans.Budgetmodel.ref_BudgetmodelId], Description: "Budgetmodellens id i SydAX." }
 
-    budgetmodelnummer:    { DataType: NVARCHAR(100), Source: [sydax.Finans.Budgetmodel.Budgetmodelnummer] }
-    budgetmodeltekst:     { DataType: NVARCHAR(255), Source: [sydax.Finans.Budgetmodel.Budgetmodeltekst] }
-    budgetmodeltype:      { DataType: NVARCHAR(255), Source: [sydax.Finans.BudgetmodelType.BudgetmodelTypeTekst] }
-    er_lukket:             { DataType: BIT, Source: [sydax.Finans.Budgetmodel.ErLukket] }
+    budgetmodelnummer:    { DataType: NVARCHAR(100), Source: [sydax.Finans.Budgetmodel.Budgetmodelnummer], Description: "Budgetmodellens nummer." }
+    budgetmodeltekst:     { DataType: NVARCHAR(255), Source: [sydax.Finans.Budgetmodel.Budgetmodeltekst], Description: "Budgetmodellens beskrivelse." }
+    budgetmodeltype:      { DataType: NVARCHAR(255), Source: [sydax.Finans.BudgetmodelType.BudgetmodelTypeTekst], Description: "Budgetmodellens type." }
+    er_lukket:             { DataType: BIT, Source: [sydax.Finans.Budgetmodel.ErLukket], Description: "Angiver, om budgetmodellen er lukket (1 = ja)." }
 
-    valutakode:               { DataType: NVARCHAR(10), Source: [sydax.Finans.Budgetpost.Valutakode] }
-    debet_kredit:              { DataType: NVARCHAR(20), Source: [sydax.Finans.Budgetpost.DebetKredit] }
-    budgetkode:               { DataType: NVARCHAR(50), Source: [sydax.Finans.Budgetpost.Budgetkode] }
-    aendringstype:            { DataType: NVARCHAR(50), Source: [sydax.Finans.Budgetpost.Ændringstype] }
-    aendringstype_beskrivelse: { DataType: NVARCHAR(255), Source: [sydax.Finans.Budgetpost.ÆndringstypeBeskrivelse] }
-    beloebstype_id:            { DataType: NVARCHAR(50), Source: [sydax.Finans.Budgetpost.BeloebstypeId] }
-    budgetbeloeb_typetekst:    { DataType: NVARCHAR(1000), Source: [sydax.Finans.BudgetbeløbType.BudgetbeløbTypetekst] }
-    budgetpost_status_id:       { DataType: NVARCHAR(50), Source: [sydax.Finans.BudgetpostStatus.BudgetpostStatusId] }
-    budgetpost_status_tekst:    { DataType: NVARCHAR(255), Source: [sydax.Finans.BudgetpostStatus.BudgetpostStatustekst] }
-    omkostningsstednummer:    { DataType: NVARCHAR(50), Source: [sydax.Finans.OmkostningsstedHierarki.nummer1..nummer20], Expr: "dybeste ikke-null niveau fra hierarki" }
+    valutakode:               { DataType: NVARCHAR(10), Source: [sydax.Finans.Budgetpost.Valutakode], Description: "Valutakoden på budgetposten." }
+    debet_kredit:              { DataType: NVARCHAR(20), Source: [sydax.Finans.Budgetpost.DebetKredit], Description: "Angiver, om budgetposten er debet eller kredit." }
+    budgetkode:               { DataType: NVARCHAR(50), Source: [sydax.Finans.Budgetpost.Budgetkode], Description: "Budgetkoden på budgetposten." }
+    aendringstype:            { DataType: NVARCHAR(50), Source: [sydax.Finans.Budgetpost.Ændringstype], Description: "Kode for budgetpostens ændringstype." }
+    aendringstype_beskrivelse: { DataType: NVARCHAR(255), Source: [sydax.Finans.Budgetpost.ÆndringstypeBeskrivelse], Description: "Beskrivelse af budgetpostens ændringstype." }
+    beloebstype_id:            { DataType: NVARCHAR(50), Source: [sydax.Finans.Budgetpost.BeloebstypeId], Description: "Kode for budgetpostens beløbstype." }
+    budgetbeloeb_typetekst:    { DataType: NVARCHAR(1000), Source: [sydax.Finans.BudgetbeløbType.BudgetbeløbTypetekst], Description: "Tekst til budgetpostens beløbstype." }
+    budgetpost_status_id:       { DataType: NVARCHAR(50), Source: [sydax.Finans.BudgetpostStatus.BudgetpostStatusId], Description: "Kode for budgetpostens status." }
+    budgetpost_status_tekst:    { DataType: NVARCHAR(255), Source: [sydax.Finans.BudgetpostStatus.BudgetpostStatustekst], Description: "Tekst til budgetpostens status." }
+    omkostningsstednummer:    { DataType: NVARCHAR(50), Source: [sydax.Finans.OmkostningsstedHierarki.nummer1..nummer20], Expr: "dybeste ikke-null niveau fra hierarki", Description: "Nummer på det dybeste udfyldte niveau i omkostningsstedshierarkiet." }

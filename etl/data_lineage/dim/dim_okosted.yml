@@ -15,14 +15,14 @@ dso_lineage:
     - sydax: [SydAX_OmkostningsstedHierarki]
 
   Columns:
-    dw_ek_Okosted:         { Type: PK, DataType: INT }
+    dw_ek_Okosted:         { Type: PK, DataType: INT, Description: "Nøgle til omkostningsstedet; bruges til at koble andre tabeller til omkostningsstedet." }
     code_okosted:            { DataType: VARCHAR(120), Source: [sydax.SydAX_OmkostningsstedHierarki.nummer1..nummer20], Description: "Sammensat knudekode <nummer>_NIVEAU_<niveau>; det rå nummer alene står i kolonnen nummer" }
     nummer:                 { DataType: VARCHAR(100), Source: [sydax.SydAX_OmkostningsstedHierarki.nummer1..nummer20], Description: "Rå SydAX-nummer for omkostningsstedet på dette niveau (uden NIVEAU-suffiks)" }
-    name:                   { DataType: NVARCHAR(500), Source: [sydax.SydAX_OmkostningsstedHierarki.tekst1..tekst20, sydax.SydAX_OmkostningsstedHierarki.nummer1..nummer20], Expr: "tekstN for knudens niveau; nummerN hvis tekstN er tom" }
-    level:                  { DataType: INT, Description: "Hierarkidybde (root=1, op til 20 niveauer jf. nummer1..nummer20 i kildehierarkiet)" }
-    dw_ek_Okosted_parent:  { Type: FK, DataType: INT, FK-Target: dim.Okosted, Source: [sydax.SydAX_OmkostningsstedHierarki.ParentCode] }
-    parent_code:             { DataType: VARCHAR(120), Description: "Forældrekode i Okosted-hierarki" }
-    active:                 { DataType: BIT, Source: [sydax.SydAX_OmkostningsstedHierarki.Aktiv] }
+    name:                   { DataType: NVARCHAR(500), Source: [sydax.SydAX_OmkostningsstedHierarki.tekst1..tekst20, sydax.SydAX_OmkostningsstedHierarki.nummer1..nummer20], Expr: "tekstN for knudens niveau; nummerN hvis tekstN er tom", Description: "Omkostningsstedets navn; omkostningsstedets nummer, hvis navnet mangler." }
+    level:                  { DataType: INT, Description: "Hierarkidybde (root=1, op til 20 niveauer jf. nummer1..nummer20 i kildehierarkiet)", Expr: "Hierarkidybde (rod = 1, op til 20 niveauer svarende til nummer1..nummer20 i kildehierarkiet)" }
+    dw_ek_Okosted_parent:  { Type: FK, DataType: INT, FK-Target: dim.Okosted, Source: [sydax.SydAX_OmkostningsstedHierarki.ParentCode], Description: "Nøgle til det overordnede omkostningssted i hierarkiet." }
+    parent_code:             { DataType: VARCHAR(120), Description: "Forældrekode i Okosted-hierarki", Expr: "Forældrekode i omkostningsstedshierarkiet" }
+    active:                 { DataType: BIT, Source: [sydax.SydAX_OmkostningsstedHierarki.Aktiv, sydax.SydAX_OmkostningsstedHierarki.Slettet], Expr: "Knudens egen Aktiv; uden egen Aktiv: 1 hvis en efterkommers egen række har Aktiv = 1 og Slettet er ikke 1 (NULL tæller som ikke slettet), ellers 0; forsvundet kode: 0", Description: "Om omkostningsstedet er aktivt. En knude med egen række (knuden er det dybeste udfyldte niveau i en sti i SydAX) har rækkens Aktiv, når den er udfyldt. En knude uden egen Aktiv (en overordnet knude uden egen række, eller en egen række med Aktiv = NULL) er aktiv, hvis mindst én efterkommer er aktiv og ikke slettet. En kode, der ikke længere findes i SydAX, er inaktiv" }
     dw_timestamp_insert:    { Type: Audit, DataType: DATETIME2(0), Expr: "SYSUTCDATETIME() (UTC) ved første INSERT" }
     dw_timestamp_update:    { Type: Audit, DataType: DATETIME2(0), Expr: "SYSUTCDATETIME() (UTC) ved UPDATE" }
     kode_niveau1:         { DataType: VARCHAR(100), Source: [sydax.SydAX_OmkostningsstedHierarki.nummer1], Description: "SydAX-nummer for omkostningsstedet på hierarkiniveau 1, roden i den opløste kæde (normalt nummer1). En knude med hul i kildestien (tomt niveau over sig) er sin egen rod, og dens dybere niveauer rykker op" }

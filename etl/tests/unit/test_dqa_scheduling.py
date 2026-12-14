@@ -21,8 +21,9 @@ from dqa.jobs import dqa_jobs
 from dqa.schedules import build_dso_weekly_schedules
 from dqa.sensors import (
     DQA_AFTER_ETL_SENSOR_SPECS,
+    DQA_ARC_REMEDIATION_SENSOR_SPECS,
     _evaluate,
-    build_dqa_after_etl_sensor,
+    _evaluate_arc_remediation,
 )
 from utils.business_time import DW_TIMEZONE
 
@@ -55,50 +56,19 @@ def _ctx(start_epoch, succeeded_jobs):
 # --- spec integrity --------------------------------------------------------------
 
 
-def test_specs_reference_real_dqa_jobs_and_no_legacy_etl():
-    monitored_all = []
+def test_specs_reference_real_jobs():
+    """definitions.py skips a spec whose jobs are missing, so a renamed job silently
+    drops its DQA sensor."""
+    from jobs import all_jobs
+
+    etl_jobs = {j.name for j in all_jobs}
+    assert DQA_AFTER_ETL_SENSOR_SPECS, "no sensor specs found"
     for spec in DQA_AFTER_ETL_SENSOR_SPECS:
-        monitored_all += spec["monitored"]
+        for jn in spec["monitored"]:
+            assert jn in etl_jobs, f"{spec['name']} monitors {jn}, which is not a defined job"
         requested = ([spec["daily_job"]] if spec["daily_job"] else []) + spec["weekly_jobs"]
         for jn in requested:
             assert jn in _REAL_DQA_JOBS, f"{jn} is not a real DQA/DSO job"
-    # No legacy ETL jobs are monitored anymore.
-    assert "erp_daily_etl" not in monitored_all
-    assert "fhir_sof_daily_job" not in monitored_all
-
-
-def test_fhir_spec_monitors_the_unified_pipeline_job_incl_dso_fhir():
-    fhir = next(s for s in DQA_AFTER_ETL_SENSOR_SPECS if s["name"] == "dqa_fhir_after_etl")
-    # One job produces the flat fhir.* tables and their DSO copies, so there is
-    # nothing left to AND-join on.
-    assert set(fhir["monitored"]) == {"ifdb_dfm_daily_job"}
-    assert fhir["daily_job"] == "dqa_fhir_daily_job"
-    assert set(fhir["weekly_jobs"]) == {"dqa_fhir_weekly_job", "dqa_dso_fhir_job"}
-
-
-def test_arc_spec_monitors_the_unified_pipeline_job():
-    arc = next(s for s in DQA_AFTER_ETL_SENSOR_SPECS if s["name"] == "dqa_arc_ifdb_after_archive")
-    assert arc["monitored"] == ["ifdb_dfm_daily_job"]
-    assert arc["daily_job"] is None
-    assert arc["weekly_jobs"] == ["dqa_arc_ifdb_weekly_job"]
-
-
-def test_erp_spec_uses_dfm_job():
-    erp = next(s for s in DQA_AFTER_ETL_SENSOR_SPECS if s["name"] == "dqa_erp_daily_after_dfm")
-    assert erp["monitored"] == ["erp_daily_dfm_job"]
-    assert erp["daily_job"] == "dqa_dwh_daily_job"
-    assert erp["weekly_jobs"] == ["dqa_dwh_weekly_job"]
-
-
-def test_drg_spec_runs_dwh_dqa_after_publish_and_starts_stopped():
-    """The DRG DQA subjects live in the DWH track, so the DRG publish job triggers
-    the shared DWH daily/weekly DQA jobs. Ships STOPPED until the sentinel caps are
-    validated against a real run (and the first psyk delivery)."""
-    drg = next(s for s in DQA_AFTER_ETL_SENSOR_SPECS if s["name"] == "dqa_drg_after_publish")
-    assert drg["monitored"] == ["drg_publish_job"]
-    assert drg["daily_job"] == "dqa_dwh_daily_job"
-    assert drg["weekly_jobs"] == ["dqa_dwh_weekly_job"]
-    assert drg["default_status"] is dg.DefaultSensorStatus.STOPPED
 
 
 # --- _evaluate: AND-join + daily/weekly gating -----------------------------------
@@ -152,39 +122,63 @@ def test_evaluate_arc_style_weekly_only_skips_on_weekday():
     assert isinstance(tue, dg.SkipReason)
 
 
-def test_build_sensor_constructs_with_real_jobs():
-    # Smoke: the builder wires a SensorDefinition (distinct monitored vs requested).
-    sensor = build_dqa_after_etl_sensor(
-        name="t_sensor",
-        monitored_jobs=[next(j for j in dqa_jobs if j.name == "dqa_dwh_daily_job")],
-        daily_job=next(j for j in dqa_jobs if j.name == "dqa_fhir_daily_job"),
-        weekly_jobs=[next(j for j in dqa_jobs if j.name == "dqa_fhir_weekly_job")],
-    )
-    assert sensor.name == "t_sensor"
+# --- arc remediation after the weekly check --------------------------------------
+
+
+@pytest.mark.parametrize(
+    "started_by_sensor, re_executed",
+    [(True, False), (False, False), (True, True)],
+    ids=["sensor", "manual", "re-executed"],
+)
+def test_arc_remediation_sensor_requests_every_entity_once_after_a_sensor_started_check(
+    started_by_sensor, re_executed
+):
+    """A manual or re-executed check run triggers nothing; the sensor's gets one run per entity."""
+    from dqa.remediation.arc_remediation import dqa_arc_remediation, dqa_arc_remediation_job
+
+    job = dg.Definitions(
+        assets=[dqa_arc_remediation],
+        jobs=[dqa_arc_remediation_job],
+        resources={
+            key: dg.ResourceDefinition.none_resource()
+            for key in dqa_arc_remediation.required_resource_keys - {"io_manager"}
+        },
+    ).get_job_def(dqa_arc_remediation_job.name)
+    assert DQA_ARC_REMEDIATION_SENSOR_SPECS, "no auto_remediation source -- spec builder is broken"
+    for spec in DQA_ARC_REMEDIATION_SENSOR_SPECS:
+        ctx = _ctx(_SAT, set())
+        ctx.dagster_run.tags = (
+            {"dagster/triggered_by": spec["trigger"], "dagster/parent_run_id": "archive-run"}
+            if started_by_sensor
+            else {}
+        )
+        if re_executed:
+            # What Dagster's re-execution adds on top of the parent run's tags.
+            ctx.dagster_run.tags |= {
+                "dagster/parent_run_id": "failed-check-run",
+                "dagster/root_run_id": "failed-check-run",
+            }
+        result = _evaluate_arc_remediation(
+            ctx, name=spec["name"], trigger=spec["trigger"], entities=spec["entities"]
+        )
+        if not started_by_sensor or re_executed:
+            assert isinstance(result, dg.SkipReason)
+            continue
+        assert spec["entities"] and len({r.run_key for r in result}) == len(spec["entities"])
+        requested = [
+            dg.validate_run_config(job, r.run_config)["ops"]["dqa_arc_remediation"]["config"]
+            for r in result
+        ]
+        assert sorted(c["entity"] for c in requested) == sorted(spec["entities"])
+        assert not any(c["dry_run"] for c in requested)
 
 
 # --- DSO weekly staggered crons --------------------------------------------------
 
 
-def test_dso_weekly_schedules_stagger_and_exclude_fhir():
+def test_dso_weekly_schedules_run_on_saturday_staggered():
     scheds = build_dso_weekly_schedules(dso_jobs)
-    names = {s.name for s in scheds}
-    assert names == {
-        f"dqa_dso_{d}_job_schedule"
-        for d in (
-            "erp",
-            "shared",
-            "security",
-            "codesystem",
-            "conceptmap",
-            "drg",
-            "haiba",
-            "udredningsret",
-        )
-    }
-    # fhir is sensor-driven, never cron'd.
-    assert not any("fhir" in n for n in names)
-    # All Saturday, staggered >= 30 minutes apart.
+    assert scheds, "no DSO weekly schedules built"
     minutes = []
     for s in scheds:
         m, h, _, _, dow = s.cron_schedule.split()
@@ -195,8 +189,7 @@ def test_dso_weekly_schedules_stagger_and_exclude_fhir():
 
 
 def test_hvert_dso_domaene_undtagen_fhir_har_en_cron():
-    """Den hardkodede maengde ovenfor ratificerede tidligere et hul: et nyt
-    domaene i ALL_SYNC_CONFIGS faar sit dqa_dso_<domaene>_job af dqa/dso.py, men
+    """Et nyt domaene i ALL_SYNC_CONFIGS faar sit dqa_dso_<domaene>_job af dqa/dso.py, men
     build_dso_weekly_schedules springer det tavst over uden en post i
     _DSO_WEEKLY_CRONS (``if cron is None: continue``) — og saa afstemmes DSO-kopien
     aldrig af sig selv. Denne test udleder forventningen fra de faktiske jobs, saa

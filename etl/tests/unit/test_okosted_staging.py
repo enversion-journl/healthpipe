@@ -8,9 +8,9 @@
 Unit tests for Organization shared dimensions staging and supporting utilities.
 
 Tests validate:
-- SOR helpers (parse_sor_date + determine_status from Organization_SOR_dfm,
+- SOR helpers (parse_sor_date from Organization_SOR_dfm,
   clean_sor_id + version-grain transform from the sor_register extract)
-- stg_Okosted helpers (hierarchy/level computation, properties lookup, aktiv parsing)
+- stg_Okosted helpers (hierarchy/level computation, properties lookup, boolean parsing)
 - Postering omkostningsstednummer derivation (COALESCE over all 20 hierarchy levels)
 """
 
@@ -29,14 +29,6 @@ import pytest
 @pytest.mark.unit
 class TestOkostedHierarchyLookup:
     """Tests for hierarchy and properties helpers in stg_Okosted."""
-
-    def test_compute_levels_single_root(self):
-        from DSA.SQL.staging.stg_Okosted import _compute_levels
-
-        hierarchy = {"CHILD": "ROOT"}
-        levels = _compute_levels(hierarchy)
-        assert levels["CHILD"] == 2
-        assert levels["ROOT"] == 1
 
     def test_compute_levels_deep_hierarchy(self):
         from DSA.SQL.staging.stg_Okosted import _compute_levels
@@ -103,14 +95,15 @@ class TestStgOkostedLookups:
         result = _build_properties_lookup(cursor)
         assert result == {"C1": {"aktiv": ""}}
 
-    def test_parse_aktiv(self):
-        from DSA.SQL.staging.stg_Okosted import _parse_aktiv
+    def test_is_true(self):
+        from DSA.SQL.staging.stg_Okosted import _is_true
 
-        assert _parse_aktiv("true") is True
-        assert _parse_aktiv("TRUE") is True
-        assert _parse_aktiv("false") is False
-        assert _parse_aktiv("") is True  # missing property defaults to active
-        assert _parse_aktiv(None) is True
+        assert _is_true("true") is True
+        assert _is_true("TRUE") is True
+        assert _is_true("1") is True
+        assert _is_true("false") is False
+        assert _is_true("") is False
+        assert _is_true(None) is False
 
 
 # =============================================================================
@@ -148,124 +141,46 @@ class TestPosteringOkostedDerivation:
 
 
 # =============================================================================
-# TestSorDateParsing
+# SOR helpers (parse_sor_date, clean_sor_id)
 # =============================================================================
 
 
 @pytest.mark.unit
-class TestSorDateParsing:
-    """Tests for parse_sor_date() from SOR staging."""
+@pytest.mark.parametrize(
+    ("raw", "expected"),
+    [
+        ("2024-01-15 10:30:00", datetime(2024, 1, 15, 10, 30, 0)),
+        ("  2024-01-15 10:30:00  ", datetime(2024, 1, 15, 10, 30, 0)),
+        ("2024-01-15", datetime(2024, 1, 15)),
+        ("", None),
+        ("   ", None),
+        (None, None),
+        ("15/01/2024", None),
+        ("not-a-date", None),
+    ],
+)
+def test_parse_sor_date(raw, expected):
+    from DSA.FHIR.Organization.Organization_SOR_dfm import parse_sor_date
 
-    def test_full_datetime(self):
-        from DSA.FHIR.Organization.Organization_SOR_dfm import parse_sor_date
-
-        result = parse_sor_date("2024-01-15 10:30:00")
-        assert result == datetime(2024, 1, 15, 10, 30, 0)
-
-    def test_date_only(self):
-        from DSA.FHIR.Organization.Organization_SOR_dfm import parse_sor_date
-
-        result = parse_sor_date("2024-01-15")
-        assert result == datetime(2024, 1, 15)
-
-    def test_empty_string_returns_none(self):
-        from DSA.FHIR.Organization.Organization_SOR_dfm import parse_sor_date
-
-        assert parse_sor_date("") is None
-        assert parse_sor_date("   ") is None
-
-    def test_none_returns_none(self):
-        from DSA.FHIR.Organization.Organization_SOR_dfm import parse_sor_date
-
-        assert parse_sor_date(None) is None
-
-    def test_invalid_format_returns_none(self):
-        from DSA.FHIR.Organization.Organization_SOR_dfm import parse_sor_date
-
-        assert parse_sor_date("15/01/2024") is None
-        assert parse_sor_date("not-a-date") is None
-
-    def test_whitespace_trimmed(self):
-        from DSA.FHIR.Organization.Organization_SOR_dfm import parse_sor_date
-
-        result = parse_sor_date("  2024-01-15 10:30:00  ")
-        assert result == datetime(2024, 1, 15, 10, 30, 0)
-
-
-# =============================================================================
-# TestCleanSorId
-# =============================================================================
+    assert parse_sor_date(raw) == expected
 
 
 @pytest.mark.unit
-class TestCleanSorId:
-    """Tests for clean_sor_id() from SOR staging."""
+@pytest.mark.parametrize(
+    ("raw", "expected"),
+    [
+        ('="21000016006"', "21000016006"),
+        (' ="21000016006" ', "21000016006"),
+        ("21000016006", "21000016006"),
+        ("  21000016006  ", "21000016006"),
+        ("", ""),
+        (None, ""),
+    ],
+)
+def test_clean_sor_id(raw, expected):
+    from DSI.csv_files.sor_register import clean_sor_id
 
-    def test_excel_formula_format(self):
-        from DSI.csv_files.sor_register import clean_sor_id
-
-        assert clean_sor_id('="21000016006"') == "21000016006"
-
-    def test_plain_value(self):
-        from DSI.csv_files.sor_register import clean_sor_id
-
-        assert clean_sor_id("21000016006") == "21000016006"
-
-    def test_whitespace_trimmed(self):
-        from DSI.csv_files.sor_register import clean_sor_id
-
-        assert clean_sor_id("  21000016006  ") == "21000016006"
-
-    def test_empty_returns_empty(self):
-        from DSI.csv_files.sor_register import clean_sor_id
-
-        assert clean_sor_id("") == ""
-
-    def test_none_returns_empty(self):
-        from DSI.csv_files.sor_register import clean_sor_id
-
-        assert clean_sor_id(None) == ""
-
-    def test_excel_with_whitespace(self):
-        from DSI.csv_files.sor_register import clean_sor_id
-
-        assert clean_sor_id(' ="21000016006" ') == "21000016006"
-
-
-# =============================================================================
-# TestDetermineStatus
-# =============================================================================
-
-
-@pytest.mark.unit
-class TestDetermineStatus:
-    """Tests for determine_status() from SOR staging."""
-
-    def test_empty_to_date_is_active(self):
-        from DSA.FHIR.Organization.Organization_SOR_dfm import determine_status
-
-        assert determine_status("") == "active"
-        assert determine_status("   ") == "active"
-
-    def test_none_to_date_is_active(self):
-        from DSA.FHIR.Organization.Organization_SOR_dfm import determine_status
-
-        assert determine_status(None) == "active"
-
-    def test_future_to_date_is_active(self):
-        from DSA.FHIR.Organization.Organization_SOR_dfm import determine_status
-
-        assert determine_status("2099-12-31 23:59:59") == "active"
-
-    def test_past_to_date_is_closed(self):
-        from DSA.FHIR.Organization.Organization_SOR_dfm import determine_status
-
-        assert determine_status("2020-01-01 00:00:00") == "Closed"
-
-    def test_invalid_to_date_is_active(self):
-        from DSA.FHIR.Organization.Organization_SOR_dfm import determine_status
-
-        assert determine_status("not-a-date") == "active"
+    assert clean_sor_id(raw) == expected
 
 
 # =============================================================================

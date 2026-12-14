@@ -6,7 +6,6 @@
 
 """Condition builders for AKTIVITETSRESULTAT rows with SKS diagnosis codes."""
 
-import uuid
 from typing import Any
 
 from DSA.FHIR.Aktivitetsresultat.references import ResolvedRefLookup
@@ -15,16 +14,16 @@ from DSA.FHIR.utils.code_normalization import (
     extract_xml_clinical_diagnosis_code,
     to_sks_diagnosis_code,
 )
-from DSA.FHIR.utils.fhir_utils import fhir_datetime
 from DSA.FHIR.utils.ifdb.routing import TargetResource
 from DSA.FHIR.utils.ifdb.routing_fallback import RoutingDecision
 from DSA.FHIR.utils.ifdb.transforms import (
+    ifdb_datetime_to_fhir,
     is_true_flag,
-    parse_clob_datetime,
 )
 from DSA.FHIR.utils.ifdb.transforms import normalize_oracle_id as _normalize_oracle_id
 from DSA.FHIR.utils.ifdb.transforms import source_deleted_to_int as _slettet_to_int
-from DSA.FHIR.utils.ifdb.xml_aktivitetsresultat import AktivitetsresultatRow
+from DSI.oracle.ifdb_xml.aktivitetsresultat_codec import RowDerivations
+from DSI.oracle.ifdb_xml.aktivitetsresultat_parser import AktivitetsresultatRow
 from utils.fhir.condition_categories import (
     CODE_ENCOUNTER_DIAGNOSIS,
     SYSTEM_CONDITION_CATEGORY_HL7,
@@ -44,6 +43,7 @@ from utils.fhir.identifier_systems import (
 )
 from utils.fhir.is_deleted_extension import build_is_deleted_extension_dict
 from utils.fhir.resource_flags import FLAG_LPR3_IGNORED, add_flag_tags_dict
+from utils.fhir.resource_ids import new_resource_id
 
 _CONDITION_CLINICAL_STATUS_SYSTEM = "http://terminology.hl7.org/CodeSystem/condition-clinical"
 _CONDITION_VERIFICATION_STATUS_SYSTEM = "http://terminology.hl7.org/CodeSystem/condition-ver-status"
@@ -58,18 +58,6 @@ _ENCOUNTER_DIAGNOSIS_CATEGORY = [
         ]
     }
 ]
-
-
-def _parse_period_datetime(value: Any) -> str | None:
-    if not value:
-        return None
-    try:
-        if isinstance(value, str):
-            parsed = parse_clob_datetime(value)
-            return str(fhir_datetime(parsed)) if parsed else str(fhir_datetime(value))
-        return str(fhir_datetime(value))
-    except Exception:
-        return None
 
 
 def _build_aktivitetsresultat_condition_dict(
@@ -116,11 +104,11 @@ def _build_aktivitetsresultat_condition_dict(
         clinical_status_code = "active"
         verification_status_code = "provisional" if is_draft else "confirmed"
 
-    onset_str = _parse_period_datetime(period_start)
-    abatement_str = _parse_period_datetime(period_end) if has_end and not is_deleted else None
-    recorded_str = _parse_period_datetime(row_dict.get("MODTIDSPUNKT"))
+    onset_str = ifdb_datetime_to_fhir(period_start)
+    abatement_str = ifdb_datetime_to_fhir(period_end) if has_end and not is_deleted else None
+    recorded_str = ifdb_datetime_to_fhir(row_dict.get("MODTIDSPUNKT"))
 
-    resource_id = resolved.condition_id(objekt_id_norm) if resolved else str(uuid.uuid4())
+    resource_id = resolved.condition_id(objekt_id_norm) if resolved else new_resource_id()
 
     cond: dict[str, Any] = {"resourceType": "Condition", "id": resource_id}
 
@@ -241,7 +229,7 @@ def _build_aktivitetsresultat_condition_dict(
     _add("udfoertAdmenhedNavn", row_dict.get("UDFOERT_ADMENHED_NAVN"))
     _add("udfoertAdmenhedOrgkode", row_dict.get("UDFOERT_ADMENHED_ORGKODE"))
     _add("udfoertAdmenhedSorcode", row_dict.get("UDFOERT_ADMENHED_SORCODE"))
-    _add("modtidspunkt", row_dict.get("MODTIDSPUNKT"))
+    _add("modtidspunkt", ifdb_datetime_to_fhir(row_dict.get("MODTIDSPUNKT")))
 
     if source_parts:
         extensions.append(
@@ -293,15 +281,15 @@ def _build_xml_diagnosis_condition_dict(
         clinical_status_code = "active"
         verification_status_code = "provisional" if is_draft else "confirmed"
 
-    onset_str = _parse_period_datetime(period_start)
-    abatement_str = _parse_period_datetime(period_end) if has_end and not is_deleted else None
-    recorded_str = _parse_period_datetime(row_dict.get("MODTIDSPUNKT"))
+    onset_str = ifdb_datetime_to_fhir(period_start)
+    abatement_str = ifdb_datetime_to_fhir(period_end) if has_end and not is_deleted else None
+    recorded_str = ifdb_datetime_to_fhir(row_dict.get("MODTIDSPUNKT"))
 
     element_nummer = xml_row.element_nummer
     if resolved is not None and objekt_id_norm is not None and element_nummer is not None:
         resource_id = resolved.xml_condition_id(objekt_id_norm, element_nummer)
     else:
-        resource_id = str(uuid.uuid4())
+        resource_id = new_resource_id()
 
     cond: dict[str, Any] = {"resourceType": "Condition", "id": resource_id}
 
@@ -423,7 +411,7 @@ def _build_xml_diagnosis_condition_dict(
     _add("elementElementId", xml_row.element_element_id)
     _add("udfoertBrugerrolle", row_dict.get("UDFOERT_BRUGERROLLE"))
     _add("udfoertBrugerrolleNavn", row_dict.get("UDFOERT_BRUGERROLLE_NAME"))
-    _add("modtidspunkt", row_dict.get("MODTIDSPUNKT"))
+    _add("modtidspunkt", ifdb_datetime_to_fhir(row_dict.get("MODTIDSPUNKT")))
 
     if source_parts:
         extensions.append(
@@ -447,8 +435,13 @@ def _append_xml_diagnosis_condition_dicts(
     xml_rows: list[AktivitetsresultatRow] | None,
     resolved: ResolvedRefLookup | None,
     sink: list[tuple[str, dict]],
+    derived: RowDerivations | None = None,
 ) -> None:
-    """Emit Condition dicts for structured ``DiagnoseKode`` XML elements in primary flow."""
+    """Emit Condition dicts for structured ``DiagnoseKode`` XML elements in primary flow.
+
+    ``derived`` carries the archive's stored diagnosis code per row; without it
+    the code is extracted here.
+    """
     if not xml_rows:
         return
     for xml_row in xml_rows:
@@ -456,12 +449,15 @@ def _append_xml_diagnosis_condition_dicts(
             continue
         if xml_row.raekke_type != "Element":
             continue
-        diagnosis_code = extract_xml_clinical_diagnosis_code(
-            element_navn=xml_row.element_navn,
-            element_kode=xml_row.element_kode,
-            element_vaerdi=xml_row.element_vaerdi,
-            element_original_kode=xml_row.element_original_kode,
-        )
+        if derived is not None:
+            diagnosis_code = derived[xml_row].xml_diagnosis_code
+        else:
+            diagnosis_code = extract_xml_clinical_diagnosis_code(
+                element_navn=xml_row.element_navn,
+                element_kode=xml_row.element_kode,
+                element_vaerdi=xml_row.element_vaerdi,
+                element_original_kode=xml_row.element_original_kode,
+            )
         if not diagnosis_code:
             continue
         resource_id, cond = _build_xml_diagnosis_condition_dict(

@@ -414,7 +414,8 @@ Teksterne er formuleret af os ud fra SDS' SKS-tekster og datamart-beskrivelsens 
 - `udredningsret_ingest_job` udvides med gruppen `udredningsret_borger` (stubs oprettes på ingest, som DRG/HAIBA).
 - `udredningsret_publish_job` = grupperne `udredningsret_pre_staging` og `udredningsret_staging` (US-3),
   `udredningsret_map`, `udredningsret_dimension` og `udredningsret_fact`, som er lagt i selektionen med US-4 (US-5's markør-map
-  og -fact hører til de samme to grupper og krævede derfor ingen ændring), samt `udredningsret_dso_sync`, som US-6 har lagt i.
+  og -fact hører til de samme to grupper og krævede derfor ingen ændring), `udredningsret_dso_sync`, som US-6 har lagt i, samt
+  borgernøgleassettene for de to facter (`docs/architecture/dwh_borger_keys.md`).
   Grupperne tilføjes til selektionen i den US, der definerer dem (`test_asset_selection_groups_exist` afviser udefinerede
   grupper). Kører delta som standard. Jobbet publicerer altså DSA-laget **og** flytter det til DSO i én kørsel; det rører
   ikke de delte dimensioner på DSO (`dso_sync_dim_borger`/`dim_organisation` er deps for RI-orden, ikke en del af selektionen).
@@ -426,7 +427,7 @@ Teksterne er formuleret af os ud fra SDS' SKS-tekster og datamart-beskrivelsens 
   inkrementelt i DSA (facterne med MERGE + soft-delete, dimensionerne som Type 1-upserts), så deltaet flytter præcis de
   ændrede rækker. Rækkefølgen er FK-orden på DSO: de tre dimensioner først, så `fct.Udredningsforloeb`, og
   `fct.UdredningsretMarkoer` sidst, fordi den peger på forløbsfacten. Hvert asset venter desuden på sit DSA-asset og på
-  `dso_infra_udredningsret`. Synkroniseringen flytter **også** soft-slettede rækker (§6), så DSO bærer hele tilbagetrækningssporet.
+  `dso_infra_udredningsret`, og de to facters synk venter på deres borgernøgleasset. Synkroniseringen flytter **også** soft-slettede rækker (§6), så DSO bærer hele tilbagetrækningssporet.
 - **Hvad der ikke synkroniseres.** De fem maps (nøgleminting med IDENTITY, staging-internt), `arc.udredningsret_mont`
   (som bærer den rå CPR), `ext.udredningsret*` og `meta.UdredningsretLeverance`. Ingen af dem findes på DSO.
   Det synlige fravær er `map.Helbredsforloeb`: facternes `dw_ek_Helbredsforloeb` opløser derfor ingen dimension på DSO
@@ -443,7 +444,9 @@ Teksterne er formuleret af os ud fra SDS' SKS-tekster og datamart-beskrivelsens 
 - **Indeksflaget.** Begge facter kører med `disable_target_indexes_during_sync=True` (U17).
 - `udredningsret_publish_sensor` (US-6, `sensors/udredningsret_publish_sensor.py` efter `haiba_publish_sensor.py`,
   bygget af `build_udredningsret_publish_sensor` i `definitions.py` efter branch-postfixing og registreret i
-  `postfixed_sensors`): på `ifdb_dfm_daily_job` SUCCESS læses to tal fra **staging-databasen** — aldrig fra
+  `postfixed_sensors`): på `dwh_borger_keys_job` SUCCESS, og via `udredningsret_publish_after_failure_sensor` og
+  `udredningsret_publish_after_cancel_sensor` på jobbets FAILURE og CANCELED, læses to tal fra
+  **staging-databasen** — aldrig fra
   Dagsters event-log — i én forbindelse:
   1. **Leverancesignaturen**, `MAX(leverance_tidsstempel)` pr. `kildetabel` i `meta.UdredningsretLeverance` for hver
      arkiveret kildetabel (i dag én, `udredningsret_mont`), formateret `"<kildetabel>=<tidsstempel>"`. Mangler
@@ -537,7 +540,8 @@ værdi er væk i samme øjeblik MERGE'n har skrevet den nye. Til gengæld rører
 `EXCEPT`-ændringsdetektion faktisk finder en forskel, så en **opdateret** række *er* en række, hvis værdier ændrede sig i
 denne leverance. Checket tæller derfor `dw_timestamp_update > dw_timestamp_insert` inden for den nyeste registrerede
 leveranceperiode. Det er bevidst en **overmængde** af "indikatoren ændrede sig": en ændret organisation eller
-aktionsdiagnose tælles med. Er leveranceregistret tomt, bliver grænsen `9999-12-31`, og vinduet er tomt — en bevidst
+aktionsdiagnose tælles med, og det gør en række, hvis `dw_sk_Borger` eller `populationsansvar` har fulgt en ændring i
+`dim.Borger` (`docs/architecture/dwh_borger_keys.md`). Er leveranceregistret tomt, bliver grænsen `9999-12-31`, og vinduet er tomt — en bevidst
 fail-safe retning, for uden den ville et manglende register gøre checket til "hver række, der nogensinde er opdateret".
 
 **Subject 9 — præciseret.** Spec'ens "samme borger og forløbselement" er implementeret som `dw_ek_Borger > 0` plus
@@ -776,8 +780,7 @@ nonclustered indekser oven på den klyngede PK (~57 M tilfældige indeksskrivnin
 `fct.DRGKontakt`'s tilfælde direkte. Forløbsfacten er 1,9 M rækker med otte indekser (~15 M skrivninger) — en
 størrelsesorden fra DRG's 35,6 M × 11, som hang på `PAGEIOLATCH_EX` i timevis på dev, men det er samme fejlform, flaget
 er inert ved hver kørsel efter den første, og én regel for begge facter slår to regler for samme problem.
-Aftager: ingen. En unit-test binder flaget til DDL'ens faktiske indeksantal, så en tilføjet eller fjernet indeks ikke
-kan gøre begrundelsen forældet i stilhed.
+Aftager: ingen.
 Status: Fastlagt 2026-09-14. Endnu ikke målt på dev — første fulde DSO-load verificerer den.
 
 
@@ -791,4 +794,4 @@ inden for SQL Servers indeksgrænse på 1.700 byte.
 
 Borger-plateau er ikke et sikkert stopkriterium for
 fejlede publish-kørsler: DSA kan allerede have committet borgernøgler, mens DSO-sync stadig mangler.
-Fejlede publish-kørsler forbliver derfor genprøvelige ved næste natlige succes.
+Fejlede publish-kørsler forbliver derfor genprøvelige efter næste natlige kørsel af `dwh_borger_keys_job`.

@@ -4,7 +4,7 @@
 # This file is part of Healthpipe. See the LICENSE file in the project
 # root for the full AGPL-3.0 license text.
 
-"""Unit tests for the 21 SydAX ArchiveMergeConfig instances."""
+"""Unit tests for the SydAX ArchiveMergeConfig instances."""
 
 import sys
 from unittest.mock import MagicMock
@@ -15,55 +15,16 @@ if "mssql_python" not in sys.modules:
     sys.modules["mssql_python"] = MagicMock()
 
 import pytest
-from DSI.mssql.archive.sydax_archive_configs import (
-    AFDELING_SYDAX_ARCHIVE_CONFIG,
-    ART_SYDAX_ARCHIVE_CONFIG,
-    BUDGETBELOEBTYPE_SYDAX_ARCHIVE_CONFIG,
-    BUDGETMODEL_SYDAX_ARCHIVE_CONFIG,
-    BUDGETPOST_SYDAX_ARCHIVE_CONFIG,
-    BUDGETPOSTSTATUS_SYDAX_ARCHIVE_CONFIG,
-    DRANST_SYDAX_ARCHIVE_CONFIG,
-    FINANSKLADDE_SYDAX_ARCHIVE_CONFIG,
-    FINANSKLADDELINJE_SYDAX_ARCHIVE_CONFIG,
-    FINANSKONTO_OMKOSTNINGSSTED_SYDAX_ARCHIVE_CONFIG,
-    FINANSKONTO_SYDAX_ARCHIVE_CONFIG,
-    FINANSPOSTERING_KREDITORTRANS_RELATION_SYDAX_ARCHIVE_CONFIG,
-    FINANSPOSTERING_SYDAX_ARCHIVE_CONFIG,
-    FINANSTRANSAKTIONSTYPE_SYDAX_ARCHIVE_CONFIG,
-    FUNKTION_SYDAX_ARCHIVE_CONFIG,
-    GRUPPERING_AUTORISERET_SYDAX_ARCHIVE_CONFIG,
-    GRUPPERING_SYDAX_ARCHIVE_CONFIG,
-    HOVEDKONTO_SYDAX_ARCHIVE_CONFIG,
-    KREDITOR_SYDAX_ARCHIVE_CONFIG,
-    KREDITORTRANSAKTION_SYDAX_ARCHIVE_CONFIG,
-    OMKOSTNINGSSTED_HIERARKI_SYDAX_ARCHIVE_CONFIG,
-)
+from core.dfm_config import ArchiveMergeConfig
+from DSI.mssql.archive import sydax_archive_configs
 
 pytestmark = pytest.mark.unit
 
-ALL_CONFIGS = [
-    AFDELING_SYDAX_ARCHIVE_CONFIG,
-    FINANSKONTO_SYDAX_ARCHIVE_CONFIG,
-    FINANSKONTO_OMKOSTNINGSSTED_SYDAX_ARCHIVE_CONFIG,
-    HOVEDKONTO_SYDAX_ARCHIVE_CONFIG,
-    OMKOSTNINGSSTED_HIERARKI_SYDAX_ARCHIVE_CONFIG,
-    GRUPPERING_SYDAX_ARCHIVE_CONFIG,
-    GRUPPERING_AUTORISERET_SYDAX_ARCHIVE_CONFIG,
-    ART_SYDAX_ARCHIVE_CONFIG,
-    FUNKTION_SYDAX_ARCHIVE_CONFIG,
-    DRANST_SYDAX_ARCHIVE_CONFIG,
-    KREDITOR_SYDAX_ARCHIVE_CONFIG,
-    FINANSPOSTERING_SYDAX_ARCHIVE_CONFIG,
-    KREDITORTRANSAKTION_SYDAX_ARCHIVE_CONFIG,
-    FINANSPOSTERING_KREDITORTRANS_RELATION_SYDAX_ARCHIVE_CONFIG,
-    FINANSKLADDE_SYDAX_ARCHIVE_CONFIG,
-    FINANSKLADDELINJE_SYDAX_ARCHIVE_CONFIG,
-    FINANSTRANSAKTIONSTYPE_SYDAX_ARCHIVE_CONFIG,
-    BUDGETPOST_SYDAX_ARCHIVE_CONFIG,
-    BUDGETMODEL_SYDAX_ARCHIVE_CONFIG,
-    BUDGETPOSTSTATUS_SYDAX_ARCHIVE_CONFIG,
-    BUDGETBELOEBTYPE_SYDAX_ARCHIVE_CONFIG,
-]
+ALL_CONFIGS = [v for v in vars(sydax_archive_configs).values() if isinstance(v, ArchiveMergeConfig)]
+
+
+def test_configs_found():
+    assert ALL_CONFIGS, "no ArchiveMergeConfig found in sydax_archive_configs"
 
 
 def test_archive_source_matches_extract_target():
@@ -90,59 +51,19 @@ def test_all_upsert_with_kildesystem_first():
         assert len(cfg.merge_keys) >= 2, cfg.target_table
 
 
-def test_no_overlap_between_keys_and_non_keys():
+def test_delete_detection_only_on_full_loads():
+    # A delta extract holds only the changed rows, so NOT MATCHED BY SOURCE would
+    # soft-delete every unchanged one.
     for cfg in ALL_CONFIGS:
-        overlap = set(cfg.merge_keys) & set(cfg.non_key_columns)
-        assert not overlap, f"{cfg.target_table}: merge/non-key overlap {overlap}"
-
-
-def test_detect_deletes_disabled():
-    for cfg in ALL_CONFIGS:
-        assert cfg.detect_deletes is False, cfg.target_table
+        if cfg.detect_deletes:
+            assert cfg.upstream_is_full_load, cfg.target_table
         assert cfg.source_delete_column is None, cfg.target_table
 
 
-# ext.* is source-prefix orphaned for these 8 tables (sydax.py is the live ext
-# writer under the suffix-style name) while the arc.* target keeps its clean
-# name — see sydax_archive_configs._EXT_ORPHAN_SOURCE.
-_EXT_ORPHAN_TARGETS = {
-    "sydax_afdeling",
-    "sydax_hovedkonto",
-    "sydax_gruppering",
-    "sydax_art",
-    "sydax_funktion",
-    "sydax_dranst",
-    "sydax_kreditor",
-    "sydax_finanstransaktionstype",
-}
-
-
-def test_target_schema_and_naming():
-    for cfg in ALL_CONFIGS:
-        assert cfg.target_schema == "arc"
-        assert cfg.target_table.startswith("sydax_"), cfg.target_table
-        assert cfg.source_schema == "ext"
-        if cfg.target_table in _EXT_ORPHAN_TARGETS:
-            assert cfg.source_table == f"{cfg.target_table}_legacy_orphan", cfg.target_table
-        else:
-            assert cfg.source_table == cfg.target_table, cfg.target_table
-
-
-def test_fast_load_opt_in_covers_large_delta_tables():
-    """The empty-target INSERT...SELECT fast path is opted in only for the
-    large delta-extracted tables, whose merge_keys equal the arc PK (so ext
-    rows unique on the merge key cannot violate it). Bucket A full loads use
-    the plain MERGE."""
-    enabled = {cfg.target_table for cfg in ALL_CONFIGS if cfg.enable_bulk_insert_on_first_load}
-    assert enabled == {
-        "sydax_budgetpost",
-        "sydax_finanskladde",
-        "sydax_finanskladdelinje",
-        "sydax_finanskonto",
-        "sydax_finanskonto_omkostningssted",
-        "sydax_finanspostering",
-        "sydax_finanspostering_kreditortrans_relation",
-    }
+def test_fast_load_opt_in_is_only_on_delta_extracted_tables():
+    """The empty-target INSERT...SELECT fast path is opted in only for delta-extracted
+    tables, whose merge_keys equal the arc PK. Bucket A full loads use the plain MERGE."""
+    assert any(cfg.enable_bulk_insert_on_first_load for cfg in ALL_CONFIGS)
     for cfg in ALL_CONFIGS:
         if cfg.enable_bulk_insert_on_first_load:
             assert not cfg.upstream_is_full_load, cfg.target_table

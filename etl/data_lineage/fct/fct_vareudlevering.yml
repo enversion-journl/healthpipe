@@ -17,11 +17,11 @@ dso_lineage:
     - lager_codesystem: [codesystem.LagerConcept]
 
   Columns:
-    dw_ek_Vareudlevering: { Type: PK, DataType: INT, FK-Target: dim.Vareudlevering }
-    clean_code_Vareudlevering: { DataType: NVARCHAR(500), Expr: "UDLEV_{prrowid}" }
-    bk_prrowid:           { DataType: NVARCHAR(100), Source: [ils_udlev.dbo.udlev.prrowid] }
+    dw_ek_Vareudlevering: { Type: PK, DataType: INT, FK-Target: dim.Vareudlevering, Description: "Nøgle til vareudleveringen; samme nøgle som i dim.Vareudlevering." }
+    clean_code_Vareudlevering: { DataType: NVARCHAR(500), Expr: "UDLEV_{prrowid}", Description: "Forretningsnøgle, der identificerer udleveringslinjen entydigt; dannet af linjens id i ILS." }
+    bk_prrowid:           { DataType: NVARCHAR(100), Source: [ils_udlev.dbo.udlev.prrowid], Description: "Udleveringslinjens id i ILS." }
 
-    dw_ek_ILSVare:                  { Type: FK, DataType: INT, Source: [ils_udlev.dbo.udlev.vnr] }
+    dw_ek_ILSVare:                  { Type: FK, DataType: INT, Source: [ils_udlev.dbo.udlev.vnr], Description: "Nøgle til den udleverede vare." }
     dw_ek_UNSPSC:
       Type: FK
       DataType: INT
@@ -45,64 +45,52 @@ dso_lineage:
             )
           WHERE di.dw_ek_ILSVare = f.dw_ek_ILSVare
         ), -1)
-      Description: >
-        Direkte FK på fact via map.UNSPSC; CleanCode fra dim.ILSVare UNSPSC/UNSPSC_Intern
-        (unspc prioriteres over unspsc2 med '.0'-strip). Ikke via dim.ILSVare.dw_ek_UNSPSC.
+      Description: "Nøgle til varens UNSPSC-kode i dim.UNSPSC, fra varens UNSPSC-felt og ellers fra det interne UNSPSC-felt. Hentes direkte og ikke via dim.ILSVare."
     dw_ek_Lager:
       Type: FK
       DataType: BIGINT
       Source: [ils_udlev.dbo.udlev.sgh, ils_udlev.dbo.udlev.lgr]
-      Description: >
-        Oploeses via map.Lager paa noeglen SGH_{sgh}_LGR_{lgr}. Er lgr ikke
-        oplyst, oploeses noeglen til sygehus-medlemmet SGH_{sgh}; uden sgh er
-        noeglen NULL -> -1.
+      Description: "Nøgle til lageret. Er lageret ikke oplyst, peger nøglen på sygehuset; uden sygehus er nøglen -1."
     dw_ek_Rekvirent:
       Type: FK
       DataType: INT
       Source: [ils_udlev.dbo.udlev.sgh, ils_udlev.dbo.udlev.rnr]
-      Description: >
-        Oploeses via map.Rekvirent paa noeglen SGH_{sgh}_RNR_{rnr}. Er rnr ikke
-        oplyst, oploeses noeglen til sygehus-medlemmet SGH_{sgh}; uden sgh er
-        noeglen NULL -> -1.
+      Description: "Nøgle til rekvirenten. Er rekvirenten ikke oplyst, peger nøglen på sygehuset; uden sygehus er nøglen -1."
     dw_ek_Leverandoervare:
       Type: FK
       DataType: BIGINT
       Source: [ils_udlev.dbo.udlev.lnr, ils_udlev.dbo.udlev.lvnr_1]
-      Description: >
-        Oploeses alene via den konstruerede LEVVARE-cleancode (CVR fra lnr +
-        lvnr_1) fra kilderaekken; raekker uden lvnr_1 faar -1. Yderligere
-        Vare-relationer kan potentielt oploeses ad hoc via dw_ek_ILSVare ->
-        bridge.LeverandoervareILSVare, men det er bevidst ikke indbygget i modellen.
+      Description: "Nøgle til leverandørvaren, dannet af leverandørens CVR-nummer og leverandørens varenummer; rækker uden leverandørens varenummer får -1. Yderligere vare-relationer kan findes via dw_ek_ILSVare og bridge.LeverandoervareILSVare, men det er bevidst ikke indbygget."
     dw_ek_ILSBruger_ajourfoert_af: { Type: FK, DataType: INT, FK-Target: dim.ILSBruger, Source: [ils_udlev.dbo.udlev.bruger, ils.dbo.zz_oper.bd_init, ils.dbo.zz_oper.bd_oprid], Description: "Brugeren, der senest ajourførte udleveringslinjen; slås op på initialer og ellers bruger-id i zz_oper, og uden match peger den på en udledt bruger (er_udledt = 1). -1 når værdien er tom, over 6 tegn (herunder CPR-numre) eller en liste. En delta-kørsel opløser kun de rækker, den genindlæser." }
     dw_ek_ILSLeverandoer:
       Type: FK
       DataType: INT
       Source: [ils_udlev.dbo.udlev.lnr]
       Description: >
-        Leverandoeren paa udleveringslinjen (ILS-leverandoernummer); -1 naar ILS
-        ikke har registreret en leverandoer paa linjen, eller naar
-        leverandoernummeret ikke findes i dim.ILSLeverandoer. CVR-niveauet naas
+        Leverandøren på udleveringslinjen (ILS-leverandørnummer); -1 når ILS
+        ikke har registreret en leverandør på linjen, eller når
+        leverandørnummeret ikke findes i dim.ILSLeverandoer. CVR-niveauet nås
         via dim.ILSLeverandoer.dw_ek_Kreditor.
 
-    dw_ek_Dato_vareudlevering: { Type: FK, DataType: INT, Source: [ils_udlev.dbo.udlev.udldto] }
-    dw_ek_Dato_udloeb:     { Type: FK, DataType: INT, Source: [ils_udlev.dbo.udlev.udlobdto] }
-    dw_ek_Dato_postering:  { Type: FK, DataType: INT, Source: [ils_udlev.dbo.udlev.postdto] }
-    dw_ek_Dato_aflevering: { Type: FK, DataType: INT, Source: [ils_udlev.dbo.udlev.aflevdto] }
-    dw_ek_Dato_ajourfoert: { Type: FK, DataType: INT, FK-Target: dim.Dato, Source: [ils_udlev.dbo.udlev.sysdato], Description: "Dato for seneste ajourføring af udleveringslinjen i ILS. Datoer uden for dim.Dato's interval lander paa foer-/efter-medlemmerne (-2/99999999)." }
+    dw_ek_Dato_vareudlevering: { Type: FK, DataType: INT, Source: [ils_udlev.dbo.udlev.udldto], Description: "Udleveringsdatoen." }
+    dw_ek_Dato_udloeb:     { Type: FK, DataType: INT, Source: [ils_udlev.dbo.udlev.udlobdto], Description: "Udløbsdatoen." }
+    dw_ek_Dato_postering:  { Type: FK, DataType: INT, Source: [ils_udlev.dbo.udlev.postdto], Description: "Posteringsdatoen." }
+    dw_ek_Dato_aflevering: { Type: FK, DataType: INT, Source: [ils_udlev.dbo.udlev.aflevdto], Description: "Afleveringsdatoen." }
+    dw_ek_Dato_ajourfoert: { Type: FK, DataType: INT, FK-Target: dim.Dato, Source: [ils_udlev.dbo.udlev.sysdato], Description: "Dato for seneste ajourføring af udleveringslinjen i ILS. Datoer uden for dim.Dato's interval lander på før-/efter-medlemmerne (-2/99999999)." }
 
-    vareudlevering_antal:  { Type: Measure, DataType: DECIMAL(18,4), Source: [ils_udlev.dbo.udlev.udlant] }
-    vareudlevering_beloeb: { Type: Measure, DataType: DECIMAL(19,4), Source: [ils_udlev.dbo.udlev.udlbel] }
-    indkoeb_beloeb:    { Type: Measure, DataType: DECIMAL(19,4), Source: [ils_udlev.dbo.udlev.indkbel] }
-    rabatbeloeb:      { Type: Measure, DataType: DECIMAL(19,4), Source: [ils_udlev.dbo.udlev.rabatbel] }
+    vareudlevering_antal:  { Type: Measure, DataType: DECIMAL(18,4), Source: [ils_udlev.dbo.udlev.udlant], Description: "Udleveret antal." }
+    vareudlevering_beloeb: { Type: Measure, DataType: DECIMAL(19,4), Source: [ils_udlev.dbo.udlev.udlbel], Description: "Udleveret beløb." }
+    indkoeb_beloeb:    { Type: Measure, DataType: DECIMAL(19,4), Source: [ils_udlev.dbo.udlev.indkbel], Description: "Indkøbsbeløb for den udleverede vare." }
+    rabatbeloeb:      { Type: Measure, DataType: DECIMAL(19,4), Source: [ils_udlev.dbo.udlev.rabatbel], Description: "Rabatbeløb på udleveringen." }
     lager_antal:       { Type: Measure, DataType: DECIMAL(18,4), Source: [ils_udlev.dbo.udlev.lagerantal] }
 
-    dato_tid_vareudlevering: { DataType: DATETIME2, Expr: "DATEADD(SECOND, udlklk, udldto)" }
-    dato_tid_udloeb:         { DataType: DATETIME2, Source: [ils_udlev.dbo.udlev.udlobdto] }
-    dato_tid_postering:      { DataType: DATETIME2, Source: [ils_udlev.dbo.udlev.postdto] }
-    dato_tid_aflevering:     { DataType: DATETIME2, Expr: "DATEADD(SECOND, aflevklk, aflevdto)" }
-    dato_tid_ajourfoert:     { DataType: DATETIME2, Source: [ils_udlev.dbo.udlev.sysdato] }
+    dato_tid_vareudlevering: { DataType: DATETIME2, Expr: "DATEADD(SECOND, udlklk, udldto)", Description: "Tidspunktet for udleveringen." }
+    dato_tid_udloeb:         { DataType: DATETIME2, Source: [ils_udlev.dbo.udlev.udlobdto], Description: "Udløbstidspunktet." }
+    dato_tid_postering:      { DataType: DATETIME2, Source: [ils_udlev.dbo.udlev.postdto], Description: "Posteringstidspunktet." }
+    dato_tid_aflevering:     { DataType: DATETIME2, Expr: "DATEADD(SECOND, aflevklk, aflevdto)", Description: "Tidspunktet for afleveringen." }
+    dato_tid_ajourfoert:     { DataType: DATETIME2, Source: [ils_udlev.dbo.udlev.sysdato], Description: "Tidspunktet, hvor udleveringslinjen senest blev ajourført." }
 
-    dw_haendelsestidspunkt: { DataType: DATETIME2, Expr: "DATEADD(SECOND, udlklk, udldto)" }
+    dw_haendelsestidspunkt: { DataType: DATETIME2, Expr: "DATEADD(SECOND, udlklk, udldto)", Description: "Tidspunktet for udleveringen." }
   Notes:
-    - "Transaktionsdimension: dw_ek_Vareudlevering er en delt nøgle med dim.Vareudlevering (begge sourced fra map.Vareudlevering via clean_code_Vareudlevering)."
-    - "Den ajourførende bruger (bruger) er initialer. Opslaget går på initialer og ellers på bruger-id, som for alle kolonner med initialer, fordi ILS i nogle af dem skrev login-id i stedet for initialer indtil 2020-06-16. I udlev.bruger er der ikke målt nogen værdi, der kun matcher et bruger-id."
+    - "Transaktionsdimension: dw_ek_Vareudlevering er en delt nøgle med dim.Vareudlevering."
+    - "Den ajourførende bruger (bruger) er initialer. Opslaget går på initialer og ellers på bruger-id, fordi ILS i nogle kolonner skrev login-id i stedet for initialer frem til 2020-06-16."

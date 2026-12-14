@@ -18,14 +18,19 @@
 #     --push \
 #     .
 
-FROM --platform=$BUILDPLATFORM python:3.12-slim-bookworm AS lock
+FROM --platform=$BUILDPLATFORM python:3.12-slim-bookworm@sha256:44cf1793efa7c7a476bb0f2cff81443f4a072c90c1cb127e2924933daa3e8c64 AS lock
 RUN pip install --no-cache-dir uv==0.12.19
 WORKDIR /src
 COPY pyproject.toml uv.lock ./
 RUN uv export --locked --no-emit-project --no-emit-package pip \
     --format requirements-txt -o /requirements.txt
 
-FROM python:3.12-slim-bookworm
+FROM python:3.12-slim-bookworm@sha256:44cf1793efa7c7a476bb0f2cff81443f4a072c90c1cb127e2924933daa3e8c64
+
+ARG DEBIAN_SNAPSHOT=20261130T000000Z
+RUN sed -i -e "s#http://deb.debian.org/debian-security#http://snapshot.debian.org/archive/debian-security/${DEBIAN_SNAPSHOT}#" \
+    -e "s#http://deb.debian.org/debian#http://snapshot.debian.org/archive/debian/${DEBIAN_SNAPSHOT}#" /etc/apt/sources.list.d/debian.sources \
+  && echo 'Acquire::Check-Valid-Until "false";' > /etc/apt/apt.conf.d/99snapshot
 
 # System dependencies.
 #
@@ -55,6 +60,12 @@ FROM python:3.12-slim-bookworm
 RUN apt-get update && \
     apt-get install -y --no-install-recommends \
     build-essential \
+    libpam-modules=1.5.2-6+deb12u3 \
+    libpam-modules-bin=1.5.2-6+deb12u3 \
+    libpam-runtime=1.5.2-6+deb12u3 \
+    libpam0g=1.5.2-6+deb12u3 \
+    libzstd1=1.5.4+dfsg2-5+deb12u1 \
+    zlib1g=1:1.2.13.dfsg-1+deb12u1 \
     curl \
     libltdl7 \
     libgssapi-krb5-2 && \

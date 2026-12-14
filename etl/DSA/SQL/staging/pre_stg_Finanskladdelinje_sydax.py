@@ -18,9 +18,8 @@ output schema of ``stg.pre_Finanskladdelinje_sydax`` stays byte-identical.
 
 Archive dedup:
     The SydAX archives are SCD2-style versioned (``StartDateTime`` /
-    ``EndDateTime``) with NO soft-delete flag (there is no ``dw_is_deleted``
-    column on any ``arc.sydax_*`` table).  Each hierarchy archive is therefore
-    collapsed to its latest (current) version per business key via
+    ``EndDateTime``).  Each hierarchy archive is collapsed to its latest
+    (current) version per business key via
     ``ROW_NUMBER() OVER (PARTITION BY <bk> ORDER BY [EndDateTime] DESC,
     [StartDateTime] DESC, [dw_timestamp_update] DESC) = 1`` — matching the
     legacy ``sydax_enriched_finanskladde`` enrichment, which selected the
@@ -28,7 +27,9 @@ Archive dedup:
     open version carries a far-future sentinel, so plain DESC sorts it first).
     StartDateTime / dw_timestamp_update are deterministic tiebreakers.  Funktion
     follows the legacy ``[Modified] DESC`` version selector with the same
-    tiebreakers appended.
+    tiebreakers appended.  ``arc.sydax_omkostningssted_hierarki`` is collapsed
+    per ``max_OmkostningsstedId``, its join key, and sorts a path the source no
+    longer delivers (``dw_is_deleted = 1``) last.
 
 Delta filter:
     The line (fact) archive is delta-filtered by the MIN of the downstream
@@ -242,8 +243,9 @@ def _build_reconstruction_sql(line_filter: str) -> str:
     output schema is byte-identical.
 
     Each hierarchy archive is collapsed to its latest (current) version per
-    business key (no dw_is_deleted exists on these tables; the current version is
-    discriminated by EndDateTime DESC, matching the legacy enrichment). The fact
+    business key; the current version is discriminated by EndDateTime DESC,
+    matching the legacy enrichment. The omkostningssted hierarchy sorts a path the
+    source no longer delivers (dw_is_deleted = 1) last. The fact
     archive (arc.sydax_finanskladdelinje) carries one row per
     (Kildesystem, ref_ledgertrans_id) and is only delta-filtered.
     """
@@ -293,8 +295,9 @@ def _build_reconstruction_sql(line_filter: str) -> str:
         omk_hier_dedup AS (
             SELECT *,
                    ROW_NUMBER() OVER (
-                       PARTITION BY [OmkostningsstedHierarkiId]
-                       ORDER BY [EndDateTime] DESC, [StartDateTime] DESC, [dw_timestamp_update] DESC
+                       PARTITION BY [max_OmkostningsstedId]
+                       ORDER BY [dw_is_deleted], [EndDateTime] DESC, [StartDateTime] DESC,
+                                [dw_timestamp_update] DESC
                    ) AS _rn
             FROM [arc].[sydax_omkostningssted_hierarki]
         ),

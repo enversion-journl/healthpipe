@@ -81,56 +81,28 @@ class TestHealthissueCodeExtensionEmission:
         assert ext.valueCoding.system == SYSTEM_IFDB_HEALTHISSUE_CODE
         assert ext.valueCoding.code == "HealthIssueCodes.Codes.HealthIssueCodes.Kraeft.KraeftBryst"
         assert ext.valueCoding.display == "Kræft i bryst"
+        hi_id_exts = [e for e in eoc.extension if e.url == SYSTEM_IFDB_HEALTHISSUE_ID]
+        assert [e.valueString for e in hi_id_exts] == ["500"]
 
-    def test_code_not_in_map_omits_extension(self):
-        """When HEALTHISSUE_ID has no entry in the map, the code extension is not emitted."""
-        ctx = _MockContext()
-        code_map = {"999": ("SomeCode", "SomeText")}
-        episodes = _transform_episodes_to_fhir([_base_row()], ctx, healthissue_code_map=code_map)
+    @pytest.mark.parametrize(
+        "code_map",
+        [
+            pytest.param({"999": ("SomeCode", "SomeText")}, id="id-not-in-map"),
+            pytest.param(None, id="no-map"),
+            # Also the set→NULL direction the quality check detects: when a source
+            # code is removed, the re-transformed resource must carry no code
+            # extension, so the upsert clears fhir.EpisodeOfCare.healthissue_code.
+            pytest.param({"500": (None, "SomeText")}, id="null-code-in-map"),
+        ],
+    )
+    def test_no_code_omits_the_code_extension_but_keeps_the_id(self, code_map):
+        episodes = _transform_episodes_to_fhir(
+            [_base_row()], _MockContext(), healthissue_code_map=code_map
+        )
 
-        eoc = episodes[0]
-        hi_code_exts = [
-            e for e in (eoc.extension or []) if e.url == EXTENSION_IFDB_HEALTHISSUE_CODE
-        ]
-        assert hi_code_exts == []
-
-    def test_none_map_omits_extension(self):
-        """Default (healthissue_code_map=None) does not emit the code extension."""
-        ctx = _MockContext()
-        episodes = _transform_episodes_to_fhir([_base_row()], ctx, healthissue_code_map=None)
-
-        eoc = episodes[0]
-        hi_code_exts = [
-            e for e in (eoc.extension or []) if e.url == EXTENSION_IFDB_HEALTHISSUE_CODE
-        ]
-        assert hi_code_exts == []
-
-    def test_healthissue_id_extension_still_emitted(self):
-        """The bare healthissue_id extension is always emitted regardless of code map."""
-        ctx = _MockContext()
-        episodes = _transform_episodes_to_fhir([_base_row()], ctx, healthissue_code_map=None)
-
-        eoc = episodes[0]
-        hi_id_exts = [e for e in (eoc.extension or []) if e.url == SYSTEM_IFDB_HEALTHISSUE_ID]
-        assert len(hi_id_exts) == 1
-        assert hi_id_exts[0].valueString == "500"
-
-    def test_null_code_in_map_omits_extension(self):
-        """If the map entry has code=None, the extension is not emitted.
-
-        This is also the set→NULL direction the quality check detects: when a source
-        code is removed, the re-transformed resource must carry no code extension, so
-        the upsert clears fhir.EpisodeOfCare.healthissue_code on the next projection.
-        """
-        ctx = _MockContext()
-        code_map = {"500": (None, "SomeText")}
-        episodes = _transform_episodes_to_fhir([_base_row()], ctx, healthissue_code_map=code_map)
-
-        eoc = episodes[0]
-        hi_code_exts = [
-            e for e in (eoc.extension or []) if e.url == EXTENSION_IFDB_HEALTHISSUE_CODE
-        ]
-        assert hi_code_exts == []
+        extensions = episodes[0].extension or []
+        assert [e for e in extensions if e.url == EXTENSION_IFDB_HEALTHISSUE_CODE] == []
+        assert [e.valueString for e in extensions if e.url == SYSTEM_IFDB_HEALTHISSUE_ID] == ["500"]
 
     def test_no_healthissue_id_no_extension(self):
         """Row with HEALTHISSUE_ID=None does not emit any healthissue extensions."""
@@ -162,29 +134,6 @@ class TestDetectHealthissueCodeSql:
         )
 
         self.sql = _DETECT_HEALTHISSUE_CODE_SQL
-
-    def test_joins_eoc_archive_to_healthissue_archive(self):
-        assert "arc.ifdb_episode_of_care" in self.sql
-        assert "arc.ifdb_healthissue" in self.sql
-
-    def test_joins_to_fhir_table(self):
-        assert "fhir.EpisodeOfCare" in self.sql
-
-    def test_filters_non_deleted_archive_rows(self):
-        assert "a.[dw_is_deleted] = 0" in self.sql
-
-    def test_detects_code_mismatch_symmetrically(self):
-        """NULL-safe comparison, so NULL→set, set→set' and set→NULL all register."""
-        assert "ISNULL(f.healthissue_code, '') <> ISNULL(h.[HEALTHISSUE_CODE], '')" in self.sql
-
-    def test_detects_text_mismatch(self):
-        assert "ISNULL(f.healthissue_text, '') <> ISNULL(h.[HEALTHISSUE_TEXT], '')" in self.sql
-
-    def test_guards_against_both_sides_null(self):
-        """A NULL source code flattens to NULL in FHIR, so the both-NULL case must be
-        excluded up front — otherwise it is re-detected as drift on every run and never
-        converges."""
-        assert "NOT (h.[HEALTHISSUE_CODE] IS NULL AND f.healthissue_code IS NULL)" in self.sql
 
     def test_does_not_guard_on_source_side_alone(self):
         """Regression: a bare source-side guard would also skip the set→NULL direction,

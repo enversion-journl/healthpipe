@@ -303,6 +303,7 @@ TXID_BTREE_RESOURCES: list[str] = [
 # to avoid a full sequential scan of the (often multi-GB) resource table.
 SOF_TS_RESOURCES: list[str] = [
     "Patient",
+    "RelatedPerson",
     "Encounter",
     "Observation",
     "EpisodeOfCare",

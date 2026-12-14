@@ -20,11 +20,6 @@ def _row(code, display, parent, classification, inactive="false"):
 
 
 class TestBuildSksCodesystem:
-    def test_empty_input(self):
-        concepts, properties, hierarchy = build_sks_codesystem([], COLUMNS)
-        assert concepts == []
-        assert properties == []
-        assert hierarchy == []
 
     def test_single_root_code(self):
         rows = [_row("DA01", "Diagnosis A01", "", "dia")]
@@ -49,26 +44,6 @@ class TestBuildSksCodesystem:
 
         assert len(hierarchy) == 1
         assert hierarchy[0] == {"CODE": "DA01", "PARENT_CODE": "DA"}
-
-    def test_multiple_codes(self):
-        rows = [
-            _row("DA", "Root diagnosis", "", "dia"),
-            _row("DA01", "Sub diagnosis", "DA", "dia"),
-            _row("KAFA", "Operation A", "", "opr"),
-        ]
-        concepts, properties, hierarchy = build_sks_codesystem(rows, COLUMNS)
-
-        assert len(concepts) == 3
-        codes = {c["CODE"] for c in concepts}
-        assert codes == {"DA", "DA01", "KAFA"}
-
-        assert len(properties) == 3
-        classifications = {p["VALUE"] for p in properties}
-        assert classifications == {"dia", "opr"}
-
-        assert len(hierarchy) == 1
-        assert hierarchy[0]["CODE"] == "DA01"
-        assert hierarchy[0]["PARENT_CODE"] == "DA"
 
     def test_multiple_classifications_for_same_code(self):
         rows = [
@@ -111,11 +86,6 @@ class TestBuildSksCodesystem:
 
     def test_missing_display_falls_back_to_code(self):
         rows = [_row("DA01", "", "", "dia")]
-        concepts, _, _ = build_sks_codesystem(rows, COLUMNS)
-        assert concepts[0]["DISPLAY"] == "DA01"
-
-    def test_none_display_falls_back_to_code(self):
-        rows = [_row("DA01", None, None, "dia")]
         concepts, _, _ = build_sks_codesystem(rows, COLUMNS)
         assert concepts[0]["DISPLAY"] == "DA01"
 

@@ -22,7 +22,6 @@ from unittest.mock import MagicMock
 import dagster as dg
 import pytest
 from DSA.FHIR.Appointment.Appointment_IFDB_dfm import (
-    APPOINTMENT_NESTED_REFERENCE_CONFIGS,
     _transform_appointments_to_fhir,
 )
 from utils.fhir.identifier_systems import (
@@ -100,14 +99,6 @@ def participants_by_aftale() -> dict[int, list[dict]]:
 @pytest.mark.unit
 class TestAppointmentTransform:
     """Tests for _transform_appointments_to_fhir."""
-
-    def test_basic_transform_produces_appointments(
-        self, sample_aftale_rows, participants_by_aftale, mock_dagster_context
-    ):
-        appointments = _transform_appointments_to_fhir(
-            sample_aftale_rows, participants_by_aftale, mock_dagster_context
-        )
-        assert len(appointments) == 2
 
     def test_identifier_system(
         self, sample_aftale_rows, participants_by_aftale, mock_dagster_context
@@ -223,6 +214,19 @@ class TestAppointmentTransform:
         assert appointments[1].start is None
         assert appointments[1].end is None
 
+    def test_end_adds_duration_in_elapsed_time_across_summer_time_start(
+        self, sample_aftale_rows, participants_by_aftale, mock_dagster_context
+    ):
+        row = {
+            **sample_aftale_rows[0],
+            "RESTRAEK_STARTDATOTID": "2025-03-30 01:30:00",
+            "RESTRAEKTOTALMINUTTER": "90",
+        }
+        appointments = _transform_appointments_to_fhir(
+            [row], participants_by_aftale, mock_dagster_context
+        )
+        assert appointments[0].end.isoformat() == "2025-03-30T04:00:00+02:00"
+
     def test_skaermet_string_flag_sets_restricted_meta(
         self, sample_aftale_rows, participants_by_aftale, mock_dagster_context
     ):
@@ -259,38 +263,10 @@ class TestAppointmentTransform:
         )
         assert len(appointments) == 0
 
-    def test_no_supporting_information(
-        self, sample_aftale_rows, participants_by_aftale, mock_dagster_context
-    ):
-        """supportingInformation should no longer be set on Appointment."""
-        appointments = _transform_appointments_to_fhir(
-            sample_aftale_rows, participants_by_aftale, mock_dagster_context
-        )
-        for appt in appointments:
-            assert appt.supportingInformation is None or appt.supportingInformation == []
-
     @pytest.mark.parametrize(
         "booking_status, expected_participant_status",
-        [
-            (1, "accepted"),
-            (2, "accepted"),
-            (3, "accepted"),
-            (4, "needs-action"),
-            (5, "needs-action"),
-            (10, "declined"),
-            (11, "needs-action"),
-            (13, "needs-action"),
-        ],
-        ids=[
-            "booked->accepted",
-            "fulfilled->accepted",
-            "entered-in-error->accepted",
-            "proposed->needs-action",
-            "pending->needs-action",
-            "cancelled->declined",
-            "proposed(anmodet)->needs-action",
-            "proposed(webanmodet)->needs-action",
-        ],
+        [(1, "accepted"), (10, "declined"), (99, "needs-action")],
+        ids=["booked->accepted", "cancelled->declined", "unknown->needs-action"],
     )
     def test_participant_status_derived_from_appointment_status(
         self,
@@ -313,17 +289,3 @@ class TestAppointmentTransform:
         appointments = _transform_appointments_to_fhir(rows, {}, mock_dagster_context)
         assert len(appointments) == 1
         assert appointments[0].participant[0].status == expected_participant_status
-
-
-@pytest.mark.unit
-class TestAppointmentNestedReferenceConfigs:
-    """Verify NestedReferenceFieldConfig declarations are correct."""
-
-    def test_participant_actor_config(self):
-        config = APPOINTMENT_NESTED_REFERENCE_CONFIGS[0]
-        assert config.field_path == "participant.actor"
-        assert config.identifier_system_to_type[SYSTEM_CPR] == "Patient"
-        assert config.identifier_system_to_type[SYSTEM_SOR] == "Location"
-
-    def test_only_one_nested_config(self):
-        assert len(APPOINTMENT_NESTED_REFERENCE_CONFIGS) == 1

@@ -15,13 +15,13 @@ dso_lineage:
     - sor: [SHAKSORMap]
 
   Columns:
-    dw_ek_SHAK:           { Type: PK, DataType: INT }
-    code_shak:             { DataType: VARCHAR(50), Source: [sor.SHAKSORMap.ShakId] }
-    name:                 { DataType: NVARCHAR(500), Source: [sor.SHAKSORMap.ShakName] }
-    level:                { DataType: INT, Description: "Hierarkidybde (root=1) udledt af kodelængde/præfiks" }
-    dw_ek_SHAK_parent:    { Type: FK, DataType: INT, FK-Target: dim.SHAK, Description: "Forælderens dw_ek_SHAK udledt af kodepræfiks" }
-    parent_code:           { DataType: VARCHAR(50), Description: "Forældrekode i SHAK-hierarki" }
-    active:               { DataType: BIT, Description: "aktiv (SHAK-koder fra nyeste SOR-snapshot)" }
+    dw_ek_SHAK:           { Type: PK, DataType: INT, Description: "Nøgle til SHAK-koden; bruges til at koble andre tabeller til koden." }
+    code_shak:             { DataType: VARCHAR(50), Source: [sor.SHAKSORMap.ShakId], Description: "SHAK-koden." }
+    name:                 { DataType: NVARCHAR(500), Source: [sor.SHAKSORMap.ShakName], Description: "Navnet på enheden med SHAK-koden." }
+    level:                { DataType: INT, Description: "Hierarkidybde (root=1) udledt af kodelængde/præfiks", Expr: "Hierarkidybde (rod = 1) udledt af kodens længde og præfiks" }
+    dw_ek_SHAK_parent:    { Type: FK, DataType: INT, FK-Target: dim.SHAK, Description: "Forælderens dw_ek_SHAK udledt af kodepræfiks", Expr: "Forælderens dw_ek_SHAK udledt af kodens præfiks" }
+    parent_code:           { DataType: VARCHAR(50), Description: "Forældrekode i SHAK-hierarki", Expr: "Forældrekode i SHAK-hierarkiet" }
+    active:               { DataType: BIT, Description: "aktiv (SHAK-koder fra nyeste SOR-snapshot)", Expr: "1 for SHAK-koder fra det nyeste SOR-snapshot" }
     dw_timestamp_insert:  { Type: Audit, DataType: DATETIME2(0), Expr: "SYSUTCDATETIME() (UTC) ved første INSERT" }
     dw_timestamp_update:  { Type: Audit, DataType: DATETIME2(0), Expr: "SYSUTCDATETIME() (UTC) ved UPDATE" }
     kode_niveau1:         { DataType: VARCHAR(50), Source: [sor.SHAKSORMap.ShakId], Description: "SHAK-kode på hierarkiniveau 1 (rod, normalt sygehus)" }

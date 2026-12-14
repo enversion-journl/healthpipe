@@ -22,20 +22,20 @@ dso_lineage:
     - sor: [SOR_registry]
 
   Columns:
-    dw_ek_Rekvirent:          { Type: PK, DataType: INT }
-    code:                     { DataType: VARCHAR(100), Source: [ils.codesystem.RekvirentConcept.CODE] }
+    dw_ek_Rekvirent:          { Type: PK, DataType: INT, Description: "Nøgle til rekvirenten; bruges til at koble andre tabeller til rekvirenten." }
+    code:                     { DataType: VARCHAR(100), Source: [ils.codesystem.RekvirentConcept.CODE], Description: "Rekvirentens kode i hierarkiet." }
     display:
       DataType: NVARCHAR(500)
       Source: [ils.codesystem.RekvirentConcept.DISPLAY]
       Description: "Rekvirentnavn. PII ved rtyp HP/OHP — maskering er datamartens ansvar"
-    parent_code:               { DataType: VARCHAR(100), Source: [ils.codesystem.RekvirentHierarchy.parent_code] }
-    level:                    { DataType: INT, Expr: "beregnet fra hierarkidybde" }
-    entity_type:               { DataType: NVARCHAR(200), Source: [ils.codesystem.RekvirentProperties.entityType] }
-    sgh:                      { DataType: NVARCHAR(200), Source: [ils.codesystem.RekvirentProperties.sgh] }
-    rgrp:                     { DataType: NVARCHAR(200), Source: [ils.codesystem.RekvirentProperties.rgrp] }
-    rtyp:                     { DataType: NVARCHAR(200), Source: [ils.codesystem.RekvirentProperties.rtyp] }
-    rnr:                      { DataType: NVARCHAR(200), Source: [ils.codesystem.RekvirentProperties.rnr] }
-    code_sor:                  { DataType: VARCHAR(50), Source: [sor.SOR_registry.CodeSOR] }
+    parent_code:               { DataType: VARCHAR(100), Source: [ils.codesystem.RekvirentHierarchy.parent_code], Description: "Koden på det overordnede led i hierarkiet." }
+    level:                    { DataType: INT, Expr: "beregnet fra hierarkidybde", Description: "Niveauet i hierarkiet." }
+    entity_type:               { DataType: NVARCHAR(200), Source: [ils.codesystem.RekvirentProperties.entityType], Description: "Typen af enheden i hierarkiet." }
+    sgh:                      { DataType: NVARCHAR(200), Source: [ils.codesystem.RekvirentProperties.sgh], Description: "Kode for det sygehus, rekvirenten hører til, i ILS." }
+    rgrp:                     { DataType: NVARCHAR(200), Source: [ils.codesystem.RekvirentProperties.rgrp], Description: "Rekvirentens gruppe." }
+    rtyp:                     { DataType: NVARCHAR(200), Source: [ils.codesystem.RekvirentProperties.rtyp], Description: "Rekvirentens type." }
+    rnr:                      { DataType: NVARCHAR(200), Source: [ils.codesystem.RekvirentProperties.rnr], Description: "Rekvirentens nummer i ILS." }
+    code_sor:                  { DataType: VARCHAR(50), Source: [sor.SOR_registry.CodeSOR], Description: "SOR-koden på den organisation, rekvirenten er koblet til." }
     # Details from dbo.rekv, populated only for leaf rows
     # (entity_type = 'rekvirent'). The column names are spelled out; the ILS
     # abbreviations appear in Source below.
@@ -56,7 +56,7 @@ dso_lineage:
       DataType: NVARCHAR(80)
       Source: [ils.dbo.rekv.adr2]
       Description: "Adresselinje 2 (ILS: adr2). Joinet ind udenom codesystemet. PII ved rtyp HP/OHP — maskering er datamartens ansvar"
-    land:                     { DataType: NVARCHAR(6), Source: [ils.dbo.rekv.land] }
+    land:                     { DataType: NVARCHAR(6), Source: [ils.dbo.rekv.land], Description: "Rekvirentens land." }
     postnummer:
       DataType: NVARCHAR(10)
       Source: [ils.dbo.rekv.postdi]
@@ -65,7 +65,7 @@ dso_lineage:
       DataType: NVARCHAR(58)
       Source: [ils.dbo.postdi.navn]
       Expr: "MIN(navn) pr. (land, postdi) — kilden har dubletter, fx (DK, 1172)"
-      Description: "By slaaet op i dbo.postdi paa (land, postdi)"
+      Description: "By slået op i dbo.postdi på (land, postdi)"
     kontaktperson:
       DataType: NVARCHAR(80)
       Source: [ils.dbo.rekv.kontakt]
@@ -74,7 +74,7 @@ dso_lineage:
       DataType: NVARCHAR(34)
       Source: [ils.dbo.rekv.ktosted]
       Description: "Kontosted (ILS: ktosted). Joinet ind udenom codesystemet"
-    sor_relationship:          { DataType: VARCHAR(50), Source: [sor.SOR_registry.SORRelationship] }
-    dw_ek_Organisation:       { Type: FK, DataType: INT, Source: [sor.SOR_registry.SORId] }
-    dw_ek_Rekvirent_parent:   { Type: FK, DataType: INT, FK-Target: dim.Rekvirent, Source: [ils.codesystem.RekvirentHierarchy.parent_code] }
-    er_undtaget:               { DataType: BIT, Source: [ils.ils_pro2_log.dbo.rekvUndtagne.sgh, ils.ils_pro2_log.dbo.rekvUndtagne.rnr], Expr: "1 når (sgh,rnr) findes i ref.RekvirentUndtagelse; join på normaliseret sgh+rnr. Orphans findes kun i ref." }
+    sor_relationship:          { DataType: VARCHAR(50), Source: [sor.SOR_registry.SORRelationship], Description: "Hvordan rekvirenten er koblet til SOR-organisationen." }
+    dw_ek_Organisation:       { Type: FK, DataType: INT, Source: [sor.SOR_registry.SORId], Description: "Nøgle til den organisation i dim.Organisation, rekvirenten er koblet til." }
+    dw_ek_Rekvirent_parent:   { Type: FK, DataType: INT, FK-Target: dim.Rekvirent, Source: [ils.codesystem.RekvirentHierarchy.parent_code], Description: "Nøgle til det overordnede led i hierarkiet." }
+    er_undtaget:               { DataType: BIT, Source: [ils.ils_pro2_log.dbo.rekvUndtagne.sgh, ils.ils_pro2_log.dbo.rekvUndtagne.rnr], Expr: "1 når (sgh,rnr) findes i ref.RekvirentUndtagelse; join på normaliseret sgh+rnr. Orphans findes kun i ref.", Description: "1 hvis rekvirenten står på listen over undtagne rekvirenter, ellers 0." }

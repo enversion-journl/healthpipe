@@ -78,7 +78,6 @@ from core.parallel.chunked_pipeline import _read_int_metadata
 from core.resources import FHIRDatabaseResource, MSSQLResource
 from DSA.FHIR.utils.dfm_query import build_fhir_archive_query
 from DSA.FHIR.utils.fhir_checkpoint import advance_fhir_checkpoint
-from DSA.FHIR.utils.fhir_utils import fhir_datetime
 from DSA.FHIR.utils.ifdb.fhir_posting import (
     post_resources_direct,
     prepare_resources_for_upsert,
@@ -86,6 +85,7 @@ from DSA.FHIR.utils.ifdb.fhir_posting import (
 from DSA.FHIR.utils.ifdb.patient_cpr_fallback import build_patient_cpr_fallback
 from DSA.FHIR.utils.ifdb.posting_config import TAG_CHUNK_SIZE, TAG_MAX_WORKERS
 from DSA.FHIR.utils.ifdb.transforms import (
+    ifdb_datetime_to_fhir,
     is_true_flag,
     normalize_oracle_id,
     parse_clob_datetime,
@@ -546,8 +546,8 @@ def _build_activity(activity: dict[str, Any]) -> CarePlanActivity:
     scheduled_period = None
     if timestamp:
         scheduled_period = Period(
-            start=fhir_datetime(timestamp),
-            end=fhir_datetime(timestamp),
+            start=ifdb_datetime_to_fhir(timestamp),
+            end=ifdb_datetime_to_fhir(timestamp),
         )
 
     # Performers (Organization from SOR, Practitioner from staff)
@@ -632,8 +632,8 @@ def _transform_careplan_to_fhir(careplan_data: dict[str, Any]) -> CarePlan:
     period = None
     if period_start or period_end:
         period = Period(
-            start=fhir_datetime(period_start) if period_start else None,
-            end=fhir_datetime(period_end) if period_end else None,
+            start=ifdb_datetime_to_fhir(period_start),
+            end=ifdb_datetime_to_fhir(period_end),
         )
 
     # Author (Organization via SOR)

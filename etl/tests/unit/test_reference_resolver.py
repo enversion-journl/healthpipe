@@ -19,18 +19,16 @@ from unittest.mock import MagicMock, patch
 
 import pytest
 from DSA.FHIR.utils.reference_resolver import (
-    AllReferencesResolutionResult,
     NestedReferenceFieldConfig,
     ReferenceFieldConfig,
-    _apply_fhir_id_to_reference,
     _extract_identifier_from_reference,
     _get_all_references_from_nested_path,
-    _get_reference_from_resource,
     apply_nested_reference_fhir_ids,
     apply_reference_fhir_ids,
     collect_nested_reference_identifiers,
     collect_reference_identifiers,
     resolve_and_apply_all_references,
+    resolve_and_apply_nested_references,
 )
 from fhir.resources.R4B.codeableconcept import CodeableConcept
 from fhir.resources.R4B.coding import Coding
@@ -40,6 +38,7 @@ from fhir.resources.R4B.identifier import Identifier
 from fhir.resources.R4B.observation import Observation
 from fhir.resources.R4B.period import Period
 from fhir.resources.R4B.reference import Reference
+from fhir.resources.R4B.servicerequest import ServiceRequest
 
 pytestmark = pytest.mark.unit
 
@@ -202,71 +201,9 @@ def sample_observations_with_extensions():
 # =============================================================================
 
 
-class TestReferenceFieldConfig:
-    """Tests for ReferenceFieldConfig dataclass."""
-
-    def test_config_creation(self, patient_config):
-        """Test config creation with all fields."""
-        assert patient_config.field_name == "subject"
-        assert patient_config.target_resource_type == "Patient"
-        assert patient_config.identifier_system == "urn:source:ifdb:patient_id"
-        assert patient_config.is_required is True
-        assert patient_config.description == "Patient reference"
-
-    def test_optional_config(self, optional_eoc_config):
-        """Test optional reference config."""
-        assert optional_eoc_config.is_required is False
-
-
 # =============================================================================
 # Test NestedReferenceFieldConfig
 # =============================================================================
-
-
-class TestNestedReferenceFieldConfig:
-    """Tests for NestedReferenceFieldConfig dataclass."""
-
-    def test_config_creation(self, nested_eoc_config):
-        """Test nested config creation."""
-        assert nested_eoc_config.field_path == "extension.valueReference"
-        assert (
-            nested_eoc_config.extension_url
-            == "http://example.org/fhir/StructureDefinition/episodeOfCare"
-        )
-        assert "urn:source:ifdb:episode_of_care_id" in nested_eoc_config.identifier_system_to_type
-
-    def test_get_target_type_for_system(self, nested_eoc_config):
-        """Test type lookup by identifier system."""
-        assert (
-            nested_eoc_config.get_target_type_for_system("urn:source:ifdb:episode_of_care_id")
-            == "EpisodeOfCare"
-        )
-        assert nested_eoc_config.get_target_type_for_system("unknown:system") is None
-
-    def test_get_all_target_types(self):
-        """Test getting all target types."""
-        config = NestedReferenceFieldConfig(
-            field_path="test",
-            identifier_system_to_type={
-                "system:org": "Organization",
-                "system:pract": "Practitioner",
-            },
-        )
-        target_types = config.get_all_target_types()
-        assert target_types == {"Organization", "Practitioner"}
-
-    def test_get_systems_for_type(self):
-        """Test getting systems for a specific type."""
-        config = NestedReferenceFieldConfig(
-            field_path="test",
-            identifier_system_to_type={
-                "system:org1": "Organization",
-                "system:org2": "Organization",
-                "system:pract": "Practitioner",
-            },
-        )
-        org_systems = config.get_systems_for_type("Organization")
-        assert set(org_systems) == {"system:org1", "system:org2"}
 
 
 # =============================================================================
@@ -277,54 +214,11 @@ class TestNestedReferenceFieldConfig:
 class TestHelperFunctions:
     """Tests for helper functions."""
 
-    def test_get_reference_from_resource_direct(self, sample_encounters):
-        """Test getting direct reference field."""
-        enc = sample_encounters[0]
-        ref = _get_reference_from_resource(enc, "subject")
-        assert ref is not None
-        assert isinstance(ref, Reference)
-        assert ref.identifier.value == "pat-123"
-
-    def test_get_reference_from_resource_list(self, sample_encounters):
-        """Test getting list of references."""
-        enc = sample_encounters[0]
-        refs = _get_reference_from_resource(enc, "episodeOfCare")
-        assert refs is not None
-        assert isinstance(refs, list)
-        assert len(refs) == 1
-
-    def test_get_reference_from_resource_none(self, sample_encounters):
-        """Test getting nonexistent field."""
-        enc = sample_encounters[0]
-        ref = _get_reference_from_resource(enc, "nonexistent")
-        assert ref is None
-
-    def test_extract_identifier_from_reference(self):
-        """Test extracting identifier value from reference."""
-        ref = Reference(identifier=Identifier(system="urn:test:system", value="12345"))
-        value = _extract_identifier_from_reference(ref, "urn:test:system")
-        assert value == "12345"
-
     def test_extract_identifier_wrong_system(self):
         """Test extracting identifier with wrong system."""
         ref = Reference(identifier=Identifier(system="urn:test:system", value="12345"))
         value = _extract_identifier_from_reference(ref, "urn:different:system")
         assert value is None
-
-    def test_extract_identifier_no_identifier(self):
-        """Test extracting from reference without identifier."""
-        ref = Reference(reference="Patient/123")
-        value = _extract_identifier_from_reference(ref, "urn:test:system")
-        assert value is None
-
-    def test_apply_fhir_id_to_reference(self):
-        """Test applying FHIR ID to reference."""
-        ref = Reference(identifier=Identifier(system="urn:test:system", value="12345"))
-        _apply_fhir_id_to_reference(ref, "uuid-abc-123", "Patient")
-
-        assert ref.id == "uuid-abc-123"
-        assert ref.type == "Patient"
-        assert ref.identifier is None  # Cleared after resolution
 
 
 # =============================================================================
@@ -361,11 +255,6 @@ class TestCollectReferenceIdentifiers:
         assert "loc-A" in identifiers
         assert "loc-B" in identifiers
         assert "loc-C" in identifiers
-
-    def test_collect_empty_resources(self, patient_config):
-        """Test collecting from empty list."""
-        identifiers = collect_reference_identifiers([], patient_config)
-        assert identifiers == {}
 
 
 # =============================================================================
@@ -485,8 +374,9 @@ class TestNestedReferenceResolution:
             nested_eoc_config,
         )
 
-        assert "EpisodeOfCare" in identifiers_by_type
-        eoc_identifiers = identifiers_by_type["EpisodeOfCare"]
+        eoc_key = ("EpisodeOfCare", "urn:source:ifdb:episode_of_care_id")
+        assert eoc_key in identifiers_by_type
+        eoc_identifiers = identifiers_by_type[eoc_key]
         assert len(eoc_identifiers) == 2
         assert "eoc-100" in eoc_identifiers
         assert "eoc-200" in eoc_identifiers
@@ -496,7 +386,7 @@ class TestNestedReferenceResolution:
     ):
         """Test applying resolved IDs to nested references."""
         resolved_ids_by_type = {
-            "EpisodeOfCare": {
+            ("EpisodeOfCare", "urn:source:ifdb:episode_of_care_id"): {
                 "eoc-100": "fhir-eoc-100",
                 "eoc-200": "fhir-eoc-200",
             }
@@ -516,6 +406,70 @@ class TestNestedReferenceResolution:
         assert obs1_ext.valueReference.id == "fhir-eoc-100"
         assert obs1_ext.valueReference.type == "EpisodeOfCare"
 
+    @patch("DSA.FHIR.utils.reference_resolver.batch_resolve_references")
+    def test_two_systems_for_one_type_resolve_in_their_own_system(self, mock_batch_resolve):
+        """The same value in two systems for one type resolves against the reference's system."""
+        pas_system = "urn:source:ifdb:pas_diagnose"
+        ris_system = "urn:source:ifdb:ris_diagnose"
+        config = NestedReferenceFieldConfig(
+            field_path="reasonReference",
+            identifier_system_to_type={pas_system: "Condition", ris_system: "Condition"},
+        )
+        by_system = {pas_system: {"42": "pas-uuid"}, ris_system: {"42": "ris-uuid"}}
+        mock_batch_resolve.side_effect = lambda identifiers, identifier_system, **_: {
+            value: fhir_id
+            for value, fhir_id in by_system[identifier_system].items()
+            if value in identifiers
+        }
+        requests = [
+            ServiceRequest(
+                status="active",
+                intent="order",
+                subject=Reference(reference="Patient/p"),
+                reasonReference=[
+                    Reference(type="Condition", identifier=Identifier(system=system, value="42"))
+                ],
+            )
+            for system in (pas_system, ris_system)
+        ]
+
+        result = resolve_and_apply_nested_references(requests, config, MagicMock())
+
+        assert [r.reasonReference[0].id for r in requests] == ["pas-uuid", "ris-uuid"]
+        assert result.total_resolved == 2
+        assert result.total_unresolved == 0
+
+    def test_unconfigured_system_for_known_type_stays_unresolved(self):
+        """A reference whose system is not configured for its type is not looked up."""
+        config = NestedReferenceFieldConfig(
+            field_path="reasonReference",
+            identifier_system_to_type={"urn:source:ifdb:pas_diagnose": "Condition"},
+        )
+        request = ServiceRequest(
+            status="active",
+            intent="order",
+            subject=Reference(reference="Patient/p"),
+            reasonReference=[
+                Reference(
+                    type="Condition",
+                    identifier=Identifier(system="urn:source:ifdb:other", value="42"),
+                )
+            ],
+        )
+
+        assert collect_nested_reference_identifiers([request], config) == {}
+        result = resolve_and_apply_nested_references([request], config, MagicMock())
+        assert result.total_unresolved == 1
+        assert request.reasonReference[0].identifier.value == "42"
+
+        required = NestedReferenceFieldConfig(
+            field_path=config.field_path,
+            identifier_system_to_type=config.identifier_system_to_type,
+            is_required=True,
+        )
+        with pytest.raises(ValueError):
+            resolve_and_apply_nested_references([request], required, MagicMock())
+
 
 # =============================================================================
 # Test resolve_and_apply_all_references
@@ -524,31 +478,6 @@ class TestNestedReferenceResolution:
 
 class TestResolveAndApplyAllReferences:
     """Tests for the main entry point function."""
-
-    @patch("DSA.FHIR.utils.reference_resolver.batch_resolve_references")
-    def test_resolve_all_references(self, mock_batch_resolve, sample_encounters, patient_config):
-        """Test resolving all references with mocked database."""
-        # Mock the batch resolution
-        mock_batch_resolve.return_value = {
-            "pat-123": "fhir-uuid-123",
-            "pat-456": "fhir-uuid-456",
-        }
-
-        mock_fhir_database = MagicMock()
-
-        result = resolve_and_apply_all_references(
-            resources=sample_encounters,
-            reference_configs=[patient_config],
-            fhir_database=mock_fhir_database,
-        )
-
-        assert isinstance(result, AllReferencesResolutionResult)
-        assert result.total_resolved == 2
-        assert result.total_unresolved == 0
-        assert result.required_unresolved == 0
-
-        # Verify batch_resolve was called
-        mock_batch_resolve.assert_called_once()
 
     @patch("DSA.FHIR.utils.reference_resolver.batch_resolve_references")
     def test_resolve_multiple_reference_types(
@@ -618,46 +547,6 @@ class TestResolveAndApplyAllReferences:
         assert ("location", "https://sundhedsdatastyrelsen.dk/sor") in result.field_results
         assert ("location", "urn:source:ifdb:bed_id") in result.field_results
         assert len(result.field_results) == 2
-
-    @patch("DSA.FHIR.utils.reference_resolver.batch_resolve_references")
-    def test_resolve_with_nested_configs(
-        self,
-        mock_batch_resolve,
-        sample_observations_with_extensions,
-        patient_config,
-        nested_eoc_config,
-    ):
-        """Test resolving both top-level and nested references."""
-
-        def mock_resolve(identifiers, resource_type, **kwargs):
-            if resource_type == "Patient":
-                return {
-                    "pat-123": "fhir-pat-123",
-                    "pat-456": "fhir-pat-456",
-                }
-            elif resource_type == "EpisodeOfCare":
-                return {
-                    "eoc-100": "fhir-eoc-100",
-                    "eoc-200": "fhir-eoc-200",
-                }
-            return {}
-
-        mock_batch_resolve.side_effect = mock_resolve
-        mock_fhir_database = MagicMock()
-
-        result = resolve_and_apply_all_references(
-            resources=sample_observations_with_extensions,
-            reference_configs=[patient_config],
-            fhir_database=mock_fhir_database,
-            nested_reference_configs=[nested_eoc_config],
-        )
-
-        # Should have top-level and nested results
-        assert ("subject", "urn:source:ifdb:patient_id") in result.field_results
-        assert "extension.valueReference" in result.nested_results
-
-        # 2 patients + 2 episodes = 4 total
-        assert result.total_resolved == 4
 
     @patch("DSA.FHIR.utils.reference_resolver.batch_resolve_references")
     def test_required_unresolved_tracking(

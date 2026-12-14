@@ -54,31 +54,6 @@ class TestPostResourcesDirect:
         assert result.metadata["failed_count"].value == 0
         assert result.metadata["method"].value == "direct_postgres"
 
-    def test_successful_posting(self):
-        """Successful posting returns correct counts."""
-        mock_context = MagicMock(spec=dg.AssetExecutionContext)
-        mock_context.has_partition_key = True
-        mock_context.partition_key = "2024-01-01"
-
-        mock_fhir_database = MagicMock()
-        mock_fhir_database.batch_upsert_resources.return_value = (5, 0, [])
-
-        patients = [Patient(id=f"patient-{i}", identifier=[]) for i in range(5)]
-
-        with patch("DSA.FHIR.utils.ifdb.fhir_posting.dg.get_dagster_logger") as mock_logger:
-            mock_logger.return_value = MagicMock()
-            result = post_resources_direct(
-                context=mock_context,
-                resources=patients,
-                fhir_database=mock_fhir_database,
-                resource_type="Patient",
-                source_name="test",
-            )
-
-        assert result.metadata["posted_count"].value == 5
-        assert result.metadata["failed_count"].value == 0
-        mock_fhir_database.batch_upsert_resources.assert_called_once()
-
     def test_partial_failure_raises(self):
         """Partial failure raises dg.Failure."""
         mock_context = MagicMock(spec=dg.AssetExecutionContext)
@@ -103,8 +78,12 @@ class TestPostResourcesDirect:
 
         assert "Failed to post 2 of 5" in str(exc_info.value.description)
 
-    def test_invalidate_cache_default_true(self):
-        """Default cache invalidation preserves existing non-chunk behaviour."""
+    @pytest.mark.parametrize(
+        ("extra_kwargs", "expected"),
+        [({}, True), ({"invalidate_cache": False}, False)],
+        ids=["default_invalidates", "chunked_caller_defers"],
+    )
+    def test_invalidate_cache_threaded_to_upsert(self, extra_kwargs, expected):
         mock_context = MagicMock(spec=dg.AssetExecutionContext)
         mock_context.has_partition_key = True
         mock_context.partition_key = "2024-01-01"
@@ -119,32 +98,11 @@ class TestPostResourcesDirect:
             fhir_database=mock_fhir_database,
             resource_type="Patient",
             source_name="test",
+            **extra_kwargs,
         )
 
         _, kwargs = mock_fhir_database.batch_upsert_resources.call_args
-        assert kwargs["invalidate_cache"] is True
-
-    def test_invalidate_cache_false_threaded_to_upsert(self):
-        """Chunked callers can defer cache invalidation until partition cleanup."""
-        mock_context = MagicMock(spec=dg.AssetExecutionContext)
-        mock_context.has_partition_key = True
-        mock_context.partition_key = "2024-01-01"
-
-        mock_fhir_database = MagicMock()
-        mock_fhir_database.batch_upsert_resources.return_value = (1, 0, [])
-        patients = [Patient(id="patient-1", identifier=[])]
-
-        post_resources_direct(
-            context=mock_context,
-            resources=patients,
-            fhir_database=mock_fhir_database,
-            resource_type="Patient",
-            source_name="test",
-            invalidate_cache=False,
-        )
-
-        _, kwargs = mock_fhir_database.batch_upsert_resources.call_args
-        assert kwargs["invalidate_cache"] is False
+        assert kwargs["invalidate_cache"] is expected
 
 
 class TestResolveResourceIdsForUpsert:
@@ -198,27 +156,6 @@ class TestResolveResourceIdsForUpsert:
             force_reload=False,
         )
 
-    def test_calls_central_resource_id_resolver(self):
-        """Helper delegates backend details to the central facade."""
-        mock_fhir_database = MagicMock()
-        mock_fhir_database.resolve_resource_ids.return_value = {}
-        resources = [Patient(identifier=[])]
-
-        with patch("DSA.FHIR.utils.ifdb.fhir_posting.dg.get_dagster_logger"):
-            resolve_resource_ids_for_upsert(
-                resources=resources,
-                fhir_database=mock_fhir_database,
-                resource_type="Procedure",
-                preferred_id_systems=["urn:p"],
-            )
-
-        mock_fhir_database.resolve_resource_ids.assert_called_once_with(
-            resources=resources,
-            resource_type="Procedure",
-            preferred_systems=["urn:p"],
-            force_reload=False,
-        )
-
     def test_force_reload_delegates_to_resolve_resource_ids(self):
         """force_reload=True is forwarded to resolve_resource_ids."""
         mock_fhir_database = MagicMock()
@@ -245,34 +182,6 @@ class TestResolveResourceIdsForUpsert:
             preferred_systems=["urn:cp"],
             force_reload=True,
         )
-
-    def test_prepare_resources_for_upsert_delegates_to_resolve_resource_ids(self):
-        """prepare_resources_for_upsert delegates to resolve_resource_ids."""
-        mock_fhir_database = MagicMock()
-        mock_fhir_database.resolve_resource_ids.return_value = {0: "fhir-1"}
-        reference_result = SimpleNamespace(
-            total_resolved=0,
-            total_unresolved=0,
-            required_unresolved=0,
-            nested_results={},
-        )
-        patients = [Patient(identifier=[Identifier(system="urn:cp", value="V1")])]
-
-        with patch(
-            "DSA.FHIR.utils.ifdb.fhir_posting.resolve_and_apply_all_references",
-            return_value=reference_result,
-        ):
-            result = prepare_resources_for_upsert(
-                resources=patients,
-                fhir_database=mock_fhir_database,
-                resource_type="CarePlan",
-                preferred_id_systems=["urn:cp"],
-                reference_configs=[MagicMock()],
-                force_reload=True,
-            )
-
-        assert result[0].id == "fhir-1"
-        mock_fhir_database.resolve_resource_ids.assert_called_once()
 
     def test_prepare_resources_for_upsert_keeps_default_paths(self):
         """All paths delegate to resolve_resource_ids (targeted SQL)."""

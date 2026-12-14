@@ -91,14 +91,6 @@ def sample_pas_row() -> dict:
 
 
 class TestDiagnoseTransform:
-    def test_transforms_rows_to_condition_instances(
-        self,
-        sample_diagnose_rows: list[dict],
-        mock_dagster_context: MagicMock,
-    ) -> None:
-        conditions = _transform_diagnose_to_fhir(sample_diagnose_rows, mock_dagster_context)
-        assert len(conditions) == 2
-        assert all(isinstance(cond, Condition) for cond in conditions)
 
     def test_sets_identifier_and_subject_systems(
         self,
@@ -158,9 +150,6 @@ class TestDiagnoseTransform:
         conditions = _transform_diagnose_to_fhir([bare, prefixed], mock_dagster_context)
         assert conditions[0].code.coding[0].code == "DI10"
         assert conditions[1].code.coding[0].code == "DA01"
-
-    def test_empty_input_returns_empty_list(self, mock_dagster_context: MagicMock) -> None:
-        assert _transform_diagnose_to_fhir([], mock_dagster_context) == []
 
 
 class TestPasDiagnoseTransform:

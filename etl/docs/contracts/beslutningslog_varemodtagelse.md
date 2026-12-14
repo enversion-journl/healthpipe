@@ -67,9 +67,23 @@ modtagelserne. *Status:* Fastlagt.
 
 **Varen er den modtagne, ikke den bestilte.** Varenummeret på modtagelsen afviger
 fra ordrelinjens på 268 linjer, når der er modtaget en erstatningsvare (`sw_erstat`
-er 1 på 441 linjer). 2,3 % af varenumrene findes ikke i ILS' vareliste i dag.
-*Aftager:* `dw_ek_ILSVare = -1` betyder, at varen ikke findes i `dim.ILSVare`.
-*Status:* Fastlagt.
+er 1 på 441 linjer). *Status:* Fastlagt.
+
+**Varenumre, som ILS ikke længere kender, får `dw_ek_ILSVare = -1`.** 266.799
+modtagelseslinjer har et varenummer, som ikke findes i `dim.ILSVare` (yderligere
+101 linjer uden varenummer får også -1). Det er 2,3 % af varenumrene på
+modtagelserne. Det er historiske varenumre, og det eneste, vi ved om dem, er selve
+varenummeret på linjen. De står ikke i ILS' vareliste, på lager, på en aftale, på
+en indkøbsfaktura eller i PMDM, så der findes hverken varenavn, varegruppe, enhed
+eller andre oplysninger om varen. `dim.ILSVare` dannes kun af de tabeller, så
+varenumrene får ingen række. Selv det nyeste af dem er gammelt: det blev sidst
+brugt i 2021. Målt samlet for modtagelser, ordrelinjer, indkøb og udleveringer er
+18.151 af 18.172 varenumre sidst brugt i 2009 eller før, og godt halvdelen har et
+præfiks (L, LF, S, V m.fl.). Præfikset er en selvstændig nummerserie, ikke et
+præfiks foran et nuværende varenummer, så varen kan ikke findes ved at slå op uden
+præfikset. *Aftager:* `dw_ek_ILSVare = -1` på en modtagelse betyder en historisk
+vare, som kun kendes på varenummeret. Varenummeret står ikke på faktaen; det
+findes kun i arkivet (`arc.ils_ordvlev`). *Status:* Fastlagt.
 
 **`modtaget_antal` er den modtagne mængde i ordrelinjens enhed.** Pr. ordrelinje er
 summen lig ordrelinjens leverede antal (`levant`) på 7.824.762 af 7.824.847 linjer.

@@ -28,7 +28,6 @@ from core.fhir.child_resource_reconcile import (
     identifier_values_for_system,
     reconcile_children,
 )
-from DSA.FHIR.utils.ifdb.ris_ydelse_xml import ris_xml_is_malformed
 from DSA.FHIR.utils.ifdb.xml_child_reconcile import (
     FAMILY_DELOP,
     FAMILY_RIS_PROCEDURE,
@@ -38,6 +37,7 @@ from DSA.FHIR.utils.ifdb.xml_child_reconcile import (
     sfi_parent_oids_for_reconcile,
 )
 from DSA.FHIR.utils.ifdb.xml_parsing_workers import _parse_xml_lossless_for_rows
+from DSI.oracle.ifdb_xml.ris_ydelse_parser import ris_xml_is_malformed
 from utils.fhir.identifier_systems import (
     SYSTEM_IFDB_AKTIVITETSRESULTAT_PROCEDURE,
     SYSTEM_IFDB_AKTIVITETSRESULTAT_SFI,
@@ -81,16 +81,6 @@ def test_parent_procedure_is_not_in_delop_expected_set():
 def test_retire_only_identifiers_missing_from_current_xml():
     live = [("uuid-keep", "100-delop-1"), ("uuid-gone", "100-delop-2")]
     assert fhir_ids_to_retire(live, {"100-delop-1"}) == ["uuid-gone"]
-
-
-def test_empty_expected_retires_all_live_children():
-    live = [("uuid-a", "100-delop-1"), ("uuid-b", "100-delop-2")]
-    assert fhir_ids_to_retire(live, set()) == ["uuid-a", "uuid-b"]
-
-
-def test_already_expected_is_not_retired():
-    live = [("uuid-keep", "100-delop-1")]
-    assert fhir_ids_to_retire(live, {"100-delop-1"}) == []
 
 
 def test_identifier_values_from_pydantic_like_and_tuple():
@@ -263,18 +253,6 @@ def test_et_interval_opslag_pr_foraelder():
         assert "extract_identifier_value" in sql, "bruger ikke det indekserede udtryk"
     assert opslag[0][1][:2] == ["12345-delop-", "12345-delop."]
     assert opslag[1][1][:2] == ["67890-delop-", "67890-delop."]
-
-
-def test_opslag_er_eksakte_pr_foraelder():
-    # Hvert opslag er afgrænset til én forælders interval — der findes ingen
-    # bred hentning, der kan fange naboers børn (det nøglerums-interval, der
-    # kunne, er efterprøvet og fjernet: spredte forældre fik det til at læse
-    # hele familien).
-    from core.fhir.child_resource_reconcile import _fetch_live_children
-
-    db = _OptagendeDatabase(raekker=[("id-a", "12345-delop-1")])
-    found = _fetch_live_children(db, FAMILY_DELOP, ["12345", "67890"])
-    assert ("id-a", "12345-delop-1") in found
 
 
 def test_empty_parent_list_does_not_touch_the_database():

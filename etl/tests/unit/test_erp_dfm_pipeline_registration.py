@@ -255,9 +255,6 @@ class TestIndkoebPipelineGraph:
         read = _tables_read(sql, {"arc"})
         assert read
         assert read - _parent_names("erp/stg_fct_Indkoeb_ils") == set()
-
-    def test_staging_reads_no_ext_table(self):
-        sql = "\n".join(build_stg_fct_indkoeb_sql(delta) for delta in (False, True))
         assert not _tables_read(sql, {"ext"})
 
     def test_fct_depends_on_every_map_and_stg_table_its_sql_reads(self):

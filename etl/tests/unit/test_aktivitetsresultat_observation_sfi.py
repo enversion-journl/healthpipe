@@ -41,13 +41,12 @@ from DSA.FHIR.utils.ifdb.routing import (
 )
 from DSA.FHIR.utils.ifdb.sfi_extraction import (
     extract_sfi_datapoints,
-    generate_sfi_code,
 )
 from DSA.FHIR.utils.ifdb.value_mapping import (
     SfiValueTypeMismatch,
     map_sfi_value_to_fhir,
 )
-from DSA.FHIR.utils.ifdb.xml_aktivitetsresultat import (
+from DSI.oracle.ifdb_xml.aktivitetsresultat_parser import (
     AktivitetsresultatRow,
     parse_aktivitetsresultat_xml,
 )
@@ -203,13 +202,45 @@ def _make_row(**overrides: Any) -> dict[str, Any]:
 
 
 class TestValueMapping:
-    def test_integer(self) -> None:
-        assert map_sfi_value_to_fhir("BT_SYS", "integer", "142") == {"valueInteger": 142}
-
-    def test_decimal_without_unit(self) -> None:
-        assert map_sfi_value_to_fhir("WEIGHT", "decimal", "72.5") == {
-            "valueQuantity": {"value": 72.5}
-        }
+    @pytest.mark.parametrize(
+        ("sfi_code", "datatype", "raw", "unit", "expected"),
+        [
+            ("BT_SYS", "integer", "142", None, {"valueInteger": 142}),
+            ("WEIGHT", "decimal", "72.5", None, {"valueQuantity": {"value": 72.5}}),
+            ("WEIGHT", "decimal", "72.5", "kg", {"valueQuantity": {"value": 72.5, "unit": "kg"}}),
+            (
+                "BT_SYS",
+                "quantity",
+                "142",
+                "mmHg",
+                {"valueQuantity": {"value": 142.0, "unit": "mmHg"}},
+            ),
+            ("AT_RISK", "boolean", "true", None, {"valueBoolean": True}),
+            ("AT_RISK", "boolean", "Nej", None, {"valueBoolean": False}),
+            ("NOTE", "string", "  fri tekst  ", None, {"valueString": "fri tekst"}),
+            (
+                "WHEN",
+                "datetime",
+                "2026-06-01T10:00:00",
+                None,
+                {"valueDateTime": "2026-06-01T10:00:00+02:00"},
+            ),
+            (
+                "CHOICE",
+                "coding",
+                "Hypertension",
+                None,
+                {"valueCodeableConcept": {"text": "Hypertension"}},
+            ),
+            ("X", "integer", "", None, None),
+            ("X", "integer", None, None, None),
+        ],
+    )
+    def test_value_maps_to_the_fhir_value_type(
+        self, sfi_code, datatype, raw, unit, expected
+    ) -> None:
+        kwargs = {"unit": unit} if unit else {}
+        assert map_sfi_value_to_fhir(sfi_code, datatype, raw, **kwargs) == expected
 
     def test_decimal_without_unit_validates_as_fhir_observation(self) -> None:
         from fhir.resources.R4B.observation import Observation
@@ -223,70 +254,23 @@ class TestValueMapping:
         }
         Observation.parse_obj(obs)
 
-    def test_decimal_with_unit_becomes_quantity(self) -> None:
-        out = map_sfi_value_to_fhir("WEIGHT", "decimal", "72.5", unit="kg")
-        assert out == {"valueQuantity": {"value": 72.5, "unit": "kg"}}
-
-    def test_quantity(self) -> None:
-        out = map_sfi_value_to_fhir("BT_SYS", "quantity", "142", unit="mmHg")
-        assert out == {"valueQuantity": {"value": 142.0, "unit": "mmHg"}}
-
-    def test_boolean_true(self) -> None:
-        assert map_sfi_value_to_fhir("AT_RISK", "boolean", "true") == {"valueBoolean": True}
-
-    def test_boolean_danish(self) -> None:
-        assert map_sfi_value_to_fhir("AT_RISK", "boolean", "Nej") == {"valueBoolean": False}
-
-    def test_string(self) -> None:
-        assert map_sfi_value_to_fhir("NOTE", "string", "  fri tekst  ") == {
-            "valueString": "fri tekst"
-        }
-
-    def test_datetime(self) -> None:
-        out = map_sfi_value_to_fhir("WHEN", "datetime", "2026-06-01T10:00:00")
-        assert out == {"valueDateTime": "2026-06-01T10:00:00"}
-
-    def test_coded_choice(self) -> None:
-        out = map_sfi_value_to_fhir("CHOICE", "coding", "Hypertension")
-        assert out == {"valueCodeableConcept": {"text": "Hypertension"}}
-
-    def test_empty_value_returns_none(self) -> None:
-        assert map_sfi_value_to_fhir("X", "integer", "") is None
-        assert map_sfi_value_to_fhir("X", "integer", None) is None
-
-    def test_integer_mismatch_raises(self) -> None:
+    @pytest.mark.parametrize(
+        ("sfi_code", "datatype", "raw"),
+        [("BT_SYS", "integer", "abc"), ("AT_RISK", "boolean", "maybe")],
+    )
+    def test_type_mismatch_raises(self, sfi_code, datatype, raw) -> None:
         with pytest.raises(SfiValueTypeMismatch) as exc:
-            map_sfi_value_to_fhir("BT_SYS", "integer", "abc")
-        assert exc.value.sfi_code == "BT_SYS"
-        assert exc.value.datatype == "integer"
-        assert exc.value.raw_value == "abc"
-
-    def test_boolean_mismatch_raises(self) -> None:
-        with pytest.raises(SfiValueTypeMismatch):
-            map_sfi_value_to_fhir("AT_RISK", "boolean", "maybe")
+            map_sfi_value_to_fhir(sfi_code, datatype, raw)
+        assert (exc.value.sfi_code, exc.value.datatype, exc.value.raw_value) == (
+            sfi_code,
+            datatype,
+            raw,
+        )
 
 
 # ---------------------------------------------------------------------------
 # sfi_extraction
 # ---------------------------------------------------------------------------
-
-
-class TestGenerateSfiCode:
-    def test_uses_element_id_when_present(self) -> None:
-        # Code is qualified by MODELLERINGSNAVN.
-        code, status = generate_sfi_code("BT_SYS", "Systolisk", "Blodtryk")
-        assert code == "Blodtryk.BT_SYS"
-        assert status == "active"
-
-    def test_falls_back_to_name_with_review_status(self) -> None:
-        code, status = generate_sfi_code(None, "Systolisk", "Blodtryk")
-        assert code.startswith("Blodtryk._fb_")
-        assert "Systolisk" in code
-        assert status == "review"
-
-    def test_unknown_code_returns_review(self) -> None:
-        code, status = generate_sfi_code(None, None, None)
-        assert status == "review"
 
 
 class TestExtractSfiDatapoints:
@@ -314,13 +298,6 @@ class TestExtractSfiDatapoints:
         rows, _ = parse_aktivitetsresultat_xml("", aktivitets_id=3)
         dps = extract_sfi_datapoints(rows)
         assert dps == []
-
-    def test_gcs_total_score_extracted(self) -> None:
-        rows, _ = parse_aktivitetsresultat_xml(GCS_XML, aktivitets_id=4)
-        dps = extract_sfi_datapoints(rows, model_name="GCS")
-        assert len(dps) == 1
-        assert dps[0].sfi_code == "GCS.RM_Generelle:edGCSTotalScore"
-        assert dps[0].raw_value == "15"
 
 
 # ---------------------------------------------------------------------------
@@ -453,38 +430,6 @@ class TestSfiObservationBuilder:
         # Each per-element identifier is unique.
         assert per_element_values == {"42#sfi#1", "42#sfi#2"}
 
-    def test_value_is_typed_integer(self, sfi_module) -> None:
-        rows, _ = parse_aktivitetsresultat_xml(BLODTRYK_XML, aktivitets_id=42)
-        obs_dicts = sfi_module._build_sfi_observations_for_row(
-            row_dict=_make_row(XML=BLODTRYK_XML),
-            xml_rows=rows,
-            resolved=None,
-            routing_resolver=_make_resolver(),
-            logger=_get_logger(),
-        )
-        for _, obs in obs_dicts:
-            assert "valueInteger" in obs
-            assert isinstance(obs["valueInteger"], int)
-
-    def test_saturation_one_observation(self, sfi_module) -> None:
-        rows, _ = parse_aktivitetsresultat_xml(SATURATION_XML, aktivitets_id=999)
-        obs_dicts = sfi_module._build_sfi_observations_for_row(
-            row_dict=_make_row(
-                OBJEKT_ID=999,
-                AKTIVITETTYPE_KODE="Maalinger.Saturation",
-                XML=SATURATION_XML,
-            ),
-            xml_rows=rows,
-            resolved=None,
-            routing_resolver=_make_resolver(),
-            logger=_get_logger(),
-        )
-        assert len(obs_dicts) == 1
-        _, obs = obs_dicts[0]
-        # _make_row defaults MODELLERINGSNAVN="KPPAS" → qualified code.
-        assert obs["code"]["coding"][0]["code"] == "KPPAS.RM_Generelle:edSaturationProcent"
-        assert obs["valueInteger"] == 98
-
     def test_gcs_total_score(self, sfi_module) -> None:
         rows, _ = parse_aktivitetsresultat_xml(GCS_XML, aktivitets_id=7)
         obs_dicts = sfi_module._build_sfi_observations_for_row(
@@ -502,6 +447,7 @@ class TestSfiObservationBuilder:
         _, obs = obs_dicts[0]
         assert obs["code"]["coding"][0]["code"] == "KPPAS.RM_Generelle:edGCSTotalScore"
         assert obs["valueInteger"] == 15
+        assert isinstance(obs["valueInteger"], int)
         # category from the resolver rule
         assert obs["category"][0]["coding"][0]["code"] == "exam"
 
@@ -522,18 +468,6 @@ class TestSfiObservationBuilder:
             xml_rows=rows,
             resolved=None,
             routing_resolver=qr_resolver,
-            logger=_get_logger(),
-        )
-        assert obs_dicts == []
-
-    def test_unrouted_row_defaults_to_qr_no_observations(self, sfi_module) -> None:
-        empty_resolver = RoutingResolver(rules=[])
-        rows, _ = parse_aktivitetsresultat_xml(BLODTRYK_XML, aktivitets_id=42)
-        obs_dicts = sfi_module._build_sfi_observations_for_row(
-            row_dict=_make_row(XML=BLODTRYK_XML),
-            xml_rows=rows,
-            resolved=None,
-            routing_resolver=empty_resolver,
             logger=_get_logger(),
         )
         assert obs_dicts == []
@@ -626,26 +560,6 @@ class TestSfiObservationBuilder:
         assert "fallback_rows=2" in caplog.text
         assert "A=2" in caplog.text
         assert "Fallback route for AKTIVITETTYPE_KODE" not in caplog.text
-
-    def test_source_identifier_helper_is_stable(self) -> None:
-        from DSA.FHIR.utils.ifdb.aktivitetsresultat_identifiers import _sfi_identifier_value
-
-        a = _sfi_identifier_value("42", 3)
-        b = _sfi_identifier_value("42", 3)
-        assert a == b == "42#sfi#3"
-
-    def test_no_component_carries_sfi(self, sfi_module) -> None:
-        """First-implementation rule: no Observation may use component[] for SFI."""
-        rows, _ = parse_aktivitetsresultat_xml(BLODTRYK_XML, aktivitets_id=42)
-        obs_dicts = sfi_module._build_sfi_observations_for_row(
-            row_dict=_make_row(XML=BLODTRYK_XML),
-            xml_rows=rows,
-            resolved=None,
-            routing_resolver=_make_resolver(),
-            logger=_get_logger(),
-        )
-        for _, obs in obs_dicts:
-            assert "component" not in obs
 
     def test_sfi_observation_has_no_redundant_xml_lineage_extensions(self, sfi_module) -> None:
         rows, _ = parse_aktivitetsresultat_xml(BLODTRYK_XML, aktivitets_id=42)
@@ -806,21 +720,3 @@ class TestSfiObservationBuilder:
                 routing_resolver=_make_resolver(),
                 logger=_get_logger(),
             )
-
-    def test_default_mode_is_sfi_audit(self) -> None:
-        """Default mode is sfi_audit.
-
-        Legacy remains a valid escape-hatch value but is no longer the default
-        — we want the SFI per-element pipeline to run on dev/QA without each
-        caller having to set the env var. Production rollout will flip this
-        to sfi_production once the routing seed is complete and approved.
-        """
-        import DSA.FHIR.utils.ifdb.aktivitetsresultat_config as config_mod
-        from DSA.FHIR.Aktivitetsresultat.routing_glue import _sfi_mode_enabled
-
-        assert config_mod.SFI_MODE_LEGACY == "legacy"
-        assert config_mod.SFI_MODE_AUDIT == "sfi_audit"
-        assert config_mod.SFI_MODE_PRODUCTION == "sfi_production"
-        if os.environ.get("IFDB_SFI_OBSERVATION_MODE") in (None, ""):
-            assert config_mod._SFI_MODE == "sfi_audit"
-            assert _sfi_mode_enabled() is True

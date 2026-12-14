@@ -30,6 +30,7 @@ later, this file should switch to importing them and delete the duplicates.
 from __future__ import annotations
 
 from dataclasses import dataclass
+from typing import TYPE_CHECKING
 
 from DSA.FHIR.utils.ifdb.sfi_contract import (
     build_sfi_path,
@@ -37,7 +38,11 @@ from DSA.FHIR.utils.ifdb.sfi_contract import (
     guess_unit_from_display,
     infer_sfi_datatype,
 )
-from DSA.FHIR.utils.ifdb.xml_aktivitetsresultat import AktivitetsresultatRow
+from DSA.FHIR.utils.ifdb.transforms import ifdb_datetime_to_fhir
+from DSI.oracle.ifdb_xml.aktivitetsresultat_parser import AktivitetsresultatRow
+
+if TYPE_CHECKING:
+    from DSI.oracle.ifdb_xml.aktivitetsresultat_codec import RowDerivations
 
 
 @dataclass(slots=True)
@@ -106,6 +111,7 @@ def extract_sfi_datapoints(
     parsed_rows: list[AktivitetsresultatRow],
     model_name: str | None = None,
     model_version: str | None = None,
+    derived: RowDerivations | None = None,
 ) -> list[SfiDatapoint]:
     """Turn parser output into SFI datapoint occurrences (one per Element/Selektion).
 
@@ -115,39 +121,64 @@ def extract_sfi_datapoints(
 
     Rows with ``raekke_type='Tom'`` or ``xml_status=-1`` are skipped — they are
     parser sentinels for empty/invalid XML, not clinical data.
+
+    ``derived`` carries the archive's stored values for ``parsed_rows`` (the
+    datapoint filter, SFI code/status, datatype, unit and path, computed at
+    unpack time by this function under the same ``model_name``); without it
+    they are computed here.
     """
     datapoints: list[SfiDatapoint] = []
 
     for row in parsed_rows:
-        if row.xml_status == -1:
-            continue
-        if row.raekke_type not in ("Element", "Selektion"):
-            continue
+        stored = derived[row] if derived is not None else None
+        if stored is not None:
+            if not stored.is_sfi_datapoint:
+                continue
+        else:
+            if row.xml_status == -1:
+                continue
+            if row.raekke_type not in ("Element", "Selektion"):
+                continue
+            if row.raekke_type == "Element":
+                if not row.element_navn and not row.element_element_id:
+                    continue
+            elif not row.klynge_navn:
+                continue
 
         if row.raekke_type == "Element":
-            if not row.element_navn and not row.element_element_id:
-                continue
-            sfi_code, status = generate_sfi_code(
-                row.element_element_id, row.element_navn, model_name
-            )
+            if stored is not None:
+                sfi_code, status = stored.sfi()
+            else:
+                sfi_code, status = generate_sfi_code(
+                    row.element_element_id, row.element_navn, model_name
+                )
             display = row.element_ledetekst or row.element_navn or sfi_code
-            datatype = _infer_datatype(row.element_type, row.element_vaerdi)
+            datatype = (
+                stored.sfi_datatype
+                if stored is not None
+                else _infer_datatype(row.element_type, row.element_vaerdi)
+            )
             raw_value = row.element_vaerdi if row.element_vaerdi else None
             source_element_id = row.element_element_id or ""
             source_element_name = row.element_navn or ""
         else:
-            if not row.klynge_navn:
-                continue
-            sfi_code, status = generate_sfi_code(None, row.klynge_navn, model_name)
+            if stored is not None:
+                sfi_code, status = stored.sfi()
+            else:
+                sfi_code, status = generate_sfi_code(None, row.klynge_navn, model_name)
             display = row.klynge_ledetekst or row.klynge_navn or sfi_code
             datatype = "coding"
             raw_value = row.klynge_valg_ledetekst or None
             source_element_id = ""
             source_element_name = row.klynge_navn or ""
 
-        unit = ""
-        if datatype in ("integer", "decimal", "quantity"):
-            unit = _guess_unit_from_display(display, row.element_navn)
+        if stored is not None:
+            unit, sfi_path = stored.datapoint()
+        else:
+            unit = ""
+            if datatype in ("integer", "decimal", "quantity"):
+                unit = _guess_unit_from_display(display, row.element_navn)
+            sfi_path = _build_sfi_path(row)
 
         datapoints.append(
             SfiDatapoint(
@@ -158,7 +189,7 @@ def extract_sfi_datapoints(
                 unit=unit,
                 raw_value=raw_value,
                 element_nummer=row.element_nummer,
-                sfi_path=_build_sfi_path(row),
+                sfi_path=sfi_path,
                 source_element_id=source_element_id,
                 source_element_name=source_element_name,
                 source_element_label=display,
@@ -184,7 +215,7 @@ def extract_sfi_datapoints(
                 klynge_parent_id=row.klynge_parent_id,
                 repetition_id=row.repetition_id,
                 repetition_id_hierarki=row.repetition_id_hierarki,
-                opdateret_tid=(row.opdateret_tid.isoformat() if row.opdateret_tid else None),
+                opdateret_tid=ifdb_datetime_to_fhir(row.opdateret_tid),
                 xml_status=row.xml_status if row.xml_status != 0 else None,
                 xml_status_text=row.xml_status_text,
                 element_kode=row.element_kode,

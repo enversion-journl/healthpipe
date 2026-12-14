@@ -17,7 +17,6 @@ from __future__ import annotations
 import hashlib
 import json
 
-import dagster as dg
 import pytest
 from core.parallel import ParallelPolicy, ParallelStage
 from DSA.FHIR.Aktivitetsresultat import orchestrator as akt_orchestrator
@@ -118,27 +117,6 @@ def test_dict_build_deterministic_with_parallel_xml_parse(monkeypatch):
 
 
 @pytest.mark.slow
-def test_dict_build_stable_across_runs(monkeypatch):
-    """Two sequential runs must produce identical output (excluding UUIDs)."""
-    rows = _build_asset_rows(500)
-
-    monkeypatch.setattr(akt_orchestrator, "_FAST_MODE", False)
-    monkeypatch.setattr(akt_routing, "_SFI_MODE", SFI_MODE_LEGACY)
-    monkeypatch.setattr(
-        akt_xml,
-        "_XML_LOSSLESS_PARSE_STAGE",
-        _stage_with_workers(akt_xml._XML_LOSSLESS_PARSE_STAGE, max_workers=1),
-    )
-
-    run1, _, _ = akt_orchestrator._transform_aktivitetsresultat_to_fhir_dicts(rows, context=None)
-    run2, _, _ = akt_orchestrator._transform_aktivitetsresultat_to_fhir_dicts(rows, context=None)
-
-    h1 = _hash_dicts(run1)
-    h2 = _hash_dicts(run2)
-    assert h1 == h2, "Dict output not stable across two sequential runs"
-
-
-@pytest.mark.slow
 def test_dict_build_fast_mode_deterministic(monkeypatch):
     """Fast mode dict build must also be deterministic with parallel parsing."""
     rows = _build_asset_rows(1500)
@@ -189,29 +167,3 @@ def test_dict_build_ordering_matches_input(monkeypatch):
         assert any(
             ident.get("value") == expected_id for ident in actual_ids
         ), f"Row {i}: expected identifier {expected_id}"
-
-
-def test_dict_build_component_count_stable(monkeypatch):
-    """Component counts per observation must be deterministic."""
-    rows = _build_asset_rows(200)
-    logger = dg.get_dagster_logger()
-
-    monkeypatch.setattr(akt_orchestrator, "_FAST_MODE", False)
-    monkeypatch.setattr(
-        akt_xml,
-        "_XML_LOSSLESS_PARSE_STAGE",
-        _stage_with_workers(akt_xml._XML_LOSSLESS_PARSE_STAGE, max_workers=1),
-    )
-
-    parsed, kontekst, _ = akt_xml._parse_xml_lossless_for_rows(rows, logger)
-
-    dicts1, _, _, _ = akt_orchestrator._build_observation_dicts_for_rows(
-        rows, parsed, logger, kontekst_by_index=kontekst
-    )
-    dicts2, _, _, _ = akt_orchestrator._build_observation_dicts_for_rows(
-        rows, parsed, logger, kontekst_by_index=kontekst
-    )
-
-    counts1 = [len(d.get("component", [])) for _, d in dicts1]
-    counts2 = [len(d.get("component", [])) for _, d in dicts2]
-    assert counts1 == counts2

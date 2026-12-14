@@ -94,23 +94,11 @@ def test_settings_script_runs_on_autocommit_connection(asset_def):
     [staging_infra_db_settings, dso_infra_db_settings],
     ids=["staging", "dso"],
 )
-def test_metadata_reflects_flags_read_back_from_sys_databases(asset_def):
-    _, result = _run(asset_def, flag_row=(1, 0))
-
-    assert result.metadata["is_auto_update_stats_async_on"].value is True
-    assert result.metadata["is_auto_close_on"].value is False
-
-
-@pytest.mark.unit
-@pytest.mark.parametrize(
-    "asset_def",
-    [staging_infra_db_settings, dso_infra_db_settings],
-    ids=["staging", "dso"],
-)
-def test_unenforced_settings_are_reported_not_raised(asset_def):
+@pytest.mark.parametrize("flag_row", [(1, 0), (0, 1)], ids=["enforced", "unenforced"])
+def test_metadata_reflects_flags_read_back_from_sys_databases(asset_def, flag_row):
     # Missing ALTER DATABASE permission is tolerated (warning path): the asset
     # must still materialize and expose the true flags.
-    _, result = _run(asset_def, flag_row=(0, 1))
+    _, result = _run(asset_def, flag_row=flag_row)
 
-    assert result.metadata["is_auto_update_stats_async_on"].value is False
-    assert result.metadata["is_auto_close_on"].value is True
+    assert result.metadata["is_auto_update_stats_async_on"].value is bool(flag_row[0])
+    assert result.metadata["is_auto_close_on"].value is bool(flag_row[1])

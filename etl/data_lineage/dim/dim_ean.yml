@@ -16,6 +16,6 @@ dso_lineage:
     - nemhandel: [NemHandelsregisteret]
 
   Columns:
-    dw_ek_EAN:               { Type: PK, DataType: INT }
-    ean:                     { DataType: NVARCHAR(50), Source: [mysupply.dbo.statistic_invoice_header.EAN] }
-    navn_nemhandelsregister: { DataType: NVARCHAR(512), Source: [nemhandel.NemHandelsregisteret.Navn] }
+    dw_ek_EAN:               { Type: PK, DataType: INT, Description: "Nøgle til EAN-nummeret; bruges til at koble fakturaer til regningsmodtageren." }
+    ean:                     { DataType: NVARCHAR(50), Source: [mysupply.dbo.statistic_invoice_header.RegningsModtagerID], Description: "EAN-nummeret på regningsmodtageren, som det står på fakturaen." }
+    navn_nemhandelsregister: { DataType: NVARCHAR(512), Source: [nemhandel.NemHandelsregisteret.Navn], Description: "Regningsmodtagerens navn i NemHandelsregisteret; tomt, hvis EAN-nummeret ikke findes dér." }

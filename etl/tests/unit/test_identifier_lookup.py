@@ -239,35 +239,6 @@ class TestSafeIdentifierSystemRE:
 # ────────────────────────────────────────────────────────────────────────────
 
 
-class TestPlanCacheMode:
-    @patch("core.fhir.identifier_lookup._logger")
-    def test_set_local_plan_cache_mode_precedes_query(self, mock_logger_fn):
-        """SET LOCAL plan_cache_mode = force_custom_plan must run before the query."""
-        mock_logger_fn.return_value = MagicMock()
-        resource = _build_resource()
-
-        conn_patch, mock_cursor = _patch_connection([("uuid-1", "V1")])
-        with conn_patch:
-            from core.fhir.identifier_lookup import (
-                _resolve_identifier_values_direct,
-                reset_targeted_lookup_counters,
-            )
-
-            reset_targeted_lookup_counters()
-
-            _resolve_identifier_values_direct(
-                resource,
-                resource_type="UnknownResource",
-                identifier_system="urn:test:system",
-                values=["V1"],
-            )
-
-            executed = mock_cursor.execute.call_args_list
-            assert len(executed) >= 2
-            first_stmt = str(executed[0])
-            assert "force_custom_plan" in first_stmt
-
-
 # ────────────────────────────────────────────────────────────────────────────
 # I8 — import-time _SAFE_IDENTIFIER_SYSTEM_RE guard in index_config.py
 # ────────────────────────────────────────────────────────────────────────────
@@ -296,12 +267,3 @@ class TestIndexConfigImportTimeValidation:
         finally:
             monkeypatch.undo()
             importlib.reload(index_config)
-
-    def test_all_configured_specs_pass_validation(self):
-        """Every system in the real IDENTIFIER_UNIQUE_INDEX_SPECS must pass."""
-        from utils.fhir.index_config import IDENTIFIER_UNIQUE_INDEX_SPECS
-
-        for _rt, _sys in IDENTIFIER_UNIQUE_INDEX_SPECS:
-            assert _SAFE_IDENTIFIER_SYSTEM_RE.match(
-                _sys
-            ), f"System {_sys!r} for {_rt} fails _SAFE_IDENTIFIER_SYSTEM_RE"

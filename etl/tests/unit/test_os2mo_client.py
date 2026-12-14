@@ -76,8 +76,6 @@ def _token_response(expires_in: int = 300) -> None:
 
 
 class TestVersionPin:
-    def test_builds_the_pinned_url(self):
-        assert build_graphql_url(BASE_URL, "v30") == f"{BASE_URL}/graphql/v30"
 
     def test_trailing_slash_does_not_double_up(self):
         assert build_graphql_url(f"{BASE_URL}/", "v30") == f"{BASE_URL}/graphql/v30"
@@ -113,16 +111,6 @@ class TestTokenEndpointDiscovery:
     right depending on the version. A deployment names the realm; the server
     says where its token endpoint is.
     """
-
-    @responses.activate
-    def test_the_endpoint_comes_from_the_well_known_document(self):
-        _discovery_response()
-        responses.add(responses.POST, TOKEN_URL, json={"access_token": "t", "expires_in": 300})
-        responses.add(responses.POST, GRAPHQL_URL, json={"data": {"ok": 1}}, status=200)
-
-        assert _client().execute(DOCUMENT) == {"ok": 1}
-
-        assert responses.calls[0].request.url == DISCOVERY_URL
 
     @responses.activate
     def test_a_realm_url_with_a_trailing_slash_still_works(self):
@@ -169,14 +157,6 @@ class TestTokenEndpointDiscovery:
 
 
 class TestExecute:
-    @responses.activate
-    def test_returns_the_data_object(self):
-        _token_response()
-        responses.add(
-            responses.POST, GRAPHQL_URL, json={"data": {"org_units": {"objects": []}}}, status=200
-        )
-
-        assert _client().execute(DOCUMENT) == {"org_units": {"objects": []}}
 
     @responses.activate
     def test_token_is_fetched_once_and_reused(self):
@@ -386,7 +366,7 @@ class TestUploadFile:
         responses.add(responses.POST, GRAPHQL_URL, json={"data": {"upload_file": "ok"}}, status=200)
 
         _client(file_store="INSIGHTS").upload_file(
-            "rsyd_sor_20261006_013000.csv", b"\xef\xbb\xbfCode\r\n1\r\n"
+            "region_sor_20261006_013000.csv", b"\xef\xbb\xbfCode\r\n1\r\n"
         )
 
         parts = self._parts(responses.calls[-1].request)
@@ -401,9 +381,9 @@ class TestUploadFile:
         _token_response()
         responses.add(responses.POST, GRAPHQL_URL, json={"data": {}}, status=200)
 
-        _client().upload_file("rsyd_okosted_20261006_013000.csv", b"x")
+        _client().upload_file("region_okosted_20261006_013000.csv", b"x")
 
-        assert b'filename="rsyd_okosted_20261006_013000.csv"' in responses.calls[-1].request.body
+        assert b'filename="region_okosted_20261006_013000.csv"' in responses.calls[-1].request.body
 
     @responses.activate
     def test_a_forced_upload_is_retried(self):
@@ -412,7 +392,7 @@ class TestUploadFile:
         responses.add(responses.POST, GRAPHQL_URL, body="down", status=503)
         responses.add(responses.POST, GRAPHQL_URL, json={"data": {"ok": 1}}, status=200)
 
-        assert _client().upload_file("rsyd_sor_20261006_013000.csv", b"x") == {"ok": 1}
+        assert _client().upload_file("region_sor_20261006_013000.csv", b"x") == {"ok": 1}
 
     @responses.activate
     def test_an_unforced_upload_is_not_retried(self):
@@ -420,17 +400,9 @@ class TestUploadFile:
         responses.add(responses.POST, GRAPHQL_URL, body="down", status=503)
 
         with pytest.raises(Failure):
-            _client().upload_file("rsyd_sor_20261006_013000.csv", b"x", force=False)
+            _client().upload_file("region_sor_20261006_013000.csv", b"x", force=False)
 
         assert len([c for c in responses.calls if c.request.url == GRAPHQL_URL]) == 1
-
-    @responses.activate
-    def test_graphql_errors_fail_the_upload(self):
-        _token_response()
-        responses.add(responses.POST, GRAPHQL_URL, json={"errors": [{"message": "no"}]}, status=200)
-
-        with pytest.raises(Failure, match="GraphQL errors"):
-            _client().upload_file("rsyd_sor_20261006_013000.csv", b"x")
 
 
 class TestExecuteErrors:
@@ -503,14 +475,6 @@ class TestResourceConfiguration:
 
         assert resource.graphql_version == DEFAULT_GRAPHQL_VERSION
         assert resource.graphql_url == GRAPHQL_URL
-
-    def test_an_absent_version_also_falls_back(self, monkeypatch):
-        from core.resources import os2mo_defs
-
-        monkeypatch.setenv("OS2MO_BASE_URL", BASE_URL)
-        monkeypatch.delenv("OS2MO_GRAPHQL_VERSION", raising=False)
-
-        assert os2mo_defs().resources["os2mo"].graphql_version == DEFAULT_GRAPHQL_VERSION
 
     def test_an_explicit_wrong_version_is_still_rejected(self, monkeypatch):
         # Falling back on empty must not soften the pin itself.

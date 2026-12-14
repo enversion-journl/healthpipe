@@ -17,7 +17,8 @@ from DSA.FHIR.QuestionnaireResponse.QuestionnaireResponse_IFDB import (
     build_questionnaire_response_dict,
 )
 from DSA.FHIR.utils.ifdb.transforms import normalize_oracle_id as _normalize_oracle_id
-from DSA.FHIR.utils.ifdb.xml_aktivitetsresultat import (
+from DSI.oracle.ifdb_xml.aktivitetsresultat_codec import RowDerivations
+from DSI.oracle.ifdb_xml.aktivitetsresultat_parser import (
     AktivitetskontekstRow,
     AktivitetsresultatRow,
 )
@@ -155,6 +156,7 @@ def _append_questionnaire_outputs_for_row(
     questionnaires_by_id: dict[str, dict],
     dirty_questionnaire_ids: list[str] | None,
     qr_dicts: list[tuple[str, dict]],
+    derived: RowDerivations | None = None,
 ) -> None:
     questionnaire = build_questionnaire_dict(
         xml_rows,
@@ -171,6 +173,7 @@ def _append_questionnaire_outputs_for_row(
         aktivitettype_kode=row_dict.get("AKTIVITETTYPE_KODE"),
         aktivitettype_text=row_dict.get("AKTIVITETTYPE_KODETEKST"),
         overskrift=row_dict.get("OVERSKRIFT"),
+        derived=derived,
     )
     if _merge_questionnaire_into_store(questionnaires_by_id, questionnaire):
         if dirty_questionnaire_ids is not None:
@@ -185,6 +188,7 @@ def _append_questionnaire_outputs_for_row(
         resource_id=(
             resolved.questionnaire_response_id(row_dict.get("OBJEKT_ID")) if resolved else None
         ),
+        derived=derived,
     )
     _apply_resolved_lookup_refs_to_qr(qr, row_dict, resolved)
     qr_dicts.append((qr["id"], qr))

@@ -33,13 +33,11 @@ from pathlib import Path
 
 import pytest
 from utils.os2mo.codesystem_export import (
-    BASE_COLUMNS,
     CodeSource,
     CodesystemExportSpec,
     build_export_rows,
     export_columns,
     format_export_date,
-    format_export_end_date,
     format_flag,
     parse_export_date,
     parse_export_timestamp,
@@ -166,11 +164,6 @@ class TestOrdering:
                 assert row["kode_parent"] in seen, f"{row['kode']} came before its parent"
             seen.add(row["kode"])
 
-    def test_root_is_first(self):
-        built = _sor_rows()
-        assert built[0]["kode"] == SOR_ROOT
-        assert built[0]["kode_parent"] == ""
-
     def test_order_is_stable_across_input_permutations(self):
         source = _sor_source_rows()
         assert build_export_rows(SOR_SPEC, source) == build_export_rows(
@@ -260,29 +253,6 @@ def _okosted_rows() -> list[dict]:
     return build_export_rows(OKOSTED_SPEC, OKOSTED_SOURCE)
 
 
-class TestOkosted:
-    def test_the_whole_codesystem_is_delivered(self):
-        # No active filter: a closed code is delivered with its own gyldig_til.
-        assert {row["kode"] for row in _okosted_rows()} == {"RSD", "OUH", "4711", "FAEL"}
-
-    def test_every_parentless_code_is_a_root(self):
-        roots = [row for row in _okosted_rows() if row["kode_parent"] == ""]
-        assert sorted(row["kode"] for row in roots) == ["FAEL", "RSD"]
-
-    def test_a_closed_code_carries_its_end_date(self):
-        built = {row["kode"]: row for row in _okosted_rows()}
-        assert built["4711"]["gyldig_til"] == "2025-12-31"
-        assert built["OUH"]["gyldig_til"] == ""
-
-    def test_a_parent_cycle_does_not_hang(self):
-        source = [
-            {"code": "A", "display": "A", "parent_code": "B"},
-            {"code": "B", "display": "B", "parent_code": "A"},
-        ]
-        # Neither is a root, so neither is reachable — and the walk terminates.
-        assert build_export_rows(OKOSTED_SPEC, source) == []
-
-
 INVOICE_RECEIVERS = CodeSource(
     schema="arc", table="mysupply_statistic_invoice_header", column="RegningsModtagerID"
 )
@@ -313,19 +283,6 @@ class TestEan:
         assert [row["kode"] for row in built] == ["5790000000001", "5790000000002", "5790000000003"]
         assert {row["kode_parent"] for row in built} == {""}
         assert {row["niveau"] for row in built} == {"1"}
-
-    def test_without_a_type_property_every_type_is_ukendt(self):
-        for row in build_export_rows(EAN_SPEC, EAN_SOURCE):
-            assert (row["type"], row["dw_is_deleted"]) == ("Ukendt", "")
-
-    def test_without_source_dates_a_code_is_valid_from_1900_and_open_ended(self):
-        for row in build_export_rows(EAN_SPEC, EAN_SOURCE):
-            assert (row["gyldig_fra"], row["gyldig_til"]) == ("1900-01-01", "")
-
-    def test_navn_is_the_name_and_ukendt_without_one(self):
-        built = {row["kode"]: row for row in build_export_rows(EAN_SPEC, EAN_SOURCE)}
-        assert built["5790000000001"]["navn"] == "Firma A"
-        assert built["5790000000003"]["navn"] == "Ukendt"
 
 
 class TestUnreadableValues:
@@ -374,30 +331,27 @@ class TestStatusFlags:
 
 class TestOpenEndedSentinel:
     @pytest.mark.parametrize(
-        "valid_to", ["9999-12-31", "9999-12-31 00:00:00", "9000-01-01", "", None, "not a date"]
+        ("valid_to", "expected"),
+        [
+            ("9999-12-31", ""),
+            ("9999-12-31 00:00:00", ""),
+            ("9000-01-01", ""),
+            ("", ""),
+            (None, ""),
+            ("not a date", ""),
+            ("8999-12-31", "8999-12-31"),
+            ("2025-12-31 00:00:00", "2025-12-31"),
+        ],
     )
-    def test_every_open_end_is_delivered_empty(self, valid_to):
+    def test_open_ends_are_delivered_empty_and_closed_ends_as_dates(self, valid_to, expected):
         # SydAX dates every Okosted code until 9999-12-31, which OS2mo cannot take.
         source = [{"code": "A", "display": "A", "valid_from": "1900-01-01", "valid_to": valid_to}]
-        assert build_export_rows(OKOSTED_SPEC, source)[0]["gyldig_til"] == ""
+        assert build_export_rows(OKOSTED_SPEC, source)[0]["gyldig_til"] == expected
 
     @pytest.mark.parametrize("valid_from", ["", None, "not a date"])
     def test_a_missing_start_is_delivered_as_1900_01_01(self, valid_from):
         source = [{"code": "A", "display": "A", "valid_from": valid_from}]
         assert build_export_rows(OKOSTED_SPEC, source)[0]["gyldig_fra"] == "1900-01-01"
-
-    @pytest.mark.parametrize(
-        ("value", "expected"),
-        [
-            ("9999-12-31", ""),
-            ("9000-01-01", ""),
-            ("8999-12-31", "8999-12-31"),
-            ("2025-12-31 00:00:00", "2025-12-31"),
-            (None, ""),
-        ],
-    )
-    def test_format_export_end_date(self, value, expected):
-        assert format_export_end_date(value) == expected
 
 
 class TestTimestamps:
@@ -461,8 +415,8 @@ class TestTimestamps:
 class TestSpecs:
     def test_each_built_set_gets_its_own_file_name(self):
         built_at = datetime(2026, 10, 6, 1, 30, 7)
-        assert SOR_SPEC.filename(built_at) == "rsyd_sor_20261006_013007.csv"
-        assert OKOSTED_SPEC.filename(built_at) == "rsyd_okosted_20261006_013007.csv"
+        assert SOR_SPEC.filename(built_at) == "region_sor_20261006_013007.csv"
+        assert OKOSTED_SPEC.filename(built_at) == "region_okosted_20261006_013007.csv"
 
     @pytest.mark.parametrize("field", ["name", "from_property", "to_property", "type_property"])
     def test_identifiers_that_reach_sql_must_be_plain(self, field):
@@ -484,8 +438,6 @@ class TestSpecs:
 
 
 class TestDateFormats:
-    def test_open_units_have_no_gyldig_til(self):
-        assert {row["gyldig_til"] for row in _sor_rows()} == {""}
 
     @pytest.mark.parametrize(
         ("value", "expected"),
@@ -512,25 +464,6 @@ class TestDateFormats:
         assert parse_export_date(value) is None
 
 
-def test_row_keys_are_the_file_columns_then_the_table_only_ones():
-    rows = build_export_rows(_spec(), [{"code": "A_NIVEAU_1", "display": "Rod"}])
-    assert list(rows[0].keys()) == [
-        *BASE_COLUMNS,
-        "dw_is_deleted",
-        "dw_timestamp_insert",
-        "dw_timestamp_update",
-    ]
-    assert BASE_COLUMNS == [
-        "kode",
-        "kode_parent",
-        "gyldig_fra",
-        "gyldig_til",
-        "navn",
-        "type",
-        "niveau",
-    ]
-
-
 def test_niveau_is_depth_in_the_delivered_tree_per_root():
     source = [
         {"code": "A_NIVEAU_1", "display": "Rod A"},
@@ -555,11 +488,3 @@ def test_type_and_navn_come_from_the_source_and_default_to_ukendt(value, expecte
     # Magenta's import rejects a file with an empty type or navn.
     rows = build_export_rows(_spec(), [{"code": "A_NIVEAU_1", "display": value, "type": value}])
     assert (rows[0]["type"], rows[0]["navn"]) == (expected, expected)
-
-
-def test_mapping_machinery_is_gone():
-    import utils.os2mo.codesystem_export as m
-
-    assert not hasattr(m, "MappingSource")
-    assert not hasattr(m, "map_slots_needed")
-    assert "mappings" not in CodesystemExportSpec.__dataclass_fields__

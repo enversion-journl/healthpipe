@@ -17,11 +17,13 @@ texts, Omkostningssted resolution, business-key aliases) are layered on top.
 clean_code_Kreditor is built with the shared ``sql_cvr_cleancode_from_column``.
 
 Archive dedup:
-    SydAX hierarchy archives are SCD2-style versioned (StartDateTime/EndDateTime,
-    no dw_is_deleted). Each is collapsed to its current version per business key
-    via ROW_NUMBER OVER (PARTITION BY <bk> ORDER BY [EndDateTime] DESC,
-    [StartDateTime] DESC, [dw_timestamp_update] DESC) = 1 — matching the legacy
-    enrichment's EndDateTime DESC version selector. The fact archive
+    SydAX hierarchy archives are SCD2-style versioned (StartDateTime/EndDateTime).
+    Each is collapsed to its current version per business key via ROW_NUMBER OVER
+    (PARTITION BY <bk> ORDER BY [EndDateTime] DESC, [StartDateTime] DESC,
+    [dw_timestamp_update] DESC) = 1 — matching the legacy enrichment's EndDateTime
+    DESC version selector. arc.sydax_omkostningssted_hierarki is collapsed per
+    max_OmkostningsstedId, its join key, and sorts a path the source no longer
+    delivers (dw_is_deleted = 1) last. The fact archive
     (arc.sydax_finanspostering) carries one row per (Kildesystem,
     ref_ledgertrans_id) and is only delta-filtered.
 
@@ -30,7 +32,10 @@ Delta filter:
     checkpoints (DfmManager). full_load mode ignores the filter and fully
     reconstructs the table. pre_stg is NOT a checkpoint owner.
 
-Grain: ref_ledgertrans_id (unique BIGINT). Business key: bk_ref_ledgertrans_id.
+Grain: one row per posting and bridge row, so a posting with several kreditor
+transactions has one row per ref_vend_trans_id. stg_fct_Postering_sydax and
+stg_dim_Postering_sydax keep one row per posting by POSTERING_SYDAX_ROW_ORDER.
+Business key: bk_ref_ledgertrans_id.
 """
 
 from core.dfm_config import RunModeConfig
@@ -40,6 +45,10 @@ from dagster import AssetExecutionContext, AssetKey, MaterializeResult, asset
 from utils.sql.tax_id_sql import sql_cvr_cleancode_from_column
 
 POSTERING_SYDAX_KILDESYSTEM = "SydAX"
+
+# ROW_NUMBER order that keeps one row per posting: a row with a found transaction first, then the
+# lowest ref_vend_trans_id.
+POSTERING_SYDAX_ROW_ORDER = "IIF(ref_vend_trans_id IS NULL, 1, 0), ref_vend_trans_id"
 
 
 @asset(
@@ -172,7 +181,7 @@ def pre_stg_Postering_sydax(
             "target_table": "stg.pre_Postering_sydax",
             "row_count": row_count,
             "source_table": "arc.sydax_finanspostering (+12 enrichment archives)",
-            "grain": "ref_ledgertrans_id",
+            "grain": "ref_ledgertrans_id per bridge row",
             "checkpoint_filter": min_checkpoint if min_checkpoint else "none (full load)",
             "mode": config.mode,
             "layer": "stg_fct (Layer 0)",
@@ -196,26 +205,6 @@ def _build_reconstruction_sql(post_filter: str) -> str:
             FROM [arc].[sydax_finanspostering] post
             WHERE post.[Kildesystem] = '{POSTERING_SYDAX_KILDESYSTEM}'
               {post_filter}
-        ),
-        rel_dedup AS (
-            -- Relation bridge keyed (Kildesystem, ref_ledgertrans_id, KreditortransaktionId).
-            -- Already one row per combo; pick current version defensively.
-            SELECT *,
-                   ROW_NUMBER() OVER (
-                       PARTITION BY [Kildesystem], [ref_LedgertransId], [KreditortransaktionId]
-                       ORDER BY [EndDateTime] DESC, [StartDateTime] DESC, [dw_timestamp_update] DESC
-                   ) AS _rn
-            FROM [arc].[sydax_finanspostering_kreditortrans_relation]
-        ),
-        trans_dedup AS (
-            -- Joined on KreditortransaktionId (non-key in arc); collapse to current.
-            SELECT *,
-                   ROW_NUMBER() OVER (
-                       PARTITION BY [KreditortransaktionId]
-                       ORDER BY [EndDateTime] DESC, [StartDateTime] DESC, [dw_timestamp_update] DESC
-                   ) AS _rn
-            FROM [arc].[sydax_kreditortransaktion]
-            WHERE [KreditortransaktionId] IS NOT NULL
         ),
         kred_dedup AS (
             -- SCD-versioned; collapse to current version per kreditor_id.
@@ -245,8 +234,9 @@ def _build_reconstruction_sql(post_filter: str) -> str:
         omk_hier_dedup AS (
             SELECT *,
                    ROW_NUMBER() OVER (
-                       PARTITION BY [OmkostningsstedHierarkiId]
-                       ORDER BY [EndDateTime] DESC, [StartDateTime] DESC, [dw_timestamp_update] DESC
+                       PARTITION BY [max_OmkostningsstedId]
+                       ORDER BY [dw_is_deleted], [EndDateTime] DESC, [StartDateTime] DESC,
+                                [dw_timestamp_update] DESC
                    ) AS _rn
             FROM [arc].[sydax_omkostningssted_hierarki]
         ),
@@ -460,21 +450,19 @@ def _build_reconstruction_sql(post_filter: str) -> str:
             trans.[Transaktionstekst] AS transaktionstekst,
             post.[Posteringstekst] AS posteringstekst,
 
-            -- Audit (latest-update timestamp; the downstream stg_dim_/stg_fct
-            -- assets use dw_timestamp_update as the recency tiebreaker)
             post.[dw_timestamp_update]
 
         INTO [stg].[pre_Postering_sydax]
         FROM post_base post
 
-        LEFT JOIN rel_dedup rel
+        -- Bridge and transaction archives are joined on their primary keys.
+        LEFT JOIN [arc].[sydax_finanspostering_kreditortrans_relation] rel
             ON rel.[Kildesystem] = post.[Kildesystem]
             AND rel.[ref_LedgertransId] = post.[ref_LedgertransId]
-            AND rel._rn = 1
 
-        LEFT JOIN trans_dedup trans
-            ON trans.[KreditortransaktionId] = rel.[KreditortransaktionId]
-            AND trans._rn = 1
+        LEFT JOIN [arc].[sydax_kreditortransaktion] trans
+            ON trans.[Kildesystem] = rel.[Kildesystem]
+            AND trans.[ref_VendTransId] = rel.[ref_VendTransId]
 
         LEFT JOIN kred_dedup kred
             ON kred.[KreditorId] = trans.[KreditorId]

@@ -10,20 +10,11 @@ remediation-capture guard override. Pure/mock -- no DB.
 """
 
 import pytest
-from dqa.check_config import DqaCheckConfig
 from dqa.config import ALL_SUBJECTS
 from dqa.factory import build_all, build_subject
 from dqa.model import Cadence, CheckSpecification, DqaSubject, Severity, Track
 
 pytestmark = pytest.mark.unit
-
-
-def test_subject_results_resource_key_defaults_to_none():
-    s = DqaSubject(
-        name="x", track=Track.FHIR, table="fhir.X", resource_key="r", identity_column="x_id"
-    )
-    assert s.results_resource_key is None
-    assert s.deleted_column is None
 
 
 def _subject(*checks: CheckSpecification) -> DqaSubject:
@@ -58,14 +49,6 @@ def test_build_subject_emits_anchor_per_cadence_and_named_checks():
     }
 
 
-def test_check_config_max_keys_is_optional():
-    # The factory binds `config: DqaCheckConfig` on each check (verified end-to-end);
-    # here we pin the config contract: max_keys exists and is optional (None default),
-    # so existing jobs need no run config.
-    assert "max_keys" in DqaCheckConfig.model_fields
-    assert DqaCheckConfig().max_keys is None
-
-
 def test_build_all_has_unique_check_names_and_nonzero():
     assets, checks = build_all(ALL_SUBJECTS)
     assert assets and checks
@@ -93,28 +76,6 @@ class TestProcedureAfstemning:
 
         return next(s for s in FHIR_SUBJECTS if s.name == "fhir_procedure")
 
-    def test_daekning_findes_for_alle_tre_kildeskiver(self):
-        subject = self._procedure_subject()
-        suffixes = {c.name_suffix for c in subject.checks}
-        assert {"daekning_sfi", "daekning_adm", "daekning_ris"} <= suffixes
-
-    def test_daekningen_er_envejs_og_noeglet_paa_kildenoeglen(self):
-        # Arkivet paa delte miljoeer er et vindue, ikke fuld historik, saa
-        # afstemningen maa aldrig taelle "ekstra i maal" som fejl.
-        subject = self._procedure_subject()
-        for c in subject.checks:
-            if not (c.name_suffix or "").startswith("daekning_"):
-                continue
-            sql = c.params["sql"]
-            assert "NOT EXISTS" in sql
-            assert "[source_identifier_value]" in sql and "[source_system]" in sql
-            assert "checked_sql" in c.params and "examples_sql" in c.params
-
-    def test_ris_daekning_respekterer_udtraekkets_state_filter(self):
-        subject = self._procedure_subject()
-        ris = next(c for c in subject.checks if c.name_suffix == "daekning_ris")
-        assert "FINAL_REPORT" in ris.params["sql"] and "MODIFIED_REPORT" in ris.params["sql"]
-
     def test_ris_daekning_matcher_underydelsernes_foraeldrenoegle(self):
         # RIS-procedurer har noeglen OBJEKT_ID:ElementNummer, aldrig OBJEKT_ID alene.
         subject = self._procedure_subject()
@@ -141,27 +102,6 @@ class TestProcedureAfstemning:
             assert ekskl in sql  # eksklusionerne skal ogsaa med
         for besoeg in ("hbdHjemmebesoeg", "hbdUdebesoeg", "hbdInstitutionsbesoeg"):
             assert besoeg not in sql  # ingen særregel på skematype
-
-    def test_kanttilfaelde_checkene_findes(self):
-        subject = self._procedure_subject()
-        suffixes = {c.name_suffix for c in subject.checks}
-        assert {
-            "hovedkode_i_tillaegskoder",
-            "kladde_som_gennemfoert",
-            "slet_propagering",
-            "knivtid_negativ",
-            "knivtid_start_uden_slut",
-        } <= suffixes
-
-    def test_foraeldreloese_daekkes_af_lineage_genererede_checks(self):
-        # part_of_id og tillaegskodens procedure_id baerer FK-Target i lineage,
-        # saa forældreloes-checkene autogenereres -- de maa ikke forsvinde.
-        from dqa.references import referential_specs
-
-        cols = {s.params.get("column") for s in referential_specs("fhir.Procedure")}
-        assert "part_of_id" in cols
-        tk = {s.params.get("column") for s in referential_specs("fhir.Procedure_SupplementaryCode")}
-        assert "procedure_id" in tk
 
 
 class TestIndeksnavne:

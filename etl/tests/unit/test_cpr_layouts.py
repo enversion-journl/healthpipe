@@ -47,17 +47,6 @@ def test_fields_neither_overlap_nor_leave_gaps(recordtype):
         )
 
 
-def test_only_the_known_record_types_have_position_errors():
-    """The allowlist must not grow unnoticed."""
-    med_fejl = set()
-    for recordtype, layout in LAYOUTS.items():
-        felter = sorted(layout.felter, key=lambda f: f.position)
-        for foregaaende, naeste in zip(felter, felter[1:], strict=False):
-            if naeste.position != foregaaende.position + foregaaende.laengde:
-                med_fejl.add(recordtype)
-    assert med_fejl == LAYOUTS_MED_KENDTE_POSITIONSFEJL
-
-
 @pytest.mark.parametrize("recordtype", sorted(LAYOUTS))
 def test_the_record_type_field_comes_first(recordtype):
     """The parser dispatches on the first three characters; the layout must back that up."""

@@ -21,6 +21,10 @@ from DSA.FHIR.Patient.patient_address_municipality import (
     count_missing_address_municipality,
     missing_address_municipality_predicate,
 )
+from DSA.FHIR.Patient.patient_deleted_in_register import (
+    count_deleted_in_register,
+    deleted_in_register_predicate,
+)
 from DSA.FHIR.Patient.patient_protected_municipality import (
     count_unstored_protected,
     unstored_protected_predicate,
@@ -43,6 +47,7 @@ def _build_patient_query(
     config: RunModeConfig,
     protected_pending_rebuild: int,
     address_municipality_pending_rebuild: int,
+    deleted_in_register_pending_rebuild: int,
 ) -> str:
     """Build a CPR-deduplicated query against arc.ifdb_patient.
 
@@ -70,13 +75,16 @@ def _build_patient_query(
     Requires IX_arc_ifdb_patient_CPR for the windowed-CPR → archive join to be a
     seek (see infrastructure/ddl/sources/ifdb/ifdb_patient.sql).
     """
-    # Delta also takes the protected persons not yet stored in ref.BeskyttetPatientKommune and
-    # the persons in the region without a municipality on their addresses, while any are waiting.
+    # Delta also takes the protected persons not yet stored in ref.BeskyttetPatientKommune, the
+    # persons in the region without a municipality on their addresses and the persons marked
+    # deleted while the register uses their number, while any are waiting.
     predicates = []
     if config.mode == "delta" and protected_pending_rebuild:
         predicates.append(unstored_protected_predicate("PATIENT_ID", "ifdb_patient_id"))
     if config.mode == "delta" and address_municipality_pending_rebuild:
         predicates.append(missing_address_municipality_predicate("PATIENT_ID", "ifdb_patient_id"))
+    if config.mode == "delta" and deleted_in_register_pending_rebuild:
+        predicates.append(deleted_in_register_predicate("PATIENT_ID", "ifdb_patient_id"))
     rebuild = " OR ".join(predicates) or None
     # CPRs touched in this run window (mode-aware: delta / period / ids /
     # full_load), including deleted rows.
@@ -129,7 +137,12 @@ def _build_patient_query(
     name="fhir_server_patient_dfm",
     group_name="fhir_ifdb_dfm",
     compute_kind="fhir",
-    deps=["arc_patient_ifdb", "ref_patient_identity", "ref_KommuneToPopulationsansvar"],
+    deps=[
+        "arc_patient_ifdb",
+        "ref_patient_identity",
+        "ref_KommuneToPopulationsansvar",
+        "ref_cpr_vejadresse",
+    ],
     tags={
         TAG_CHUNK_SIZE: "500",
         TAG_MAX_WORKERS: "8",
@@ -169,11 +182,13 @@ def fhir_server_patient_dfm(
             try:
                 protected_pending_rebuild = count_unstored_protected(cursor)
                 address_municipality_pending_rebuild = count_missing_address_municipality(cursor)
+                deleted_in_register_pending_rebuild = count_deleted_in_register(cursor)
                 query = _build_patient_query(
                     run_ctx.checkpoint,
                     config,
                     protected_pending_rebuild,
                     address_municipality_pending_rebuild,
+                    deleted_in_register_pending_rebuild,
                 )
                 context.log.info(f"Querying arc.ifdb_patient (mode={config.mode})")
                 cursor.execute(query)
@@ -211,7 +226,8 @@ def fhir_server_patient_dfm(
             f"Done: {total_fetched} fetched, {total_posted} posted in {batch_num} batches; "
             f"{protected_pending_rebuild} protected persons were not in ref.BeskyttetPatientKommune; "
             f"{address_municipality_pending_rebuild} persons in the region had no municipality "
-            "on their addresses"
+            f"on their addresses; {deleted_in_register_pending_rebuild} persons were marked deleted "
+            "while the register uses their number"
         )
 
         new_checkpoint = advance_fhir_checkpoint(dfm, run_ctx, "Patient", config, total_fetched)
@@ -231,6 +247,7 @@ def fhir_server_patient_dfm(
                 "batch_count": batch_num,
                 "protected_pending_rebuild": protected_pending_rebuild,
                 "address_municipality_pending_rebuild": address_municipality_pending_rebuild,
+                "deleted_in_register_pending_rebuild": deleted_in_register_pending_rebuild,
                 "mode": config.mode,
             }
         )

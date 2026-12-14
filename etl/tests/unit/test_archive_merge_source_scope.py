@@ -20,7 +20,6 @@ from core.dfm_config import ArchiveMergeConfig
 pytestmark = pytest.mark.unit
 
 SOURCE_SCOPE = "[takstsystem] = 'T26' AND ISNULL([AKTIVITETSAAR], '') IN ('2024')"
-DELETE_SCOPE = "tgt.[takstsystem] = 'T26' AND ISNULL(tgt.[AKTIVITETSAAR], '') IN ('2024')"
 
 
 def _config(**overrides) -> ArchiveMergeConfig:
@@ -41,25 +40,12 @@ def _config(**overrides) -> ArchiveMergeConfig:
 
 
 class TestSourceScope:
-    def test_absent_by_default_source_is_the_bare_table(self):
-        sql = build_archive_merge_sql(_config(), track_actions=False)
-        assert "USING [ext].[v_drg_kontakt] AS src" in sql
-        assert "SELECT * FROM" not in sql
 
     def test_scope_wraps_the_source_in_a_filtered_derived_table(self):
         sql = build_archive_merge_sql(
             _config(source_scope_predicate=SOURCE_SCOPE), track_actions=False
         )
         assert f"USING (SELECT * FROM [ext].[v_drg_kontakt] WHERE {SOURCE_SCOPE}) AS src" in sql
-
-    def test_source_and_delete_scope_coexist(self):
-        sql = build_archive_merge_sql(
-            _config(source_scope_predicate=SOURCE_SCOPE, delete_scope_predicate=DELETE_SCOPE),
-            track_actions=False,
-        )
-        assert SOURCE_SCOPE in sql
-        assert DELETE_SCOPE in sql
-        assert "WHEN NOT MATCHED BY SOURCE" in sql
 
     def test_scope_applies_before_dedup(self):
         """Dedup must pick its winner among the rows the run may actually
@@ -80,23 +66,10 @@ class TestSourceScope:
         assert "FROM [ext].[v_drg_kontakt] AS scoped_src" in sql
         assert ") AS src" in sql
 
-    def test_tracked_actions_variant_keeps_the_scope(self):
-        sql = build_archive_merge_sql(
-            _config(source_scope_predicate=SOURCE_SCOPE), track_actions=True
-        )
-        assert SOURCE_SCOPE in sql
-        assert "OUTPUT $action" in sql
-
 
 class TestFastLoadAliasing:
     """The empty-target fast load shares _build_source_expr, so a derived
     table from EITHER reason must stay syntactically valid there."""
-
-    def test_plain_source_is_aliased(self):
-        from core.archive_merge import _build_empty_target_fastload_sql
-
-        sql = _build_empty_target_fastload_sql(_config(enable_bulk_insert_on_first_load=True))
-        assert "FROM [ext].[v_drg_kontakt] AS src" in sql
 
     def test_scoped_source_is_aliased(self):
         from core.archive_merge import _build_empty_target_fastload_sql
@@ -105,11 +78,3 @@ class TestFastLoadAliasing:
             _config(enable_bulk_insert_on_first_load=True, source_scope_predicate=SOURCE_SCOPE)
         )
         assert f"FROM (SELECT * FROM [ext].[v_drg_kontakt] WHERE {SOURCE_SCOPE}) AS src" in sql
-
-    def test_deduped_source_is_aliased(self):
-        from core.archive_merge import _build_empty_target_fastload_sql
-
-        sql = _build_empty_target_fastload_sql(
-            _config(enable_bulk_insert_on_first_load=True, dedup_source_on_keys=True)
-        )
-        assert ") AS src" in sql

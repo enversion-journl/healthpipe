@@ -32,43 +32,52 @@ _dim = sys.modules["DSA.SQL.dim.dim_Ordre"]
 _fct = sys.modules["DSA.SQL.fct.fct_Ordre"]
 
 
-class TestDimColumnContract:
-    def test_staging_feeds_every_dim_attribute(self):
-        staged = selected_aliases(_stg_dim.BUILD_SQL, "[stg].[dim_Ordre_ils]")
-        resolved = selected_aliases(_dim.RESOLVE_SQL, "#Ordre_Resolved")
-        assert resolved == ["dw_ek_Ordre", *_dim.ATTRIBUTE_COLUMNS]
-        # Attributes only: the user and date roles sit on fct.Ordre, so nothing is looked up.
-        assert staged == list(_dim.ATTRIBUTE_COLUMNS)
+# Per layer: staging SQL and its table, the MERGE source and its temp table, the
+# columns the MERGE writes, how a staged column is named, and the DDL file.
+# The user and date roles sit on fct.Ordre; the fact layer turns each staged CleanCode into its key.
+_FCT_LOOKUPS = {
+    "dw_ek_Lager": "clean_code_Lager",
+    "dw_ek_ILSLeverandoer": "clean_code_ILSLeverandoer",
+    "dw_ek_ILSBruger_oprettet_af": "clean_code_ILSBruger_oprettet_af",
+    "dw_ek_ILSBruger_ajourfoert_af": "clean_code_ILSBruger_ajourfoert_af",
+}
 
-    def test_dim_reads_staging_and_maps_only(self):
-        assert "[dim]." not in _dim.RESOLVE_SQL
+_LAYERS = {
+    "dim": {
+        "staging": (_stg_dim.BUILD_SQL, "[stg].[dim_Ordre_ils]"),
+        "resolve": (_dim.RESOLVE_SQL, "#Ordre_Resolved"),
+        "columns": _dim.ATTRIBUTE_COLUMNS,
+        "staged": list(_dim.ATTRIBUTE_COLUMNS),
+        "ddl": ("02_dims.sql", "dim"),
+    },
+    "fct": {
+        "staging": (_stg_fct.BUILD_SQL, "[stg].[fct_Ordre_ils]"),
+        "resolve": (_fct.RESOLVE_SQL, "#Ordre_Facts"),
+        "columns": _fct.FACT_COLUMNS,
+        "staged": [_FCT_LOOKUPS.get(c, c) for c in _fct.FACT_COLUMNS],
+        "ddl": ("03_facts.sql", "fct"),
+    },
+}
 
-    def test_ddl_holds_key_attributes_and_audit(self):
-        assert ddl_columns("02_dims.sql", "dim", "Ordre") == [
+
+@pytest.mark.parametrize("layer", sorted(_LAYERS))
+class TestColumnContract:
+    def test_staging_feeds_every_merged_column(self, layer):
+        spec = _LAYERS[layer]
+        assert selected_aliases(*spec["staging"]) == spec["staged"]
+        assert selected_aliases(*spec["resolve"]) == ["dw_ek_Ordre", *spec["columns"]]
+
+    def test_merge_reads_staging_and_maps_only(self, layer):
+        resolve_sql = _LAYERS[layer]["resolve"][0]
+        assert "[dim]." not in resolve_sql
+        assert "[fct]." not in resolve_sql
+
+    def test_ddl_names_the_merged_columns(self, layer):
+        spec = _LAYERS[layer]
+        file, schema = spec["ddl"]
+        assert ddl_columns(file, schema, "Ordre") == [
             "dw_ek_Ordre",
-            *_dim.ATTRIBUTE_COLUMNS,
-            "dw_timestamp_insert",
-            "dw_timestamp_update",
-        ]
-
-
-class TestFctColumnContract:
-    def test_staging_feeds_every_fact_column(self):
-        staged = selected_aliases(_stg_fct.BUILD_SQL, "[stg].[fct_Ordre_ils]")
-        resolved = selected_aliases(_fct.RESOLVE_SQL, "#Ordre_Facts")
-        assert resolved == ["dw_ek_Ordre", *_fct.FACT_COLUMNS]
-        lookups = {
-            "dw_ek_Lager": "clean_code_Lager",
-            "dw_ek_ILSLeverandoer": "clean_code_ILSLeverandoer",
-            "dw_ek_ILSBruger_oprettet_af": "clean_code_ILSBruger_oprettet_af",
-            "dw_ek_ILSBruger_ajourfoert_af": "clean_code_ILSBruger_ajourfoert_af",
-        }
-        assert staged == [lookups.get(c, c) for c in _fct.FACT_COLUMNS]
-
-    def test_ddl_holds_key_columns_and_audit(self):
-        assert ddl_columns("03_facts.sql", "fct", "Ordre") == [
-            "dw_ek_Ordre",
-            *_fct.FACT_COLUMNS,
+            *spec["columns"],
             "dw_timestamp_insert",
             "dw_timestamp_update",
         ]

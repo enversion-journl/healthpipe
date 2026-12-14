@@ -20,8 +20,8 @@ dso_lineage:
     - ils: [dbo.ordvlev]
 
   Columns:
-    dw_ek_Varemodtagelse:      { Type: PK, DataType: INT }
-    clean_code_Varemodtagelse: { DataType: NVARCHAR(100), Source: [ils.dbo.ordvlev.prrowid], Expr: "'ORDVLEV_' + prrowid" }
+    dw_ek_Varemodtagelse:      { Type: PK, DataType: INT, Description: "Nøgle til modtagelseslinjen; samme nøgle som i fct.Varemodtagelse." }
+    clean_code_Varemodtagelse: { DataType: NVARCHAR(100), Source: [ils.dbo.ordvlev.prrowid], Expr: "'ORDVLEV_' + prrowid", Description: "Forretningsnøgle, der identificerer modtagelseslinjen entydigt; dannet af linjens id i ILS." }
     bk_prrowid:                { DataType: NVARCHAR(100), Source: [ils.dbo.ordvlev.prrowid], Description: "Modtagelseslinjens id i ILS." }
     lokation:                  { DataType: NVARCHAR(16), Source: [ils.dbo.ordvlev.lgrlok], Expr: "TRIM(lgrlok); tom værdi → NULL", Description: "Lokationen på lageret, hvor varen er lagt (ILS 'Lokation')." }
     fakturanummer:             { DataType: NVARCHAR(30), Source: [ils.dbo.ordvlev.faknr], Expr: "TRIM(faknr); tom værdi → NULL", Description: "Fakturanummeret, som det er tastet ved modtagelsen. Kan være fritekst." }

@@ -18,7 +18,6 @@ _PRODUCERS = ["fhir_sof_infrastructure", "fhir_server_aktivitetsresultat_dfm"]
 sof_observation_dfm = create_sof_dfm_asset(
     asset_name="sof_observation_dfm",
     config_key="observation_view",
-    checkpoint_resource="Observation",
     deps=_PRODUCERS,
 )
 
@@ -27,7 +26,6 @@ sof_observation_dfm = create_sof_dfm_asset(
 sof_observation_speciale_dfm = create_sof_dfm_asset(
     asset_name="sof_observation_speciale_dfm",
     config_key="observation_speciale_view",
-    checkpoint_resource="Observation_Speciale",
     deps=["fhir_sof_infrastructure", "sof_observation_dfm"],
 )
 

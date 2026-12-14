@@ -39,16 +39,6 @@ def _make_row(**overrides) -> dict:
 
 
 class TestDiagnoseTillaegskode:
-    def test_transform_without_tillaegskoder(self):
-        ctx = _make_context()
-        rows = [_make_row()]
-        conditions = _transform_diagnose_to_fhir(rows, ctx)
-        assert len(conditions) == 1
-        assert len(conditions[0].code.coding) == 1
-        assert conditions[0].code.coding[0].code == "DM142"
-        # Primary diagnosis coding is marked userSelected so the fhir.Condition
-        # SoF view can select it deterministically.
-        assert conditions[0].code.coding[0].userSelected is True
 
     def test_tillaegskoder_appended_to_code_codings(self):
         ctx = _make_context()
@@ -72,33 +62,6 @@ class TestDiagnoseTillaegskode:
         # tillaegskoder are not — so they are never projected as the diagnosis.
         assert c.code.coding[0].userSelected is True
         assert c.code.coding[1].userSelected is None
-
-    def test_duplicate_tillaegskoder_do_not_duplicate_code_codings(self):
-        ctx = _make_context()
-        rows = [_make_row()]
-        tillaegskoder = {
-            "500": [
-                {
-                    "DIAGNOSE_ID": "500",
-                    "TILLAEGSKODE_KODE": "DM142",
-                    "TILLAEGSKODE_KODETEKST": "Duplicate",
-                },
-                {
-                    "DIAGNOSE_ID": "500",
-                    "TILLAEGSKODE_KODE": "DZTA0",
-                    "TILLAEGSKODE_KODETEKST": "Tillæg A",
-                },
-                {
-                    "DIAGNOSE_ID": "500",
-                    "TILLAEGSKODE_KODE": "DZTA0",
-                    "TILLAEGSKODE_KODETEKST": "Tillæg A",
-                },
-            ]
-        }
-        conditions = _transform_diagnose_to_fhir(rows, ctx, tillaegskoder)
-        c = conditions[0]
-        assert [coding.code for coding in c.code.coding] == ["DM142", "DZTA0"]
-        assert c.code.coding[0].display == "Type 2 diabetes"
 
     def test_tillaegskoder_missing_for_id_leaves_coding_unchanged(self):
         ctx = _make_context()

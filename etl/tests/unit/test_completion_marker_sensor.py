@@ -7,21 +7,31 @@
 """Tests for the completion marker sensor.
 
 The datamart reader starts a load when the marker moves, so the sensor must
-write once per successful run and must not lose a run whose write failed.
+write once per successful run and must not lose a run whose write failed. The
+reader builds on dim.Dato, so the marker must not move before the midnight
+refresh of dim.Dato for the day the reader serves.
 """
 
 import logging
 from contextlib import contextmanager
+from datetime import datetime, timedelta
 from types import SimpleNamespace
 
 import dagster as dg
 import pytest
+from schedules.ifdb_dfm_schedules import DAILY_START_HOUR
 from sensors.completion_marker_sensor import evaluate
+from utils.business_time import DW_TIMEZONE
 
 pytestmark = pytest.mark.unit
 
 JOB = "ifdb_dfm_daily_job"
+DATO_JOB = "dim_dato_daily_job"
 MARKER = "basismodel_daily"
+
+_MIDNIGHT = datetime(2026, 11, 25, tzinfo=DW_TIMEZONE)
+_NEXT_MIDNIGHT = _MIDNIGHT + timedelta(days=1)
+_NIGHT_START = _MIDNIGHT.replace(hour=DAILY_START_HOUR)
 
 
 class FakeStaging:
@@ -57,6 +67,7 @@ class FakeContext:
     def __init__(self):
         self.cursor = None
         self.runs: list[tuple[str, float]] = []
+        self.dato_refreshes: list[datetime] = []
         self.log = logging.getLogger("test")
         self.instance = SimpleNamespace(get_run_records=self._latest_success)
 
@@ -65,8 +76,11 @@ class FakeContext:
 
     def _latest_success(self, filters, limit, order_by=None):
         """``runs`` is in creation order, which Dagster sorts by unless told otherwise."""
-        assert filters.job_name == JOB
         assert filters.statuses == [dg.DagsterRunStatus.SUCCESS]
+        if filters.job_name == DATO_JOB:
+            newest_first = sorted(self.dato_refreshes, reverse=True)
+            return [SimpleNamespace(start_time=start.timestamp()) for start in newest_first][:limit]
+        assert filters.job_name == JOB
         runs = list(reversed(self.runs))
         if order_by == "end_time":
             runs.sort(key=lambda run: run[1], reverse=True)
@@ -77,11 +91,59 @@ class FakeContext:
 
 
 def tick(context, db):
-    return evaluate(context, job_name=JOB, marker_name=MARKER, mssql=db)
+    return evaluate(
+        context,
+        job_name=JOB,
+        marker_name=MARKER,
+        dato_job_name=DATO_JOB,
+        night_start_hour=DAILY_START_HOUR,
+        mssql=db,
+    )
+
+
+@pytest.mark.parametrize(
+    ("run_ended", "dato_refreshes", "written"),
+    [
+        pytest.param(
+            _NIGHT_START + timedelta(minutes=50), [_MIDNIGHT], False, id="ended-before-midnight"
+        ),
+        pytest.param(
+            _NIGHT_START + timedelta(minutes=50),
+            [_MIDNIGHT, _NEXT_MIDNIGHT],
+            True,
+            id="ended-before-midnight-and-dato-refreshed-since",
+        ),
+        pytest.param(
+            _NEXT_MIDNIGHT + timedelta(minutes=30),
+            [_MIDNIGHT, _NEXT_MIDNIGHT],
+            True,
+            id="ended-after-midnight",
+        ),
+        pytest.param(
+            _NEXT_MIDNIGHT + timedelta(minutes=30),
+            [_MIDNIGHT],
+            False,
+            id="ended-after-midnight-without-the-night's-dato-refresh",
+        ),
+        pytest.param(_MIDNIGHT + timedelta(hours=11), [_MIDNIGHT], True, id="daytime-run"),
+        pytest.param(_MIDNIGHT + timedelta(hours=11), [], False, id="dato-never-refreshed"),
+    ],
+)
+def test_marker_waits_for_the_dato_refresh_of_the_day_the_reader_serves(
+    run_ended, dato_refreshes, written
+):
+    context, db = FakeContext(), FakeStaging()
+    context.runs.append(("run-1", run_ended.timestamp()))
+    context.dato_refreshes = dato_refreshes
+
+    assert isinstance(tick(context, db), dg.SkipReason)
+    assert (MARKER in db.rows) is written
+    assert context.cursor == ("run-1" if written else None)
 
 
 def test_marker_written_once_per_success_and_retried_after_a_failed_write():
     context, db = FakeContext(), FakeStaging()
+    context.dato_refreshes.append(datetime(2023, 11, 17, tzinfo=DW_TIMEZONE))
 
     assert isinstance(tick(context, db), dg.SkipReason)
     assert db.rows == {}

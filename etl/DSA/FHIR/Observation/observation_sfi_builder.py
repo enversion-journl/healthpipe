@@ -6,8 +6,6 @@
 
 """Per-SFI Observation builders for AKTIVITETSRESULTAT."""
 
-import logging
-import uuid
 from collections import Counter
 from datetime import date, datetime
 from typing import Any
@@ -38,7 +36,6 @@ from DSA.FHIR.Condition.condition_aktivitetsresultat_builder import (
 )
 from DSA.FHIR.Observation.observation_dict_builder import (
     FHIR_OBSERVATION_CATEGORY_SYSTEM,
-    _to_fhir_datetime_string,
 )
 from DSA.FHIR.Procedure.procedure_aktivitetsresultat_builder import (
     _append_procedure_routing_decision,
@@ -68,14 +65,15 @@ from DSA.FHIR.utils.ifdb.sfi_contract import infer_sfi_datatype
 from DSA.FHIR.utils.ifdb.sfi_extraction import SfiDatapoint, extract_sfi_datapoints
 from DSA.FHIR.utils.ifdb.transforms import (
     build_performer_dict,
-    parse_clob_datetime,
+    ifdb_datetime_to_fhir,
     to_fhir_instant,
 )
 from DSA.FHIR.utils.ifdb.transforms import is_true_flag as _is_true_flag
 from DSA.FHIR.utils.ifdb.transforms import normalize_oracle_id as _normalize_oracle_id
 from DSA.FHIR.utils.ifdb.transforms import source_deleted_to_int as _slettet_to_int
 from DSA.FHIR.utils.ifdb.value_mapping import SfiValueTypeMismatch, map_sfi_value_to_fhir
-from DSA.FHIR.utils.ifdb.xml_aktivitetsresultat import (
+from DSI.oracle.ifdb_xml.aktivitetsresultat_codec import RowDerivations
+from DSI.oracle.ifdb_xml.aktivitetsresultat_parser import (
     AktivitetskontekstRow,
     AktivitetsresultatRow,
 )
@@ -88,8 +86,7 @@ from utils.fhir.identifier_systems import (
     SYSTEM_IFDB_SFI,
 )
 from utils.fhir.is_deleted_extension import build_is_deleted_extension_dict
-
-_logger = logging.getLogger(__name__)
+from utils.fhir.resource_ids import new_resource_id
 
 
 def _build_sfi_observation_dict(
@@ -135,7 +132,7 @@ def _build_sfi_observation_dict(
     resource_id = (
         resolved.observation_id_sfi(parent_objekt_id_norm, dp.element_nummer)
         if resolved
-        else str(uuid.uuid4())
+        else new_resource_id()
     )
 
     obs: dict[str, Any] = {"resourceType": "Observation", "id": resource_id}
@@ -381,12 +378,23 @@ def _is_numeric_sfi_row(row: AktivitetsresultatRow) -> bool:
     return (datatype or "").strip().lower() in {"integer", "decimal", "quantity"}
 
 
-def _would_emit_numeric_sfi_observation(row: AktivitetsresultatRow) -> bool:
-    """True when datatype and value can produce a numeric Observation."""
-    if not _is_numeric_sfi_row(row):
+def _would_emit_numeric_sfi_observation(
+    row: AktivitetsresultatRow, derived: RowDerivations | None = None
+) -> bool:
+    """True when datatype and value can produce a numeric Observation.
+
+    ``derived`` carries the archive's stored numeric flag and datatype for the
+    row; without it they are computed here.
+    """
+    stored = derived[row] if derived is not None else None
+    if not (stored.is_numeric_sfi if stored is not None else _is_numeric_sfi_row(row)):
         return False
 
-    datatype = infer_sfi_datatype(row.element_type, row.element_vaerdi)
+    datatype = (
+        stored.sfi_datatype
+        if stored is not None
+        else infer_sfi_datatype(row.element_type, row.element_vaerdi)
+    )
     try:
         return (
             map_sfi_value_to_fhir(
@@ -409,8 +417,12 @@ def _build_sfi_observations_for_row(
     logger: Any,
     route_decision: RoutingDecision | None = None,
     numeric_values_only: bool = False,
+    derived: RowDerivations | None = None,
 ) -> list[tuple[str, dict]]:
-    """Build the per-SFI-element Observation dicts for one AKTIVITETSRESULTAT."""
+    """Build the per-SFI-element Observation dicts for one AKTIVITETSRESULTAT.
+
+    ``derived`` carries the archive's stored values for ``xml_rows``.
+    """
     if route_decision is None:
         route_decision = _resolve_row_target_resource(
             row_dict,
@@ -445,58 +457,10 @@ def _build_sfi_observations_for_row(
     is_deleted = deleted_int != 0
     status = "entered-in-error" if is_deleted else ("preliminary" if is_draft else "final")
 
-    start_str: str | None = None
-    end_str: str | None = None
+    start_str = ifdb_datetime_to_fhir(period_start)
+    end_str = ifdb_datetime_to_fhir(period_end)
 
-    if period_start:
-        try:
-            if isinstance(period_start, str):
-                parsed = parse_clob_datetime(period_start)
-                start_str = (
-                    _to_fhir_datetime_string(parsed)
-                    if parsed
-                    else _to_fhir_datetime_string(period_start)
-                )
-            else:
-                start_str = _to_fhir_datetime_string(period_start)
-        except Exception as exc:
-            _logger.warning(
-                "PERIOD_START parse failed for OBJEKT_ID=%s: %s",
-                objekt_id,
-                exc,
-            )
-    if period_end:
-        try:
-            if isinstance(period_end, str):
-                parsed_end = parse_clob_datetime(period_end)
-                end_str = (
-                    _to_fhir_datetime_string(parsed_end)
-                    if parsed_end
-                    else _to_fhir_datetime_string(period_end)
-                )
-            else:
-                end_str = _to_fhir_datetime_string(period_end)
-        except Exception as exc:
-            _logger.warning(
-                "PERIOD_END parse failed for OBJEKT_ID=%s: %s",
-                objekt_id,
-                exc,
-            )
-
-    issued_instant: str | None = None
-    if udfoert_tidspunkt:
-        try:
-            if isinstance(udfoert_tidspunkt, str):
-                parsed_issued = parse_clob_datetime(udfoert_tidspunkt)
-                issued_instant = to_fhir_instant(parsed_issued or udfoert_tidspunkt)
-            else:
-                issued_instant = to_fhir_instant(udfoert_tidspunkt)
-        except Exception as exc:
-            _logger.warning(
-                "UDFOERT_TIDSPUNKT parse failed for OBJEKT_ID=%s: %s",
-                objekt_id,
-                exc,
-            )
+    issued_instant = to_fhir_instant(udfoert_tidspunkt)
 
     observation_category = route_decision.observation_category
 
@@ -504,6 +468,7 @@ def _build_sfi_observations_for_row(
         xml_rows,
         model_name=str(model_name) if model_name else None,
         model_version=str(model_version) if model_version else None,
+        derived=derived,
     )
 
     results: list[tuple[str, dict]] = []
@@ -559,6 +524,25 @@ def _build_sfi_observations_for_row(
     return results
 
 
+def _row_derivations(
+    derived_by_index: list[RowDerivations | None] | None,
+    idx: int,
+    xml_rows: list[AktivitetsresultatRow] | None,
+) -> RowDerivations | None:
+    """The stored derivations for row ``idx``; None when there are no XML rows to look up."""
+    if derived_by_index is None or xml_rows is None:
+        return None
+    return derived_by_index[idx]
+
+
+def _row_has_value_bearing_xml(
+    xml_rows: list[AktivitetsresultatRow] | None, derived: RowDerivations | None
+) -> bool:
+    if derived is not None:
+        return derived.has_value_bearing_rows
+    return _has_value_bearing_xml_rows(xml_rows)
+
+
 def _build_sfi_observation_dicts_for_rows(
     rows: list[dict[str, Any]],
     parsed_data_by_index: list,
@@ -569,8 +553,13 @@ def _build_sfi_observation_dicts_for_rows(
     sfi_catalog_sink: dict[str, list[SfiElement]] | None = None,
     udf_lookup: dict[str, dict[str, Any]] | None = None,
     speciale_lookup: dict[str, list[dict[str, Any]]] | None = None,
+    derived_by_index: list[RowDerivations | None] | None = None,
 ) -> tuple[list[tuple[str, dict]], list[tuple[str, dict]], list[tuple[str, dict]], int]:
-    """Orchestrate per-row SFI Observation build + parallel Procedure/Condition emission."""
+    """Orchestrate per-row SFI Observation build + parallel Procedure/Condition emission.
+
+    ``derived_by_index`` holds the archive's stored derivations per row
+    (``None`` entries, or no list, mean they are computed here).
+    """
     routing_resolver = routing_resolver or _get_routing_resolver()
 
     all_observations: list[tuple[str, dict]] = []
@@ -588,13 +577,16 @@ def _build_sfi_observation_dicts_for_rows(
                 or not isinstance(xml_rows[0], AktivitetsresultatRow)
             ):
                 xml_rows = None
+            derived = _row_derivations(derived_by_index, idx, xml_rows)
 
             if sfi_catalog_sink is not None and xml_rows is not None:
                 model_name = row_dict.get("MODELLERINGSNAVN")
                 model_version = row_dict.get("MODELLERINGSVERSION")
                 mn = str(model_name) if model_name else None
                 mv = str(model_version) if model_version else None
-                dps = extract_sfi_datapoints(xml_rows, model_name=mn, model_version=mv)
+                dps = extract_sfi_datapoints(
+                    xml_rows, model_name=mn, model_version=mv, derived=derived
+                )
                 for dp in dps:
                     elem = sfi_datapoint_to_element(dp, model_name=mn)
                     add_sfi_catalog_element(sfi_catalog_sink, elem)
@@ -609,14 +601,15 @@ def _build_sfi_observation_dicts_for_rows(
                 xml_rows,
                 resolved,
                 xml_condition_dicts,
+                derived,
             )
             condition_dicts.extend(xml_condition_dicts)
 
             if is_procedure_row:
                 procedure_dicts.extend(
-                    build_aktivitetsresultat_procedure_dicts(row_dict, xml_rows, resolved)
+                    build_aktivitetsresultat_procedure_dicts(row_dict, xml_rows, resolved, derived)
                 )
-                if not _has_value_bearing_xml_rows(xml_rows):
+                if not _row_has_value_bearing_xml(xml_rows, derived):
                     _append_procedure_routing_decision(
                         routing_decision_sink,
                         row_dict,
@@ -630,7 +623,7 @@ def _build_sfi_observation_dicts_for_rows(
                     # two Condition resources.
                     cond_rid, cond = _build_aktivitetsresultat_condition_dict(row_dict, resolved)
                     condition_dicts.append((cond_rid, cond))
-                if not _has_value_bearing_xml_rows(xml_rows):
+                if not _row_has_value_bearing_xml(xml_rows, derived):
                     _append_condition_routing_decision(
                         routing_decision_sink,
                         row_dict,
@@ -663,6 +656,7 @@ def _build_sfi_observation_dicts_for_rows(
                 logger=logger,
                 route_decision=route_decision,
                 numeric_values_only=is_procedure_row or is_condition_row,
+                derived=derived,
             )
             udf_extensions = build_aktivitetsudfoerelse_extensions(
                 row_dict, udf_lookup, speciale_lookup
@@ -718,6 +712,7 @@ def _build_sfi_unified_dicts_for_rows(
     sfi_catalog_sink: dict[str, list[SfiElement]] | None = None,
     udf_lookup: dict[str, dict[str, Any]] | None = None,
     speciale_lookup: dict[str, list[dict[str, Any]]] | None = None,
+    derived_by_index: list[RowDerivations | None] | None = None,
 ) -> tuple[
     list[tuple[str, dict]],
     list[tuple[str, dict]],
@@ -725,7 +720,11 @@ def _build_sfi_unified_dicts_for_rows(
     list[tuple[str, dict]],
     int,
 ]:
-    """Build Obs/Proc/Cond and Q/QR side outputs from one parsed SFI chunk."""
+    """Build Obs/Proc/Cond and Q/QR side outputs from one parsed SFI chunk.
+
+    ``derived_by_index`` holds the archive's stored derivations per row
+    (``None`` entries, or no list, mean they are computed here).
+    """
     routing_resolver = routing_resolver or _get_routing_resolver()
     questionnaires_by_id = questionnaires_by_id if questionnaires_by_id is not None else {}
 
@@ -745,13 +744,16 @@ def _build_sfi_unified_dicts_for_rows(
                 or not isinstance(xml_rows[0], AktivitetsresultatRow)
             ):
                 xml_rows = None
+            derived = _row_derivations(derived_by_index, idx, xml_rows)
 
             if sfi_catalog_sink is not None and xml_rows is not None:
                 model_name = row_dict.get("MODELLERINGSNAVN")
                 model_version = row_dict.get("MODELLERINGSVERSION")
                 mn = str(model_name) if model_name else None
                 mv = str(model_version) if model_version else None
-                dps = extract_sfi_datapoints(xml_rows, model_name=mn, model_version=mv)
+                dps = extract_sfi_datapoints(
+                    xml_rows, model_name=mn, model_version=mv, derived=derived
+                )
                 for dp in dps:
                     elem = sfi_datapoint_to_element(dp, model_name=mn)
                     add_sfi_catalog_element(sfi_catalog_sink, elem)
@@ -766,14 +768,15 @@ def _build_sfi_unified_dicts_for_rows(
                 xml_rows,
                 resolved,
                 xml_condition_dicts,
+                derived,
             )
             condition_dicts.extend(xml_condition_dicts)
 
             if is_procedure_row:
                 procedure_dicts.extend(
-                    build_aktivitetsresultat_procedure_dicts(row_dict, xml_rows, resolved)
+                    build_aktivitetsresultat_procedure_dicts(row_dict, xml_rows, resolved, derived)
                 )
-                if not _has_value_bearing_xml_rows(xml_rows):
+                if not _row_has_value_bearing_xml(xml_rows, derived):
                     _append_procedure_routing_decision(
                         routing_decision_sink,
                         row_dict,
@@ -790,7 +793,7 @@ def _build_sfi_unified_dicts_for_rows(
                         resolved,
                     )
                     condition_dicts.append((cond_rid, cond))
-                if not _has_value_bearing_xml_rows(xml_rows):
+                if not _row_has_value_bearing_xml(xml_rows, derived):
                     _append_condition_routing_decision(
                         routing_decision_sink,
                         row_dict,
@@ -817,6 +820,7 @@ def _build_sfi_unified_dicts_for_rows(
                     logger=logger,
                     route_decision=route_decision,
                     numeric_values_only=is_procedure_row or is_condition_row,
+                    derived=derived,
                 )
                 numeric_values_only = is_procedure_row or is_condition_row
                 if numeric_values_only and xml_rows is not None:
@@ -844,14 +848,24 @@ def _build_sfi_unified_dicts_for_rows(
                             questionnaires_by_id=questionnaires_by_id,
                             dirty_questionnaire_ids=dirty_questionnaire_ids,
                             qr_dicts=qr_dicts,
+                            derived=derived,
                         )
                         continue
 
                     # Preserve rows that did not become numeric Observations.
                     qr_rows = [
-                        row for row in xml_rows if not _would_emit_numeric_sfi_observation(row)
+                        row
+                        for row in xml_rows
+                        if not _would_emit_numeric_sfi_observation(row, derived)
                     ]
-                    if any(_is_value_carrying_row(row) for row in qr_rows):
+                    if any(
+                        (
+                            derived[row].is_value_carrying
+                            if derived is not None
+                            else _is_value_carrying_row(row)
+                        )
+                        for row in qr_rows
+                    ):
                         _append_questionnaire_outputs_for_row(
                             row_dict=row_dict,
                             xml_rows=qr_rows,
@@ -860,6 +874,7 @@ def _build_sfi_unified_dicts_for_rows(
                             questionnaires_by_id=questionnaires_by_id,
                             dirty_questionnaire_ids=dirty_questionnaire_ids,
                             qr_dicts=qr_dicts,
+                            derived=derived,
                         )
 
                 _append_routing_decision(routing_decision_sink, row_dict, route_decision)
@@ -882,6 +897,7 @@ def _build_sfi_unified_dicts_for_rows(
                     questionnaires_by_id=questionnaires_by_id,
                     dirty_questionnaire_ids=dirty_questionnaire_ids,
                     qr_dicts=qr_dicts,
+                    derived=derived,
                 )
             else:
                 _append_routing_decision(routing_decision_sink, row_dict, route_decision)

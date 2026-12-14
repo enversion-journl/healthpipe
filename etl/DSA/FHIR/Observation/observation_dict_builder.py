@@ -6,27 +6,23 @@
 
 """Dict Observation builders for AKTIVITETSRESULTAT."""
 
-import logging
-import uuid
-from datetime import datetime
 from typing import Any
 
 from DSA.FHIR.Aktivitetsresultat.references import ResolvedRefLookup
 from DSA.FHIR.utils.code_normalization import is_sks_procedure_code, normalize_sks_coding_code
-from DSA.FHIR.utils.fhir_utils import fhir_datetime
 from DSA.FHIR.utils.ifdb.transforms import (
     build_performer_dict,
-    parse_clob_datetime,
+    ifdb_datetime_to_fhir,
     to_fhir_instant,
 )
 from DSA.FHIR.utils.ifdb.transforms import is_true_flag as _is_true_flag
 from DSA.FHIR.utils.ifdb.transforms import normalize_oracle_id as _normalize_oracle_id
 from DSA.FHIR.utils.ifdb.transforms import source_deleted_to_int as _slettet_to_int
-from DSA.FHIR.utils.ifdb.xml_aktivitetsresultat import (
+from DSA.FHIR.utils.ifdb.xml_parsing_workers import _XmlComponentData
+from DSI.oracle.ifdb_xml.aktivitetsresultat_parser import (
     AktivitetskontekstRow,
     AktivitetsresultatRow,
 )
-from DSA.FHIR.utils.ifdb.xml_parsing_workers import _XmlComponentData
 from utils.fhir.fhir_extensions import (
     EXTENSION_AKTIVITETSRESULTAT_SOURCE_META,
     EXTENSION_EPISODE_OF_CARE,
@@ -44,8 +40,7 @@ from utils.fhir.identifier_systems import (
     SYSTEM_SKS,
 )
 from utils.fhir.is_deleted_extension import build_is_deleted_extension_dict
-
-_date_parse_logger = logging.getLogger(__name__)
+from utils.fhir.resource_ids import new_resource_id
 
 FHIR_OBSERVATION_CATEGORY_SYSTEM = "http://terminology.hl7.org/CodeSystem/observation-category"
 
@@ -62,12 +57,6 @@ def _sks_observation_coding_dict(code: Any, display: Any | None = None) -> dict 
 
 
 IFDB_AKTIVITETTYPE_CATEGORY_SYSTEM = "urn:source:ifdb:aktivitettype_category"
-
-
-def _to_fhir_datetime_string(value: Any) -> str:
-    """Convert a date/datetime value to a FHIR-compliant datetime string."""
-    dt_or_str = fhir_datetime(value)
-    return dt_or_str.isoformat() if isinstance(dt_or_str, datetime) else str(dt_or_str)
 
 
 def _build_category_dict(aktivitettype_kode: str | None) -> list[dict]:
@@ -323,8 +312,7 @@ def _build_kontekst_extensions_dict(
         if adm_enhed_id:
             sub.append({"url": "administrativEnhedId", "valueString": adm_enhed_id})
         if tidspunkt:
-            ts_str = tidspunkt.isoformat() if hasattr(tidspunkt, "isoformat") else str(tidspunkt)
-            sub.append({"url": "tidspunkt", "valueString": ts_str})
+            sub.append({"url": "tidspunkt", "valueString": ifdb_datetime_to_fhir(tidspunkt)})
         if tidsstempel:
             sub.append({"url": "tidsstempel", "valueInteger": tidsstempel})
         parts.append({"url": f"{EXTENSION_XML_KONTEKST}#{prefix}", "extension": sub})
@@ -381,7 +369,7 @@ def _build_source_meta_dict(row_dict: dict[str, Any]) -> list[dict]:
     _add("udfoertAdmenhedNavn", row_dict.get("UDFOERT_ADMENHED_NAVN"))
     _add("udfoertAdmenhedOrgkode", row_dict.get("UDFOERT_ADMENHED_ORGKODE"))
     _add("udfoertAdmenhedSorcode", row_dict.get("UDFOERT_ADMENHED_SORCODE"))
-    _add("modtidspunkt", row_dict.get("MODTIDSPUNKT"))
+    _add("modtidspunkt", ifdb_datetime_to_fhir(row_dict.get("MODTIDSPUNKT")))
     _add("tilstedevaerselseId", row_dict.get("TILSTEDEVAERELSE_ID"))
     _add("udfoerelsesId", row_dict.get("UDFOERELSE_ID"))
     _add("hierarkiskPlacering", row_dict.get("HIERARKISK_PLACERING"))
@@ -436,45 +424,10 @@ def _build_observation_lossless_dict(
     is_deleted = deleted_int != 0
     status = "entered-in-error" if is_deleted else ("preliminary" if is_draft else "final")
 
-    start_str: str | None = None
-    end_str: str | None = None
+    start_str = ifdb_datetime_to_fhir(period_start)
+    end_str = ifdb_datetime_to_fhir(period_end)
 
-    if period_start:
-        try:
-            if isinstance(period_start, str):
-                parsed = parse_clob_datetime(period_start)
-                start_str = (
-                    _to_fhir_datetime_string(parsed)
-                    if parsed
-                    else _to_fhir_datetime_string(period_start)
-                )
-            else:
-                start_str = _to_fhir_datetime_string(period_start)
-        except Exception as exc:
-            _date_parse_logger.warning(
-                "PERIOD_START parse failed for OBJEKT_ID=%s: %s",
-                objekt_id,
-                exc,
-            )
-    if period_end:
-        try:
-            if isinstance(period_end, str):
-                parsed_end = parse_clob_datetime(period_end)
-                end_str = (
-                    _to_fhir_datetime_string(parsed_end)
-                    if parsed_end
-                    else _to_fhir_datetime_string(period_end)
-                )
-            else:
-                end_str = _to_fhir_datetime_string(period_end)
-        except Exception as exc:
-            _date_parse_logger.warning(
-                "PERIOD_END parse failed for OBJEKT_ID=%s: %s",
-                objekt_id,
-                exc,
-            )
-
-    resource_id = resolved.observation_id(objekt_id_norm) if resolved else str(uuid.uuid4())
+    resource_id = resolved.observation_id(objekt_id_norm) if resolved else new_resource_id()
 
     obs: dict[str, Any] = {"resourceType": "Observation", "id": resource_id}
 
@@ -529,21 +482,9 @@ def _build_observation_lossless_dict(
         obs["effectiveDateTime"] = start_str
 
     udfoert_tidspunkt = row_dict.get("UDFOERT_TIDSPUNKT")
-    if udfoert_tidspunkt:
-        try:
-            if isinstance(udfoert_tidspunkt, str):
-                parsed_issued = parse_clob_datetime(udfoert_tidspunkt)
-                instant = to_fhir_instant(parsed_issued or udfoert_tidspunkt)
-            else:
-                instant = to_fhir_instant(udfoert_tidspunkt)
-            if instant:
-                obs["issued"] = instant
-        except Exception as exc:
-            _date_parse_logger.warning(
-                "UDFOERT_TIDSPUNKT parse failed for OBJEKT_ID=%s: %s",
-                objekt_id,
-                exc,
-            )
+    instant = to_fhir_instant(udfoert_tidspunkt)
+    if instant:
+        obs["issued"] = instant
 
     extensions: list[dict] = [build_is_deleted_extension_dict(deleted_int)]
     if episode_id_norm:
@@ -636,26 +577,9 @@ def _build_observation_from_row_dict(
     is_deleted = deleted_int != 0
     status = "entered-in-error" if is_deleted else ("preliminary" if is_draft else "final")
 
-    effective_dt: str | None = None
-    if period_start:
-        try:
-            if isinstance(period_start, str):
-                parsed = parse_clob_datetime(period_start)
-                effective_dt = (
-                    _to_fhir_datetime_string(parsed)
-                    if parsed
-                    else _to_fhir_datetime_string(period_start)
-                )
-            else:
-                effective_dt = _to_fhir_datetime_string(period_start)
-        except Exception as exc:
-            _date_parse_logger.warning(
-                "PERIOD_START parse failed for OBJEKT_ID=%s: %s",
-                objekt_id,
-                exc,
-            )
+    effective_dt = ifdb_datetime_to_fhir(period_start)
 
-    resource_id = resolved.observation_id(objekt_id_norm) if resolved else str(uuid.uuid4())
+    resource_id = resolved.observation_id(objekt_id_norm) if resolved else new_resource_id()
 
     obs: dict[str, Any] = {"resourceType": "Observation", "id": resource_id}
 
@@ -708,21 +632,9 @@ def _build_observation_from_row_dict(
         obs["effectiveDateTime"] = effective_dt
 
     udfoert_tidspunkt = row_dict.get("UDFOERT_TIDSPUNKT")
-    if udfoert_tidspunkt:
-        try:
-            if isinstance(udfoert_tidspunkt, str):
-                parsed_issued = parse_clob_datetime(udfoert_tidspunkt)
-                instant = to_fhir_instant(parsed_issued or udfoert_tidspunkt)
-            else:
-                instant = to_fhir_instant(udfoert_tidspunkt)
-            if instant:
-                obs["issued"] = instant
-        except Exception as exc:
-            _date_parse_logger.warning(
-                "UDFOERT_TIDSPUNKT parse failed for OBJEKT_ID=%s: %s",
-                objekt_id,
-                exc,
-            )
+    instant = to_fhir_instant(udfoert_tidspunkt)
+    if instant:
+        obs["issued"] = instant
 
     extensions: list[dict] = [build_is_deleted_extension_dict(deleted_int)]
     if episode_id_norm:

@@ -33,17 +33,18 @@ def test_prod_detected_from_environment_name(monkeypatch, value):
     assert is_prod_environment() is True
 
 
-def test_prod_detected_from_staging_host(monkeypatch):
-    """The host check must not be lost when merging the two copies."""
+@pytest.mark.parametrize(
+    ("variable", "host"),
+    [
+        ("MSSQL_TARGET_STAGING_HOST", "mssql-prod.example.org"),
+        ("MSSQL_TARGET_DSO_HOST", "npdbaprod01.example.org"),
+    ],
+)
+def test_prod_detected_from_a_target_host(monkeypatch, variable, host):
     monkeypatch.setenv("DAGSTER_ENVIRONMENT", "dev")
-    monkeypatch.setenv("MSSQL_TARGET_STAGING_HOST", "mssql-prod.example.org")
+    monkeypatch.setenv(variable, host)
     assert is_prod_environment() is True
-    assert "MSSQL_TARGET_STAGING_HOST" in prod_environment_reason()
-
-
-def test_prod_detected_from_dso_host(monkeypatch):
-    monkeypatch.setenv("MSSQL_TARGET_DSO_HOST", "npdbaprod01.example.org")
-    assert is_prod_environment() is True
+    assert variable in prod_environment_reason()
 
 
 def test_dev_environment_with_dev_hosts_is_not_prod(monkeypatch):

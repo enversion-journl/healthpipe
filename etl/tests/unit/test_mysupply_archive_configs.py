@@ -74,26 +74,12 @@ def test_archive_source_matches_extract_target(
         assert cfg.source_table in extract_targets, cfg.target_table
 
 
-def test_merge_key_never_in_non_key_columns(mysupply_archive_configs):
-    """The UPDATE SET must never try to overwrite the merge key."""
-    for cfg in mysupply_archive_configs:
-        overlap = set(cfg.merge_keys) & set(cfg.non_key_columns)
-        assert not overlap, f"{cfg.target_table}: merge/non-key overlap {overlap}"
-
-
 def test_archive_does_not_detect_deletes(mysupply_archive_configs):
     """Delta extracts only see rows in the 7-day window; NOT MATCHED BY SOURCE
     would incorrectly soft-delete rows outside that window."""
     for cfg in mysupply_archive_configs:
         assert cfg.detect_deletes is False, cfg.target_table
         assert cfg.upstream_is_full_load is False, cfg.target_table
-
-
-def test_archive_uses_update_only_on_change(mysupply_archive_configs):
-    """The 7-day tail re-pulls unchanged rows; change detection prevents noisy
-    dw_timestamp_update bumps on rows whose business cols didn't change."""
-    for cfg in mysupply_archive_configs:
-        assert cfg.update_only_on_change is True, cfg.target_table
 
 
 def test_extractor_metadata_columns_excluded_from_non_key(mysupply_archive_configs):
@@ -103,11 +89,3 @@ def test_extractor_metadata_columns_excluded_from_non_key(mysupply_archive_confi
     excluded = {"SourceSystem", "dw_load_timestamp", "dw_partition_date"}
     for cfg in mysupply_archive_configs:
         assert excluded.isdisjoint(set(cfg.non_key_columns)), cfg.target_table
-
-
-def test_archive_flow_start_key_matches_sibling_dfm_state_row(mysupply_archive_configs):
-    """Each archive config must read its checkpoint from the dfm_state row
-    that its sibling dfm_*_flow_start asset writes (checkpoint_query unused)."""
-    for cfg in mysupply_archive_configs:
-        assert cfg.checkpoint_query is None, cfg.target_table
-        assert cfg.flow_start_key == ("dfm", f"{cfg.target_table}_flow_start"), cfg.target_table

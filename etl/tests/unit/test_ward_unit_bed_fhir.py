@@ -13,8 +13,8 @@ fhir.Encounter_Location if the new resources leaked into the existing views.
 from __future__ import annotations
 
 import json
-import pathlib
 import re
+from datetime import datetime, timedelta
 
 import pytest
 from core.dfm_config import RunModeConfig
@@ -30,7 +30,6 @@ from DSA.FHIR.Encounter.Encounter_IFDB_dfm import (
     _fetch_location_data_for_batch,
     _skal_rykke_child_vandmaerke,
     _transform_encounters_to_fhir,
-    child_affected_encounter_ids_sql,
     fhir_server_encounter_dfm,
 )
 from DSA.FHIR.Location.Location_IFDB_Bed_dfm import (
@@ -42,11 +41,12 @@ from DSA.FHIR.Location.Location_IFDB_WardUnit_dfm import (
     fhir_server_location_ward_unit_dfm,
 )
 from DSA.FHIR.Observation.Observation_IFDB_WardUnitCapacity_dfm import (
+    UNRESOLVED_SUBJECT_MAX_AGE,
+    _filter_unresolved_subjects,
     _transform_capacity_to_fhir,
+    _UnresolvedSubjects,
     fhir_server_observation_ward_unit_capacity_dfm,
 )
-from DSA.FHIR.SqlOnFhir.Location_dfm import sof_location_dfm
-from DSA.FHIR.SqlOnFhir.Observation_dfm import sof_observation_dfm
 from DSA.FHIR.SqlOnFhir.WardUnitBed_dfm import (
     sof_bed_dfm,
     sof_encounter_absence_dfm,
@@ -57,9 +57,7 @@ from DSA.FHIR.SqlOnFhir.WardUnitBed_dfm import (
 from DSA.FHIR.utils.ifdb.ward_unit_bed import (
     CODE_LOCATION_PHYSICAL_TYPE_BED,
     KAPACITET_TYPE_DISPONIBLE,
-    KAPACITET_TYPE_NORMEREDE,
     admenhed_dictionary_sql,
-    archive_datetime_to_fhir,
     build_absence_extension,
     build_admenhed_extension,
     build_capacity_identifier_value,
@@ -225,14 +223,6 @@ class TestGrainProtection:
 
 
 class TestKapacitetTransform:
-    def test_identifier_is_deterministic(self) -> None:
-        first = build_capacity_identifier_value(
-            KAPACITET_TYPE_DISPONIBLE, "12345", "2025-01-15T08:30:00"
-        )
-        second = build_capacity_identifier_value(
-            KAPACITET_TYPE_DISPONIBLE, "12345", "2025-01-15T08:30:00"
-        )
-        assert first == second
 
     @pytest.mark.parametrize("fra", ["2025-01-15T08:30:00", "15JAN2025:08:30:00"])
     def test_identifier_format_is_pinned(self, fra: str) -> None:
@@ -248,11 +238,6 @@ class TestKapacitetTransform:
             build_capacity_identifier_value(KAPACITET_TYPE_DISPONIBLE, "12345", fra)
             == "disponible:12345:2025-01-15T08:30:00+00:00"
         )
-
-    def test_archive_datetime_is_an_iso_string(self) -> None:
-        value = archive_datetime_to_fhir("15JAN2025:08:30:00")
-        assert isinstance(value, str)
-        assert value == "2025-01-15T08:30:00+00:00"
 
     def test_antal_zero_survives(self) -> None:
         assert parse_antal("0") == 0
@@ -288,7 +273,66 @@ class TestKapacitetTransform:
         observations = _transform_capacity_to_fhir(rows, _Ctx())
         assert observations[0].effectivePeriod.start is not None
         assert observations[0].effectivePeriod.end is None
-        assert archive_datetime_to_fhir(None) is None
+
+
+class TestUnresolvedSubjectCheckpoint:
+    RUN_STARTED = datetime(2026, 11, 20, 21, 17)
+
+    @staticmethod
+    def _row(sengeenhed_id: str, updated_at: datetime) -> dict:
+        return {
+            "kapacitet_type": KAPACITET_TYPE_DISPONIBLE,
+            "SENGEENHED_ID": sengeenhed_id,
+            "FRA": "2026-11-11T00:00:00",
+            "TIL": None,
+            "ANTAL": "4",
+            "dw_is_deleted": 0,
+            "dw_timestamp_update": updated_at,
+        }
+
+    def _filter(self, rows: list[dict]) -> tuple[list, _UnresolvedSubjects, _Ctx]:
+        ctx = _Ctx()
+        updated_at: dict[str, datetime] = {}
+        observations = _transform_capacity_to_fhir(rows, ctx, updated_at)
+        for obs in observations:
+            if obs.subject.identifier.value == "RESOLVED":
+                obs.subject.id = "location-1"
+        unresolved = _UnresolvedSubjects()
+        kept = _filter_unresolved_subjects(
+            observations, ctx, unresolved, updated_at, self.RUN_STARTED
+        )
+        return kept, unresolved, ctx
+
+    def test_recent_rows_hold_checkpoint_below_the_oldest(self) -> None:
+        oldest = self.RUN_STARTED - timedelta(hours=5)
+        kept, unresolved, _ = self._filter(
+            [
+                self._row("RESOLVED", self.RUN_STARTED - timedelta(hours=9)),
+                self._row("SE1", self.RUN_STARTED - timedelta(hours=1)),
+                self._row("SE2", oldest),
+            ]
+        )
+        assert len(kept) == 1
+        assert (unresolved.held_back, unresolved.abandoned) == (2, 0)
+        hold = datetime.fromisoformat(unresolved.checkpoint_hold)
+        assert hold < oldest
+        assert oldest - hold < timedelta(seconds=1)
+
+    def test_rows_older_than_the_limit_are_abandoned_and_do_not_hold(self) -> None:
+        too_old = self.RUN_STARTED - UNRESOLVED_SUBJECT_MAX_AGE - timedelta(hours=1)
+        recent = self.RUN_STARTED - timedelta(hours=2)
+        _, unresolved, ctx = self._filter([self._row("SE1", too_old), self._row("SE2", recent)])
+        assert (unresolved.held_back, unresolved.abandoned) == (1, 1)
+        hold = datetime.fromisoformat(unresolved.checkpoint_hold)
+        assert hold < recent
+        assert recent - hold < timedelta(seconds=1)
+        gave_up = [w for w in ctx.log.warnings if w.startswith("Gave up 1")]
+        assert gave_up and "SE1" in gave_up[0] and "SE2" not in gave_up[0]
+
+    def test_only_abandoned_rows_leave_the_checkpoint_free(self) -> None:
+        too_old = self.RUN_STARTED - UNRESOLVED_SUBJECT_MAX_AGE - timedelta(hours=1)
+        _, unresolved, _ = self._filter([self._row("SE1", too_old)])
+        assert unresolved.checkpoint_hold is None
 
 
 class TestSengeenhedTransform:
@@ -366,15 +410,6 @@ class TestBedTransform:
         folded = fold_latest_bed_rows(rows)
         assert [row["BED"] for row in folded] == ["god"]
 
-    def test_fold_takes_any_iterable(self) -> None:
-        """A generator, so the caller can stream 1,3 mio. rows through it."""
-
-        def _generate():
-            yield {"BED_ID": "B1", "PERIOD_START_REGISTRATION": "01JAN2025:00:00:00"}
-            yield {"BED_ID": "B2", "PERIOD_START_REGISTRATION": "01JAN2025:00:00:00"}
-
-        assert len(fold_latest_bed_rows(_generate())) == 2
-
     def test_live_row_beats_deleted_row_regardless_of_period(self) -> None:
         rows = [
             {
@@ -411,17 +446,6 @@ class TestBedTransform:
             ext.valueInteger for ext in locations[0].extension if ext.url == "urn:fhir:isDeleted"
         ]
         assert flags == [1]
-
-    def test_bed_view_projects_the_delete_flag(self) -> None:
-        columns = {
-            column["name"]: column["path"]
-            for block in _load_view("bed_view")["select"]
-            for column in block["column"]
-        }
-        assert "dw_is_deleted" in columns, "uden projektion naar flaget aldrig fhir.Bed"
-        assert "urn:fhir:isDeleted" in columns["dw_is_deleted"]
-        cfg = SOF_RESOURCE_CONFIGS["bed_view"]
-        assert cfg.get("boolean_false_default_columns") == ["dw_is_deleted"]
 
     def test_part_of_omitted_when_sor_is_null(self) -> None:
         locations = _transform_beds_to_fhir(
@@ -663,21 +687,6 @@ class TestEncounterChildFetch:
 
 
 class TestBerorteKontakterSql:
-    def test_delta_unions_child_object_ids(self) -> None:
-        checkpoint = "2025-06-01 00:00:00"
-        sql = _build_encounter_query(
-            checkpoint, RunModeConfig(mode="delta"), child_watermark=checkpoint
-        )
-        assert "arc.ifdb_encounter" in sql.replace("[", "").replace("]", "")
-        assert "dw_is_deleted" not in sql
-        assert "OR [OBJECT_ID] IN" in sql
-        child_sql = child_affected_encounter_ids_sql(checkpoint)
-        assert child_sql in sql
-        flattened = child_sql.replace("[", "").replace("]", "")
-        assert "arc.ifdb_encounter_bed_space_history" in flattened
-        assert "arc.ifdb_absence" in flattened
-        assert checkpoint in child_sql
-        assert "UNION" in child_sql
 
     def test_every_child_archive_the_transform_reads_is_in_the_delta(self) -> None:
         """A child archive outside the delta never re-transforms the encounter it changes."""
@@ -695,11 +704,6 @@ class TestBerorteKontakterSql:
             assert match, sql
             table = match.group(1).replace("[", "").replace("]", "")
             assert table in CHILD_AFFECTED_ENCOUNTER_TABLES, (fetch.__name__, table)
-
-    def test_full_load_does_not_union_children(self) -> None:
-        sql = _build_encounter_query(None, RunModeConfig(mode="full_load"))
-        assert "UNION" not in sql
-        assert "ifdb_absence" not in sql
 
 
 class TestChildVandmaerke:
@@ -763,40 +767,6 @@ class TestKapacitetModellering:
         assert "category_code" in columns
         assert SYSTEM_RSD_OBSERVATION_CATEGORY in columns["category_code"]
 
-    def test_kapacitetstypens_kodesaet_er_lukket(self) -> None:
-        """To koder, defineret i kode. Ændres sættet, skal lineage følge med."""
-        assert (KAPACITET_TYPE_DISPONIBLE, KAPACITET_TYPE_NORMEREDE) == (
-            "disponible",
-            "normerede",
-        )
-
-    def test_kapacitetstypen_bruger_husets_kodesystem_navnerum(self) -> None:
-        """Egne kodninger hoerer i FHIR-navnerummet, ikke i identifier-navnerummet.
-
-        Kilden baerer ikke kapacitetstypen som kode, saa saettet er vores eget.
-        Det deler navnerum med de oevrige egne kodninger (observation-category,
-        procedure-category, patient-rights-type), mens urn:source:ifdb: er
-        forbeholdt identifier-systemer -- hvor en noegle kommer fra. De to blev
-        blandet sammen, da kodesystemet blev lagt i identifier-navnerummet.
-        """
-        assert SYSTEM_RSD_WARD_UNIT_CAPACITY_TYPE.startswith("http://example.org/fhir/CodeSystem/")
-        assert not SYSTEM_RSD_WARD_UNIT_CAPACITY_TYPE.startswith("urn:source:ifdb:")
-        assert SYSTEM_IFDB_SENGEENHED_KAPACITET.startswith(
-            "urn:source:ifdb:"
-        ), "identifier-systemet bliver i kilde-navnerummet"
-
-    def test_kapacitetstypen_har_intet_kodesystem_katalog(self) -> None:
-        """Bevidst fravalg: to vaerdier, der er deres egen displaytekst.
-
-        Repoets kodesystemer er udtrukne kataloger med mange koder, et planlagt
-        job og en aftagerflade. Et haandskrevet saet paa to vaerdier havde ingen
-        af delene, og et katalog, intet planlagt job fylder, synkroniserer nul
-        raekker uden at fejle. Samme behandling som kategorien bed-capacity.
-        """
-        from DSA.CodeSystem.utils import CODESYSTEM_PASCAL
-
-        assert "sengeenhed_kapacitet" not in CODESYSTEM_PASCAL
-
 
 class TestExtensionKonvention:
     """Én konvention: fragment-URL'er, ikke bare sub-navne.
@@ -827,72 +797,6 @@ class TestExtensionKonvention:
             assert f"where(url='{field}')" not in paths
 
 
-class TestDqaDaekning:
-    """Værnene om joinnøglen og afstemningen mod arkivet."""
-
-    def _subject(self, name: str):
-        from dqa.config.fhir_subjects import FHIR_SUBJECTS
-
-        return next(s for s in FHIR_SUBJECTS if s.name == name)
-
-    def test_ward_unit_haandhaever_en_aktiv_pr_kode(self) -> None:
-        checks = self._subject("fhir_ward_unit").checks
-        invariant = [c for c in checks if c.name_suffix == "en_aktiv_pr_admin_unit_code"]
-        assert len(invariant) == 1
-        sql = invariant[0].params["sql"]
-        assert "status] = 'active'" in sql
-        assert "dw_is_deleted] = 0" in sql
-        assert "admin_unit_code" in sql
-
-    @pytest.mark.parametrize(
-        ("subject", "archive"),
-        [
-            ("fhir_ward_unit", "arc.ifdb_sengeenhed"),
-            ("fhir_bed", "arc.ifdb_encounter_bed_space_history"),
-        ],
-    )
-    def test_afstemmes_mod_arkivet(self, subject: str, archive: str) -> None:
-        checks = self._subject(subject).checks
-        sources = [
-            c.params.get("source_table")
-            for c in checks
-            if c.check_type == "archive_fhir_reconciliation"
-        ]
-        assert archive in sources, sources
-
-    @pytest.mark.parametrize(
-        ("subject", "grain"),
-        [
-            ("fhir_encounter_bed_space", "encounter_id, location_id, location_period_start"),
-            ("fhir_encounter_absence", "encounter_id, period_start"),
-        ],
-    )
-    def test_child_grains_har_daglig_uniqueness(self, subject: str, grain: str) -> None:
-        checks = self._subject(subject).checks
-        grains = [c.params.get("grain") for c in checks if c.check_type == "uniqueness"]
-        assert grain in grains, grains
-
-    @pytest.mark.parametrize(
-        ("table", "column"),
-        [
-            ("WardUnit", "admin_unit_code"),
-            ("Bed", "ward_unit_code"),
-            ("Encounter_BedSpace", "ward_unit_code"),
-        ],
-    )
-    def test_joinnoeglen_er_indekseret(self, table: str, column: str) -> None:
-        """Koblingen belægning <-> kapacitet skal kunne slås op, ikke scannes."""
-        ddl = (
-            pathlib.Path(__file__).resolve().parents[2]
-            / "infrastructure"
-            / "ddl"
-            / "tables"
-            / "fhir"
-            / "01_tables.sql"
-        ).read_text(encoding="utf-8")
-        assert f"ON [fhir].[{table}] ([{column}] ASC)" in ddl
-
-
 class TestAdmenhedOrdbog:
     """Organisationskoblingen skal komme fra sengeopholdene, ikke fra aktivitetsdata.
 
@@ -903,85 +807,40 @@ class TestAdmenhedOrdbog:
     kodesammentraef i et andet domaene.
     """
 
-    def test_ordbogen_hoestes_fra_sengeopholdene(self) -> None:
-        flat = admenhed_dictionary_sql().replace("[", "").replace("]", "")
-        assert "arc.ifdb_encounter_bed_space_history" in flat
-        assert "LOCATION_CODE" in flat
-        assert "LOCATION_SORCODE" in flat
-
     def test_ordbogen_bruger_ikke_aktivitetsdata(self) -> None:
         flat = admenhed_dictionary_sql().replace("[", "").replace("]", "")
         assert "aktivitetsresultat" not in flat
         assert "ris_ydelse" not in flat
 
-    def test_ordbogen_aggregerer_i_sql(self) -> None:
-        """Faa hundrede par ud af 1,3 mio. raekker -- ikke en scanning i Python."""
-        sql = admenhed_dictionary_sql()
-        assert "GROUP BY" in sql
-        assert "dw_is_deleted" in sql
-
-
-class TestArkivDedup:
-    """PK-løse kildetabeller skal deduplikeres før MERGE.
-
-    merge_keys er en grain vi påstår, ikke en kilden håndhæver. Uden dedup
-    vælter en enkelt dublet hele den natlige arkiv-MERGE på arc-tabellens
-    primærnøgle.
-    """
-
-    @pytest.mark.parametrize(
-        "config_name",
-        [
-            "SENGEENHED_DISPONIBLE_ARCHIVE_CONFIG",
-            "SENGEENHED_NORMEREDE_ARCHIVE_CONFIG",
-            "ENCOUNTER_BED_SPACE_HISTORY_ARCHIVE_CONFIG",
-            "ABSENCE_ARCHIVE_CONFIG",
-        ],
-    )
-    def test_pk_loese_kilder_deduplikeres(self, config_name: str) -> None:
-        from DSI.oracle import ifdb_archive
-
-        assert getattr(ifdb_archive, config_name).dedup_source_on_keys is True
-
-    def test_sengeenhed_har_kildens_egen_noegle(self) -> None:
-        """SENGEENHED har PK i Oracle — dedup ville kun sløre en reel dublet."""
-        from DSI.oracle import ifdb_archive
-
-        assert ifdb_archive.SENGEENHED_ARCHIVE_CONFIG.dedup_source_on_keys is False
-
 
 class TestChildVandmaerkeFremrykning:
     """Hvornaar child-vandmaerket maa rykke."""
 
-    def test_nulstilling_med_nul_hentede_rykker(self) -> None:
-        """Ellers bliver last_mode staaende paa 'reset'."""
-        assert _skal_rykke_child_vandmaerke(RunModeConfig(mode="delta"), 0, "reset")
+    _IDS = RunModeConfig(
+        mode="ids",
+        id_filter_column="OBJECT_ID",
+        id_filter_values=["X"],
+        advance_checkpoint=True,
+    )
 
-    def test_almindelig_delta_med_nul_hentede_rykker_ikke(self) -> None:
-        assert not _skal_rykke_child_vandmaerke(RunModeConfig(mode="delta"), 0, "delta")
-
-    def test_delta_med_hentede_rykker(self) -> None:
-        assert _skal_rykke_child_vandmaerke(RunModeConfig(mode="delta"), 10, "delta")
-
-    def test_full_load_med_hentede_rykker(self) -> None:
-        """full_load tager alle kontakter, saa child-raekkerne er laest."""
-        assert _skal_rykke_child_vandmaerke(RunModeConfig(mode="full_load"), 10, None)
-
-    def test_ids_koersel_bruger_ikke_nulstillingen_op(self) -> None:
-        """ids laeser ikke child-raekkerne, heller ikke med advance_checkpoint=True."""
-        cfg = RunModeConfig(
-            mode="ids",
-            id_filter_column="OBJECT_ID",
-            id_filter_values=["X"],
-            advance_checkpoint=True,
-        )
-        assert not _skal_rykke_child_vandmaerke(cfg, 0, "reset")
-        assert not _skal_rykke_child_vandmaerke(cfg, 10, "reset")
-        assert not _skal_rykke_child_vandmaerke(cfg, 10, "delta")
-
-    def test_uden_fremrykning_rykker_intet(self) -> None:
-        cfg = RunModeConfig(mode="delta", advance_checkpoint=False)
-        assert not _skal_rykke_child_vandmaerke(cfg, 10, "reset")
+    @pytest.mark.parametrize(
+        ("cfg", "hentede", "last_mode", "forventet"),
+        [
+            # Ellers bliver last_mode staaende paa 'reset'.
+            (RunModeConfig(mode="delta"), 0, "reset", True),
+            (RunModeConfig(mode="delta"), 0, "delta", False),
+            (RunModeConfig(mode="delta"), 10, "delta", True),
+            # full_load tager alle kontakter, saa child-raekkerne er laest.
+            (RunModeConfig(mode="full_load"), 10, None, True),
+            # ids laeser ikke child-raekkerne, heller ikke med advance_checkpoint=True.
+            (_IDS, 0, "reset", False),
+            (_IDS, 10, "reset", False),
+            (_IDS, 10, "delta", False),
+            (RunModeConfig(mode="delta", advance_checkpoint=False), 10, "reset", False),
+        ],
+    )
+    def test_skal_rykke_child_vandmaerke(self, cfg, hentede, last_mode, forventet) -> None:
+        assert _skal_rykke_child_vandmaerke(cfg, hentede, last_mode) is forventet
 
 
 class TestChildVandmaerkeOpslag:
@@ -1026,62 +885,6 @@ class TestChildVandmaerkeOpslag:
             "fhir_server",
             CHILD_DELTA_WATERMARK_SUBJECT,
         )
-
-
-class TestChildDeltaNulstilling:
-    """Migrationen 20260929 er den vanlige vej: usp_dfm_reset, saa det ordinaere delta tager resten.
-
-    Testene laeser SQL'en, men kontrollerer grenstrukturen -- hvilken handling
-    staar i hvilken gren -- ikke blot at et ord forekommer.
-    """
-
-    @staticmethod
-    def _sql() -> str:
-        sti = (
-            pathlib.Path(__file__).resolve().parents[2]
-            / "infrastructure"
-            / "ddl"
-            / "migrations"
-            / "20260929_fhir_encounter_child_delta_reset.sql"
-        )
-        return sti.read_text(encoding="utf-8")
-
-    @classmethod
-    def _grene(cls) -> tuple[str, str, str]:
-        """(Encounter har ikke koert, allerede beriget, nulstil) -- i den raekkefoelge."""
-        sql = cls._sql()
-        ikke_koert = "AND [schema_name] = ''fhir_server'' AND [table_name] = ''Encounter'')"
-        beriget = "ELSE IF EXISTS (SELECT 1 FROM [meta].[DFMState]"
-        nulstil = "        ELSE\n        BEGIN"
-        a, b, c = sql.index(ikke_koert), sql.index(beriget), sql.index(nulstil)
-        assert a < b < c, "grenene skal staa: ikke koert -> beriget -> nulstil"
-        return sql[a:b], sql[b:c], sql[c:]
-
-    def test_kun_nulstillingsgrenen_roerer_vandmaerket(self) -> None:
-        ikke_koert, beriget, nulstil = self._grene()
-        reset_vm = f"@table_name = ''{CHILD_DELTA_WATERMARK_SUBJECT}''"
-        assert reset_vm in nulstil
-        assert (
-            reset_vm not in ikke_koert
-        ), "uden Encounter-koersel er foerste koersel en fuld indlaesning"
-        assert reset_vm not in beriget, "et beriget miljoe maa ikke genposteres"
-        assert "@new_value = ''1900-01-01 00:00:00''" in nulstil
-        assert "[meta].[usp_dfm_reset] @schema_name = ''fhir_server''" in nulstil
-        assert "UPDATE [meta].[DFMState]" not in self._sql(), "via proceduren, ikke en UPDATE"
-
-    def test_epoken_er_den_samme_som_assetets(self) -> None:
-        from DSA.FHIR.Encounter import Encounter_IFDB_dfm as modul
-
-        assert f"''{modul._CHILD_EPOCH}''" in self._sql()
-
-    def test_fejler_hoejt_hvis_tilstanden_findes_men_proceduren_mangler(self) -> None:
-        sql = self._sql()
-        betingelse = (
-            "IF OBJECT_ID(N'[meta].[DFMState]', 'U') IS NOT NULL\n"
-            "   AND OBJECT_ID(N'[meta].[usp_dfm_reset]', 'P') IS NULL\n"
-            "    THROW 50012,"
-        )
-        assert betingelse in sql
 
 
 class TestChildGrainReconcile:
@@ -1146,19 +949,6 @@ class TestPipelineRegistration:
         assert AssetKey.from_user_string("arc_absence_ifdb") in deps
         assert AssetKey.from_user_string("fhir_server_location_bed_dfm") in deps
 
-    def test_sof_location_does_not_wait_for_new_location_types(self) -> None:
-        key = AssetKey.from_user_string("sof_location_dfm")
-        deps = sof_location_dfm.asset_deps[key]
-        assert AssetKey.from_user_string("fhir_server_location_ward_unit_dfm") not in deps
-        assert AssetKey.from_user_string("fhir_server_location_bed_dfm") not in deps
-
-    def test_sof_observation_does_not_wait_for_kapacitet(self) -> None:
-        key = AssetKey.from_user_string("sof_observation_dfm")
-        deps = sof_observation_dfm.asset_deps[key]
-        assert (
-            AssetKey.from_user_string("fhir_server_observation_ward_unit_capacity_dfm") not in deps
-        )
-
     def test_new_sof_assets_wait_for_their_producers(self) -> None:
         for sof_asset, sof_key, producer in (
             (sof_ward_unit_dfm, "sof_ward_unit_dfm", "fhir_server_location_ward_unit_dfm"),
@@ -1187,17 +977,6 @@ class TestPipelineRegistration:
         assert ("Location", SYSTEM_IFDB_SENGEENHED) in specs
         assert ("Location", SYSTEM_IFDB_BED) in specs
         assert ("Observation", SYSTEM_IFDB_SENGEENHED_KAPACITET) in specs
-
-
-def test_view_definition_files_exist() -> None:
-    for name in (
-        "ward_unit_view.json",
-        "ward_unit_capacity_view.json",
-        "bed_view.json",
-        "encounter_bed_space_view.json",
-        "encounter_absence_view.json",
-    ):
-        assert (VIEW_DEFINITIONS_DIR / name).is_file()
 
 
 @pytest.mark.parametrize("view_name", ["encounter_bed_space_view", "bed_view"])

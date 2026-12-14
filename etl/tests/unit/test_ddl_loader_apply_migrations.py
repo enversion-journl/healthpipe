@@ -99,36 +99,21 @@ def test_empty_database_is_baselined_without_running_the_sql(
     assert result == {"20260101_add_column.sql": "baselined"}
 
 
-def test_database_with_tables_but_no_tracker_still_migrates(
-    mssql_resource, cursor_mock, migrations_dir
+@pytest.mark.parametrize(
+    ("user_tables", "applied_rows"),
+    [
+        # A pre-tracker deployment: real schema, empty MigrationHistory. Baselining
+        # this would permanently skip every migration it has not had yet.
+        pytest.param(42, 0, id="tables-without-tracker"),
+        pytest.param(42, 180, id="tables-with-applied-migrations"),
+        # Odd state (tables dropped, tracker kept). The safe direction is to migrate.
+        pytest.param(0, 5, id="tracker-rows-without-tables"),
+    ],
+)
+def test_a_database_that_is_not_empty_still_migrates(
+    mssql_resource, cursor_mock, migrations_dir, user_tables, applied_rows
 ):
-    # A pre-tracker deployment: real schema, empty MigrationHistory. Baselining
-    # this would permanently skip every migration it has not had yet.
-    _shape(cursor_mock, user_tables=42, applied_rows=0)
-
-    apply_migrations(mssql_resource, "migrations")
-
-    assert _migration_sql_was_executed(
-        cursor_mock
-    ), "an existing database must run its pending migrations, even though its tracker is empty"
-
-
-def test_database_with_applied_migrations_still_migrates(
-    mssql_resource, cursor_mock, migrations_dir
-):
-    _shape(cursor_mock, user_tables=42, applied_rows=180)
-
-    apply_migrations(mssql_resource, "migrations")
-
-    assert _migration_sql_was_executed(cursor_mock)
-
-
-def test_tracker_rows_without_tables_is_not_treated_as_fresh(
-    mssql_resource, cursor_mock, migrations_dir
-):
-    # Odd state (tables dropped, tracker kept). Refuse to baseline: the safe
-    # direction is to migrate.
-    _shape(cursor_mock, user_tables=0, applied_rows=5)
+    _shape(cursor_mock, user_tables=user_tables, applied_rows=applied_rows)
 
     apply_migrations(mssql_resource, "migrations")
 

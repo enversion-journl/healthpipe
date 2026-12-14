@@ -12,7 +12,8 @@ to the same Dagster instance without asset/job name collisions.
 
 Usage:
     Set the DAGSTER_BRANCH_POSTFIX environment variable to a unique identifier
-    for each deployment. The postfix is ONLY applied if it starts with "feature".
+    for each deployment. The postfix is ONLY applied if it starts with "feature" and
+    the code location (DAGSTER_CODE_LOCATION_NAME) is not "development".
 
     Example:
         DAGSTER_BRANCH_POSTFIX=feature-patient-validation
@@ -37,11 +38,16 @@ def get_branch_postfix() -> str:
     """
     Get the branch postfix from environment variable.
 
-    Only returns a postfix if the value starts with "feature" (case-insensitive).
+    Only returns a postfix if the value starts with "feature" (case-insensitive) and the
+    code location is not "development".
 
     Returns:
-        The sanitized branch postfix, or empty string if not set or not a feature branch.
+        The sanitized branch postfix, or empty string if not set, not a feature branch,
+        or the code location is development.
     """
+    if os.getenv("DAGSTER_CODE_LOCATION_NAME", "").strip().lower() == "development":
+        return ""
+
     raw_value = os.getenv("DAGSTER_BRANCH_POSTFIX", "").strip()
 
     # Only apply postfix for feature branches
@@ -61,7 +67,7 @@ def get_postfixed_name(name: str) -> str:
         name: The original name
 
     Returns:
-        The postfixed name if DAGSTER_BRANCH_POSTFIX is set to a feature branch,
+        The postfixed name if get_branch_postfix() returns a postfix,
         otherwise the original name.
     """
     postfix = get_branch_postfix()
@@ -78,7 +84,7 @@ def get_postfixed_asset_key(key: dg.AssetKey | str) -> dg.AssetKey:
         key: The original AssetKey or string
 
     Returns:
-        A postfixed AssetKey if DAGSTER_BRANCH_POSTFIX is set to a feature branch.
+        A postfixed AssetKey if get_branch_postfix() returns a postfix.
     """
     postfix = get_branch_postfix()
 
@@ -281,6 +287,8 @@ def postfix_asset_selection(
     # Handle wrapper selections with a single child (e.g. RequiredNeighborsAssetSelection)
     if hasattr(selection, "child"):
         postfixed_child = postfix_asset_selection(selection.child, key_replacements)
+        if postfixed_child is selection.child:
+            return selection
         selection_type = type(selection).__name__
         if "RequiredNeighbors" in selection_type:
             return postfixed_child.required_multi_asset_neighbors()
@@ -491,7 +499,7 @@ def is_feature_branch_deployment() -> bool:
     Check if this is a feature branch deployment (has postfix set).
 
     Returns:
-        True if DAGSTER_BRANCH_POSTFIX is set to a feature branch.
+        True if get_branch_postfix() returns a postfix.
     """
     return bool(get_branch_postfix())
 
@@ -508,6 +516,8 @@ def log_branch_info(logger: Any = None) -> None:
 
     if postfix:
         msg = f"🌿 Feature branch deployment active: postfix='_{postfix}'"
+    elif raw_value.lower().startswith("feature"):
+        msg = f"🌳 Code location development (no postfix applied): '{raw_value}'"
     elif raw_value:
         msg = f"🌳 Non-feature branch deployment (no postfix applied): '{raw_value}'"
     else:

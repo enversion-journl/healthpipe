@@ -28,7 +28,7 @@ Asset'et skriver aldrig selv de checkpoints, den daglige kæde ejer; et vindue
 skriver kun sin egen markør. Skrev vinduet sin slutdato ind i kædens
 checkpoints, ville næste natkørsel spole historikken igennem. Postens byggere
 kører i deres egen delta-tilstand og rykker derfor deres egne checkpoints, som
-hver morgen — til læsestarten, ikke til vinduets slutdato.
+i den daglige kæde — til læsestarten, ikke til vinduets slutdato.
 
 Det, asset'et ved, og som man ellers skal huske:
   * Arkivet afgrænser på kildens delta-kolonne, posten på lagerets
@@ -51,11 +51,14 @@ Det, asset'et ved, og som man ellers skal huske:
     er ikke fatal. Dens tal ender i metadataen, hvor de kan følges over tid.
   * SOF-projektionernes tidsbudget er slået fra i vinduets kørsler. Budgettet er
     lavet til den daglige kæde; med det ville vinduet slutte grønt og lade resten
-    af månedens spørgeskemasvar vente til næste morgens kæde.
+    af månedens spørgeskemasvar vente til næste daglige kæde.
   * SOF læser vinduet i én skive, og dens backfill-port ser kun på antal rækker,
     ikke på andelen af måltabellen. Med skiver på en million ressourcer og kravet
-    om en tiendedel af tabellen åbner porten aldrig, når tabellen er vokset, og
-    MERGE'n i QR-tabellerne kører med alle indeks på.
+    om en tiendedel af tabellen åbner porten aldrig, når tabellen er vokset. Vinduets
+    kørsler sætter kravet til 0, så MERGE'n i QR-tabellerne kører i portioner à
+    250.000 nøgler. DWEffective og Watermark bliver stående under MERGE'n: nye rækker
+    lander sidst i dem, mens en genopbygning læser hele tabellen. Aftagerindeksene
+    står stadig fra, så længe SFI-kæden kører uden aftagere.
   * Kørslens egne dso_sync/*- og sfi_datapoint/*-tags gives videre til trinnene, så
     indeksporten og storens pause kan styres for én fuldindlæsning uden at ændre miljøet.
 """
@@ -72,6 +75,7 @@ from datetime import UTC, date, datetime, timedelta
 from typing import Any, NamedTuple
 
 import dagster as dg
+from core.active_runs import ACTIVE_RUN_STATUSES
 from core.branch_postfix import get_postfixed_name
 from core.dfm_manager import DfmManager
 from core.resources import MSSQLResource
@@ -79,6 +83,7 @@ from dagster._core.definitions.reconstruct import ReconstructableJob, Reconstruc
 from dagster._core.execution.api import execute_run
 from DSA.FHIR.utils.sql_on_fhir.sof_utils import (
     SOF_BACKFILL_MIN_RATIO_TAG,
+    SOF_INDEX_DISABLE_TAG,
     SOF_SLICE_MAX_RESOURCES_TAG,
     SOF_SLICE_TIME_BUDGET_MINUTES_TAG,
 )
@@ -403,6 +408,7 @@ def _koer_trin(
             SOF_SLICE_TIME_BUDGET_MINUTES_TAG: "0",
             SOF_SLICE_MAX_RESOURCES_TAG: "0",
             SOF_BACKFILL_MIN_RATIO_TAG: "0",
+            SOF_INDEX_DISABLE_TAG: "off",
         },
     )
     startet = time.monotonic()
@@ -467,11 +473,6 @@ def _foerste_fejl(context: dg.AssetExecutionContext, run_id: str) -> str:
 
 
 _DAILY_JOB_PREFIX = "ifdb_dfm_daily_job"
-_ACTIVE_STATUSES = (
-    dg.DagsterRunStatus.QUEUED,
-    dg.DagsterRunStatus.STARTING,
-    dg.DagsterRunStatus.STARTED,
-)
 
 
 def _daily_run_in_progress(context: Any) -> str | None:
@@ -487,7 +488,7 @@ def _daily_run_in_progress(context: Any) -> str | None:
     # run left in STARTED, and must not stop every night.
     recent = datetime.now(UTC) - timedelta(hours=24)
     runs = instance.get_runs(
-        filters=dg.RunsFilter(statuses=list(_ACTIVE_STATUSES), created_after=recent)
+        filters=dg.RunsFilter(statuses=ACTIVE_RUN_STATUSES, created_after=recent)
     )
     for run in runs:
         if run.job_name.startswith(_DAILY_JOB_PREFIX):
@@ -502,7 +503,7 @@ def active_fuldload_run(instance: dg.DagsterInstance, job_name: str) -> str | No
     records = instance.get_run_records(
         filters=dg.RunsFilter(
             job_name=job_name,
-            statuses=list(_ACTIVE_STATUSES),
+            statuses=ACTIVE_RUN_STATUSES,
             created_after=datetime.now(UTC) - timedelta(hours=24),
         ),
         limit=1,

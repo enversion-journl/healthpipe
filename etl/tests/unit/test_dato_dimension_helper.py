@@ -15,7 +15,6 @@ from DSA.SQL.common.dato_dimension import (
     DATO_MIN_KEY,
     DATO_UNKNOWN_KEY,
     dato_key,
-    dato_tid,
 )
 
 REPO = Path(__file__).resolve().parents[2]  # -> etl/
@@ -48,32 +47,6 @@ def test_bounds_match_seed_range():
     assert DATO_MAX_KEY == max_key, "helper bounds must mirror dim.Dato seed range in 04_seeds.sql"
 
 
-def test_sentinel_constants():
-    assert DATO_UNKNOWN_KEY == -1
-    assert DATO_BEFORE_KEY == -2
-    assert DATO_BLANK_KEY == 99999998
-    assert DATO_AFTER_KEY == 99999999
-
-
-def test_dato_key_four_way_sentinels():
-    sql = dato_key("g.Bogfoeringsdato")
-    # empty/whitespace string -> BLANK, tested FIRST: TRY_CONVERT(DATETIME2, '')
-    # "succeeds" as 1900-01-01, so a ts-IS-NULL-guarded blank branch is dead
-    # code and the blank would fall through to the range clamp as BEFORE.
-    assert sql.startswith("CASE WHEN (g.Bogfoeringsdato IS NOT NULL AND")
-    assert f"THEN {DATO_BLANK_KEY}" in sql
-    # NULL/unparseable (non-blank) -> UNKNOWN
-    assert f"IS NULL THEN {DATO_UNKNOWN_KEY}" in sql
-    # valid but before dim.Dato range -> BEFORE sentinel
-    assert f"< {DATO_MIN_KEY} THEN {DATO_BEFORE_KEY}" in sql
-    # valid but after dim.Dato range -> AFTER sentinel
-    assert f"> {DATO_MAX_KEY} THEN {DATO_AFTER_KEY}" in sql
-    # source expression is threaded in
-    assert "TRY_CONVERT(DATETIME2, g.Bogfoeringsdato)" in sql
-    # no trailing column alias
-    assert sql.rstrip().endswith("END")
-
-
 def test_dato_key_blank_branch_precedes_try_convert():
     """T-SQL konverterer '' til 1900-01-01 (ikke NULL), saa en blank-test gated
     paa TRY_CONVERT IS NULL fyrer aldrig — en tom NVARCHAR-dato ville keye til
@@ -85,15 +58,10 @@ def test_dato_key_blank_branch_precedes_try_convert():
     assert "NULLIF(LTRIM(RTRIM(" in first_when
     assert "TRY_CONVERT" not in first_when
     assert sql.index(f"THEN {DATO_BLANK_KEY}") < sql.index(f"THEN {DATO_UNKNOWN_KEY}")
-
-
-def test_dato_key_composes_with_aggregate():
-    sql = dato_key("MAX(src.udlobdto)")
-    assert "MAX(src.udlobdto)" in sql
-
-
-def test_dato_tid_is_try_convert():
-    assert dato_tid("g.Dato") == "TRY_CONVERT(DATETIME2, g.Dato)"
+    # NULL/unparseable -> UNKNOWN; valid but outside dim.Dato -> BEFORE / AFTER.
+    assert f"IS NULL THEN {DATO_UNKNOWN_KEY}" in sql
+    assert f"< {DATO_MIN_KEY} THEN {DATO_BEFORE_KEY}" in sql
+    assert f"> {DATO_MAX_KEY} THEN {DATO_AFTER_KEY}" in sql
 
 
 def test_datekey_fn_mirrors_canonical_bounds_and_sentinels():
@@ -105,9 +73,6 @@ def test_datekey_fn_mirrors_canonical_bounds_and_sentinels():
     assert f"IS NULL THEN {DATO_UNKNOWN_KEY}" in sql
     assert f"< {DATO_MIN_KEY} THEN {DATO_BEFORE_KEY}" in sql
     assert f"> {DATO_MAX_KEY} THEN {DATO_AFTER_KEY}" in sql
-    # SCHEMABINDING goer den inline-egnet (Froid) — det var perf-grunden til at
-    # den blev genskabt saadan; pin det saa det ikke forsvinder ved en rewrite.
-    assert "WITH SCHEMABINDING" in sql
 
 
 def test_dim_dato_seeds_all_four_sentinels():

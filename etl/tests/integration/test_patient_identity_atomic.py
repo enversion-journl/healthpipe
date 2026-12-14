@@ -307,6 +307,39 @@ def test_deletion_requires_all_source_aliases_to_be_missing(db):
     assert mark_resources_deleted(db, "Patient", [p.id], missing_identifiers=missing) == (0, 1)
 
 
+def test_a_related_person_marked_deleted_loses_its_identifier(db):
+    from core.fhir.deletion import mark_resources_deleted
+    from utils.fhir.is_deleted_extension import EXTENSION_FHIR_IS_DELETED
+
+    spouse = {
+        "patient": {"reference": "Patient/synthetic-patient"},
+        "identifier": [{"system": SYSTEM, "value": "synthetic-spouse"}],
+    }
+    with db.get_connection() as conn:
+        conn.execute("CREATE TABLE relatedperson (LIKE patient INCLUDING DEFAULTS)")
+        conn.execute(
+            "INSERT INTO relatedperson (id, txid, status, resource) "
+            "VALUES ('rp-1', 1, 'created', %s::jsonb), ('rp-2', 2, 'created', %s::jsonb)",
+            (json.dumps(spouse), json.dumps(spouse)),
+        )
+
+    def stored():
+        with db.get_connection() as conn:
+            return dict(conn.execute("SELECT id, resource FROM relatedperson").fetchall())
+
+    assert mark_resources_deleted(db, "RelatedPerson", ["rp-1"]) == (1, 0)
+    assert stored()["rp-1"]["identifier"] == spouse["identifier"]
+    marked = mark_resources_deleted(db, "RelatedPerson", ["rp-1", "rp-2"], remove_identifier=True)
+    assert marked == (2, 0)
+    for resource in stored().values():
+        assert "identifier" not in resource
+        assert resource["patient"] == spouse["patient"]
+        assert resource["extension"] == [{"url": EXTENSION_FHIR_IS_DELETED, "valueInteger": 1}]
+    assert mark_resources_deleted(
+        db, "RelatedPerson", ["rp-1", "rp-2"], remove_identifier=True
+    ) == (0, 2)
+
+
 def test_deletion_protects_only_the_configured_source_system_and_code(db):
     from core.fhir.deletion import mark_resources_deleted
 

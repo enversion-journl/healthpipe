@@ -324,16 +324,3 @@ def test_sensor_waits_for_the_borger_chain():
     from definitions import haiba_publish_sensor
 
     assert "ifdb_dfm_daily_job SUCCESS" in haiba_publish_sensor.description
-
-
-def test_ingest_is_scheduled_before_the_ifdb_pipeline():
-    """05:00 vs 06:00 is the whole point of the time: stubs must be in Aidbox
-    before the chain that projects them into ref.PatientToBorger runs."""
-    from schedules import all_schedules
-    from schedules.haiba_schedules import haiba_ingest_daily_schedule
-    from schedules.ifdb_dfm_schedules import ifdb_dfm_daily_schedule
-
-    assert haiba_ingest_daily_schedule in all_schedules
-    ingest_hour = int(haiba_ingest_daily_schedule.cron_schedule.split()[1])
-    pipeline_hour = int(ifdb_dfm_daily_schedule.cron_schedule.split()[1])
-    assert ingest_hour < pipeline_hour, (ingest_hour, pipeline_hour)

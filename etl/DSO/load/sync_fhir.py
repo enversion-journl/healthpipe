@@ -44,6 +44,7 @@ def _sync_fhir_table(
         config.schema,
         config.table,
         mssql_source_staging=mssql_source_staging,
+        dso_count=result.get("dso_count"),
     )
     return dg.MaterializeResult(
         metadata={
@@ -168,6 +169,7 @@ def dso_sync_fhir_organization(
 _DFM_DSO_SYNC_SPECS: list[tuple[str, str, str]] = [
     ("fhir_patient", "patient", "Patient"),
     ("fhir_patient_address", "patient_address", "Patient_Address"),
+    ("fhir_related_person", "related_person", "RelatedPerson"),
     ("fhir_episode_of_care", "episode_of_care", "EpisodeOfCare"),
     ("fhir_encounter", "encounter", "Encounter"),
     ("fhir_encounter_location", "encounter_location", "Encounter_Location"),

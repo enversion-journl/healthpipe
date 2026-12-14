@@ -40,25 +40,31 @@ def test_reads_table_and_columns(tmp_path):
     assert tables["dim.Ean"].source_file == "dim/dim_EAN.yml"
 
 
-def test_missing_columns_is_malformed(tmp_path):
-    _write(tmp_path, "dim", "x.yml", "dso_lineage:\n  TableName: dim.X\n")
+@pytest.mark.parametrize(
+    ("yaml_text", "reason"),
+    [
+        pytest.param("dso_lineage:\n  TableName: dim.X\n", "Columns", id="missing-columns"),
+        pytest.param(
+            "dso_lineage:\n  TableName: dim.X\n  Columns:\n    - A\n    - B\n",
+            "Columns",
+            id="columns-as-list",
+        ),
+        pytest.param("dso_lineage:\n  Columns:\n    A: {}\n", "TableName", id="missing-tablename"),
+        pytest.param("something_else:\n  foo: bar\n", "dso_lineage", id="missing-dso-lineage"),
+        pytest.param("", "dso_lineage", id="empty-file"),
+        pytest.param(
+            "dso_lineage:\n  TableName: dim.X\n  SourceSystems:\n    - sydax: Kreditor.Kreditor\n"
+            "  Columns:\n    a: {}\n",
+            "SourceSystems",
+            id="source-systems-wrong-shape",
+        ),
+    ],
+)
+def test_malformed_lineage_is_reported(tmp_path, yaml_text, reason):
+    _write(tmp_path, "dim", "x.yml", yaml_text)
     tables, malformed = read_lineage(tmp_path, ("dim",))
     assert tables == {}
-    assert any("Columns" in m for m in malformed)
-
-
-def test_missing_tablename_is_malformed(tmp_path):
-    _write(tmp_path, "dim", "x.yml", "dso_lineage:\n  Columns:\n    A: {}\n")
-    tables, malformed = read_lineage(tmp_path, ("dim",))
-    assert tables == {}
-    assert any("TableName" in m for m in malformed)
-
-
-def test_missing_dso_lineage_is_malformed(tmp_path):
-    _write(tmp_path, "dim", "x.yml", "something_else:\n  foo: bar\n")
-    tables, malformed = read_lineage(tmp_path, ("dim",))
-    assert tables == {}
-    assert any("dso_lineage" in m for m in malformed)
+    assert any(reason in m for m in malformed)
 
 
 def test_reads_source_systems(tmp_path):
@@ -83,22 +89,3 @@ def test_reads_source_systems(tmp_path):
         "sydax": ("Kreditor.Kreditor",),
         "ils": ("dbo.lev", "dbo.vare"),
     }
-
-
-def test_source_systems_wrong_shape_is_malformed(tmp_path):
-    _write(
-        tmp_path,
-        "dim",
-        "x.yml",
-        """
-        dso_lineage:
-          TableName: dim.X
-          SourceSystems:
-            - sydax: Kreditor.Kreditor
-          Columns:
-            a: {}
-        """,
-    )
-    tables, malformed = read_lineage(tmp_path, ("dim",))
-    assert tables == {}
-    assert any("SourceSystems" in m for m in malformed)

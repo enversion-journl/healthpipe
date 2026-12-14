@@ -16,9 +16,9 @@ dso_lineage:
     - lager_codesystem: [codesystem.LagerConcept]
 
   Columns:
-    dw_ek_Indkoeb:        { Type: PK, DataType: INT, Expr: "Entitetsnøgle fra map.Indkoeb pr. fakturalinje" }
-    clean_code_Indkoeb:   { DataType: NVARCHAR(100), Expr: "INDKOB_{prrowid}" }
-    bk_prrowid:           { DataType: NVARCHAR(100), Source: [ils.dbo.indkob.prrowid] }
+    dw_ek_Indkoeb:        { Type: PK, DataType: INT, Expr: "Entitetsnøgle fra map.Indkoeb pr. fakturalinje", Description: "Nøgle til det bogførte indkøb (en fakturalinje)." }
+    clean_code_Indkoeb:   { DataType: NVARCHAR(100), Expr: "INDKOB_{prrowid}", Description: "Forretningsnøgle, der identificerer indkøbet entydigt; dannet af indkøbets id i ILS." }
+    bk_prrowid:           { DataType: NVARCHAR(100), Source: [ils.dbo.indkob.prrowid], Description: "Indkøbets id i ILS." }
 
     dw_ek_ILSVare:        { Type: FK, DataType: INT, Source: [ils.dbo.indkob.vnr], Description: "Varen på fakturalinjen; -1 når varenummeret ikke findes i dim.ILSVare" }
     dw_ek_Lager:
@@ -54,11 +54,11 @@ dso_lineage:
     dw_ek_Dato_faktura:     { Type: FK, DataType: INT, Source: [ils.dbo.indkob.fakdto], Description: "Fakturadato. Datoer uden for datodimensionens interval peger på før-/efter-medlemmet." }
     dato_tid_faktura:       { DataType: DATETIME2, Source: [ils.dbo.indkob.fakdto], Description: "Fakturadatoen som i kilden, også når den er urealistisk" }
     dw_ek_Dato_bogfoering:  { Type: FK, DataType: INT, Source: [ils.dbo.indkob.bgfdto], Description: "Bogføringsdato" }
-    dato_tid_bogfoering:    { DataType: DATETIME2, Source: [ils.dbo.indkob.bgfdto] }
+    dato_tid_bogfoering:    { DataType: DATETIME2, Source: [ils.dbo.indkob.bgfdto], Description: "Tidspunktet, hvor indkøbet blev bogført." }
     dw_ek_Dato_godkendelse: { Type: FK, DataType: INT, Source: [ils.dbo.indkob.godkdato], Description: "Godkendelsesdato" }
     dato_tid_godkendelse:   { DataType: DATETIME2, Source: [ils.dbo.indkob.godkdato, ils.dbo.indkob.godktid], Expr: "godkdato + godktid sekunder efter midnat", Description: "Godkendelsestidspunkt; klokkeslættet er 00:00, så længe ILS ikke udfylder det" }
     dw_ek_Dato_ajourfoert:  { Type: FK, DataType: INT, Source: [ils.dbo.indkob.sysdato], Description: "Dato for seneste ajourføring af linjen i ILS" }
-    dato_tid_ajourfoert:    { DataType: DATETIME2, Source: [ils.dbo.indkob.sysdato] }
+    dato_tid_ajourfoert:    { DataType: DATETIME2, Source: [ils.dbo.indkob.sysdato], Description: "Tidspunktet, hvor indkøbet senest blev ajourført." }
 
     faktureret_antal:      { Type: Measure, DataType: DECIMAL(18,3), Source: [ils.dbo.indkob.fakant], Description: "Faktureret antal" }
     faktureret_beloeb:     { Type: Measure, DataType: DECIMAL(17,2), Source: [ils.dbo.indkob.fakbel], Description: "Faktureret beløb (ILS 'Fakt.beløb')." }
@@ -66,9 +66,9 @@ dso_lineage:
     varerabat:       { Type: Measure, DataType: DECIMAL(17,2), Source: [ils.dbo.indkob.varerabbel], Description: "Rabat som beløb, ikke procent" }
 
     ordrenummer:        { DataType: NVARCHAR(20), Source: [ils.dbo.indkob.ordre], Description: "Ordrenummer som tekst" }
-    fakturanummer:      { DataType: NVARCHAR(30), Source: [ils.dbo.indkob.faknr] }
+    fakturanummer:      { DataType: NVARCHAR(30), Source: [ils.dbo.indkob.faknr], Description: "Fakturaens nummer." }
     ordrelinje:         { DataType: INT, Source: [ils.dbo.indkob.linie], Description: "Ordrelinjens nummer på ordren" }
     aftale_nummer:      { DataType: NVARCHAR(12), Source: [ils.dbo.indkob.aftale], Description: "Aftalenummeret på linjen. Tomt = købt uden aftale; udfyldt med dw_ek_Aftale = -1 = aftalen findes ikke (længere) for leverandøren, eller den kom først efter linjen." }
-    godkendelsesstatus: { DataType: NVARCHAR(6), Source: [ils.dbo.indkob.godkstatus] }
+    godkendelsesstatus: { DataType: NVARCHAR(6), Source: [ils.dbo.indkob.godkstatus], Description: "Kode for fakturalinjens godkendelsesstatus." }
 
     dw_haendelsestidspunkt: { DataType: DATETIME2, Source: [ils.dbo.indkob.bgfdto], Description: "Bogføringstidspunktet" }

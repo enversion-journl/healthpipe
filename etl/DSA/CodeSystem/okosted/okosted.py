@@ -13,14 +13,16 @@ and MERGEs into persistent tables:
 codesystem.okosted_concept, _properties, _hierarchy.
 
 RUNBOOK — full current-version snapshot each run:
-  arc.sydax_omkostningssted_hierarki is the DFM-managed SCD archive; each
-  OmkostningsstedHierarkiId may have multiple rows (one per SCD version).
-  cs_okosted collapses to the current version via ROW_NUMBER PARTITION BY
-  OmkostningsstedHierarkiId ORDER BY EndDateTime DESC, StartDateTime DESC,
-  dw_timestamp_update DESC (rn=1), giving a complete current-version snapshot
-  on every run. The result is UPSERTed (merge_codesystem_tables,
-  code_max_length=120, delete_stale=False) into the persistent codesystem.Okosted*
-  tables which feed stg/map/dim_Okosted.
+  arc.sydax_omkostningssted_hierarki is the DFM-managed SCD archive, keyed on
+  blad_noegle (the type and typed id of the path's deepest cell); each path may
+  have multiple rows (one per SCD version). cs_okosted collapses to the current
+  version via ROW_NUMBER PARTITION BY Kildesystem, blad_noegle ORDER BY
+  dw_is_deleted, EndDateTime DESC, StartDateTime DESC, dw_timestamp_update DESC
+  (rn=1), giving a complete current-version snapshot on every run. A path the
+  source no longer delivers (dw_is_deleted) stays in the build as deleted and
+  inactive. The result is UPSERTed
+  (merge_codesystem_tables, code_max_length=120, delete_stale=False) into the
+  persistent codesystem.Okosted* tables which feed stg/map/dim_Okosted.
 
   No dependency on any full-load extract job — the arc table always holds the
   full history; a from-scratch rebuild of codesystem.Okosted* can run cs_okosted
@@ -35,6 +37,7 @@ RUNBOOK — full current-version snapshot each run:
 """
 
 from datetime import datetime
+from functools import partial
 
 import dagster as dg
 from core.resources import MSSQLResource
@@ -49,20 +52,34 @@ def _node_code(nummer: str, niveau: int) -> str:
     return f"{nummer}{LEVEL_SUFFIX}{niveau}"
 
 
-def _newest_row(rows: list[dict]) -> dict:
-    """The row with the newest startsdate/startdatetime, first row as fallback."""
-    newest_row = None
-    newest_startdate = None
-    for row in rows:
-        startsdate = row.get("startsdate") or row.get("startdatetime")
-        if startsdate is not None:
-            date_obj = _parse_date(startsdate)
-            if date_obj is not None and (newest_startdate is None or date_obj > newest_startdate):
-                newest_startdate = date_obj
-                newest_row = row
-    if newest_row is None:
-        return rows[0]
-    return newest_row
+def _row_sort_key(row: dict, niveau: int, is_own: bool) -> tuple:
+    """Fixed preference between rows of one node; the smallest key wins."""
+    end_date = _parse_date(row.get("enddatetime") or row.get("enddate"))
+    end_ordinal = end_date.toordinal() if hasattr(end_date, "toordinal") else None
+    try:
+        max_id: int | None = int(float(str(row.get("max_omkostningsstedid"))))
+    except ValueError:
+        max_id = None
+    return (
+        _is_set(row.get("slettet")),
+        not _is_set(row.get("aktiv")),
+        not is_own,
+        end_ordinal is None,
+        -(end_ordinal or 0),
+        max_id is None,
+        -(max_id or 0),
+        str(row.get(f"tekst{niveau}") or "").strip(),
+        str(row.get(f"nummer{niveau - 1}") or "").strip(),
+        str(row.get("aktiv")),
+        str(row.get("slettet")),
+        *(str(row.get(f"{kind}id{niveau}")) for kind in ("je", "ve", "af", "os")),
+        str(row.get("kildesystem")),
+        str(row.get("startsdate") or row.get("startdatetime")),
+    )
+
+
+def _node_row_key(row: dict, niveau: int, row_max_levels: dict[int, int]) -> tuple:
+    return _row_sort_key(row, niveau, row_max_levels[id(row)] == niveau)
 
 
 def _enhedstype(row: dict, niveau: int) -> str:
@@ -103,7 +120,7 @@ def build_okosted_hierarchy(
         if okosted_columns
         else _ensure_dicts(okosted_rows)
     )
-    okosted_data = [_normalize_keys(row) for row in okosted_data]
+    okosted_data = [_mark_archive_deletes(_normalize_keys(row)) for row in okosted_data]
 
     counters = {"parent_conflicts": 0, "path_gaps": 0, "unknown_enhedstype": 0}
 
@@ -132,14 +149,14 @@ def build_okosted_hierarchy(
         if len(code) > MAX_CODE_LENGTH:
             raise ValueError(f"Code {code!r} exceeds {MAX_CODE_LENGTH} chars.")
 
-        newest = _newest_row(rows)
+        chosen = min(rows, key=partial(_node_row_key, niveau=niveau, row_max_levels=row_max_levels))
 
-        display = str(newest.get(f"tekst{niveau}") or "").strip() or nummer
+        display = str(chosen.get(f"tekst{niveau}") or "").strip() or nummer
         concepts.append({"CODE": code, "DISPLAY": display})
 
         properties.append({"CODE": code, "KEY": "nummer", "VALUE": nummer, "TYPE": "String"})
 
-        enhedstype = _enhedstype(newest, niveau)
+        enhedstype = _enhedstype(chosen, niveau)
         if enhedstype == "Ukendt":
             counters["unknown_enhedstype"] += 1
         properties.append(
@@ -169,7 +186,8 @@ def build_okosted_hierarchy(
 
         # Status comes from the node's own row only: an ancestor's status in
         # SydAX is not recorded, and a descendant's row says nothing about it.
-        status_row = _status_row(own_rows)
+        # stg_Okosted derives the status of nodes without an aktiv property.
+        status_row = _status_row(own_rows, niveau)
         if status_row is not None:
             for key in ("aktiv", "slettet"):
                 value = status_row.get(key)
@@ -178,7 +196,7 @@ def build_okosted_hierarchy(
                         {"CODE": code, "KEY": key, "VALUE": str(value), "TYPE": "Boolean"}
                     )
 
-        startsdate = newest.get("startsdate") or newest.get("startdatetime")
+        startsdate = chosen.get("startsdate") or chosen.get("startdatetime")
         if startsdate is not None:
             startsdate_str = (
                 startsdate.strftime("%Y-%m-%d")
@@ -189,7 +207,7 @@ def build_okosted_hierarchy(
                 {"CODE": code, "KEY": "startsdate", "VALUE": startsdate_str, "TYPE": "Date"}
             )
 
-        enddate = newest.get("enddate") or newest.get("enddatetime")
+        enddate = chosen.get("enddate") or chosen.get("enddatetime")
         if enddate is not None:
             enddate_str = (
                 enddate.strftime("%Y-%m-%d") if hasattr(enddate, "strftime") else str(enddate)
@@ -198,7 +216,7 @@ def build_okosted_hierarchy(
                 {"CODE": code, "KEY": "enddate", "VALUE": enddate_str, "TYPE": "Date"}
             )
 
-        kildesystem = newest.get("kildesystem")
+        kildesystem = chosen.get("kildesystem")
         if kildesystem is not None and str(kildesystem).strip():
             properties.append(
                 {
@@ -217,7 +235,7 @@ def build_okosted_hierarchy(
             }
             if len(parents) > 1:
                 counters["parent_conflicts"] += 1
-            parent = str(newest.get(f"nummer{niveau - 1}") or "").strip()
+            parent = str(chosen.get(f"nummer{niveau - 1}") or "").strip()
             if parent:
                 hierarchy.append({"CODE": code, "PARENT_CODE": _node_code(parent, niveau - 1)})
             else:
@@ -230,24 +248,18 @@ def _is_set(value) -> bool:
     return str(value).strip().lower() in ("1", "true")
 
 
-def _status_row(own_rows: list[dict]) -> dict | None:
-    """The own row whose Aktiv/Slettet stand for the code, or None.
+def _mark_archive_deletes(row: dict) -> dict:
+    """A path the source no longer delivers (dw_is_deleted) counts as deleted and inactive."""
+    if _is_set(row.get("dw_is_deleted")):
+        return {**row, "slettet": 1, "aktiv": 0}
+    return row
 
-    When a code has several own rows that disagree, a row that is not deleted
-    wins, then an active one, then the highest OmkostningsstedHierarkiId — so
-    a code still in use somewhere is delivered as in use, and the pick does
-    not depend on the order the rows were read in.
-    """
+
+def _status_row(own_rows: list[dict], niveau: int) -> dict | None:
+    """The own row whose Aktiv/Slettet stand for the code, picked by `_row_sort_key`, or None."""
     if not own_rows:
         return None
-    return min(
-        own_rows,
-        key=lambda row: (
-            _is_set(row.get("slettet")),
-            not _is_set(row.get("aktiv")),
-            -int(row.get("omkostningsstedhierarkiid") or 0),
-        ),
-    )
+    return min(own_rows, key=lambda row: _row_sort_key(row, niveau, True))
 
 
 def _parse_date(value):
@@ -304,9 +316,9 @@ def cs_okosted(
                 SELECT * FROM (
                     SELECT h.*,
                            ROW_NUMBER() OVER (
-                               PARTITION BY h.[OmkostningsstedHierarkiId]
-                               ORDER BY h.[EndDateTime] DESC, h.[StartDateTime] DESC,
-                                        h.[dw_timestamp_update] DESC
+                               PARTITION BY h.[Kildesystem], h.[blad_noegle]
+                               ORDER BY h.[dw_is_deleted], h.[EndDateTime] DESC,
+                                        h.[StartDateTime] DESC, h.[dw_timestamp_update] DESC
                            ) AS _rn
                     FROM [arc].[sydax_omkostningssted_hierarki] h
                 ) cur
@@ -334,7 +346,7 @@ def cs_okosted(
             if counters.get("parent_conflicts", 0) > 0:
                 context.log.warning(
                     f"parent_conflicts: {counters['parent_conflicts']} — "
-                    f"nodes with multiple parent references resolved to newest row"
+                    f"nodes with multiple parent references resolved by the fixed row preference"
                 )
             if counters.get("path_gaps", 0) > 0:
                 context.log.warning(

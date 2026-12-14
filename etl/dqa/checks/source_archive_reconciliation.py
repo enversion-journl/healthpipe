@@ -89,6 +89,8 @@ params:
                                        present_but_marked_deleted keys, each under
                                        its own reference_column, to
                                        dqa.RemediationQueue for dqa_arc_remediation.
+                                       A kind found 0 times clears its overflow
+                                       marker.
     flag_present_but_marked_deleted: bool
                                     -- count arc keys that are soft-deleted but
                                        present in the source
@@ -456,6 +458,7 @@ def source_archive_reconciliation(context, subject, spec, resources) -> CheckOut
                 REF_ARC_VANISHED,
                 arc_key_sql,
                 capture_source_archive_reconciliation_gaps,
+                clear_overflow_marker,
             )
 
             joined = f"FROM {arc_keys} LEFT JOIN {src} ON {join_s_ak}"
@@ -468,41 +471,53 @@ def source_archive_reconciliation(context, subject, spec, resources) -> CheckOut
                 stale_to_capture = 0
             else:
                 stale_to_capture = stale
+            # Per kind: (reference_column, count found or None when not counted, count to
+            # capture, gap source, key expression). A kind found 0 times clears its marker.
             gaps = [
-                (REF_ARC_VANISHED, stale_to_capture, f"{joined} WHERE {vanished_pred}", arc_key)
+                (
+                    REF_ARC_VANISHED,
+                    None if p.get("missing_only") else stale,
+                    stale_to_capture,
+                    f"{joined} WHERE {vanished_pred}",
+                    arc_key,
+                )
             ]
             if subject.replay.ext_asset:
                 gaps += [
                     (
                         REF_ARC_MISSING,
                         missing,
+                        missing,
                         f"FROM {src} WHERE {missing_pred}",
                         arc_key_sql([f"s.{kc}" for kc in kcols]),
                     ),
                     (
                         REF_ARC_PRESENT_BUT_MARKED_DELETED,
+                        present_but_marked_deleted if flag_marked else None,
                         present_but_marked_deleted,
                         f"{joined} WHERE {deleted_pred}",
                         arc_key,
                     ),
                 ]
-            for reference_column, count, gap_source, key_expr in gaps:
-                if not count:
-                    continue
-                context.log.info(
-                    f"source_archive_reconciliation: capturing {count} {reference_column} "
-                    f"keys to dqa.RemediationQueue for {subject.replay.entity}..."
-                )
+            for reference_column, found, count, gap_source, key_expr in gaps:
                 try:
-                    capture_source_archive_reconciliation_gaps(
-                        context,
-                        subject,
-                        resources,
-                        gap_source=gap_source,
-                        key_expr=key_expr,
-                        target=p.get("source_base_table") or p["source_table"],
-                        reference_column=reference_column,
-                    )
+                    if found == 0:
+                        clear_overflow_marker(subject, resources, reference_column)
+                    elif count:
+                        context.log.info(
+                            f"source_archive_reconciliation: capturing {count} "
+                            f"{reference_column} keys to dqa.RemediationQueue for "
+                            f"{subject.replay.entity}..."
+                        )
+                        capture_source_archive_reconciliation_gaps(
+                            context,
+                            subject,
+                            resources,
+                            gap_source=gap_source,
+                            key_expr=key_expr,
+                            target=p.get("source_base_table") or p["source_table"],
+                            reference_column=reference_column,
+                        )
                 except Exception as exc:  # never let capture fail the check
                     context.log.warning(
                         f"DQA source_archive_reconciliation capture failed (non-fatal): {exc}"

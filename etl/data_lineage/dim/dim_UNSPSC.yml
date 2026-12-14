@@ -16,19 +16,19 @@ dso_lineage:
     - kmd_uddata:    [dimension.UNSPSC]
 
   Columns:
-    dw_ek_UNSPSC:                    { Type: PK, DataType: INT }
-    unspsc_kode:                     { DataType: NVARCHAR(50), Source: [ils.dbo.unspsc.unspsc, ils.dbo.vare.unspc, ils.dbo.vare.unspsc2, kmd_uddata.dimension.UNSPSC.UNSPSCClassID], Expr: "rå UNSPSC-kode (.0-suffiks fjernet på vare.unspsc2)" }
-    dw_source_ils:                   { DataType: BIT, Expr: "1 hvis koden er observeret i ILS, ellers 0 (sticky 1 efter første ILS-observation)" }
-    dw_source_kmd:                   { DataType: BIT, Expr: "1 hvis koden er observeret i KMD, ellers 0 (sticky 1 efter første KMD-observation)" }
-    beskrivelse_ils:                 { DataType: NVARCHAR(255), Source: [ils.dbo.unspsc.betegn] }
-    beskrivelse_engelsk_ils:         { DataType: NVARCHAR(255), Source: [ils.dbo.unspsc.un_name] }
-    beskrivelse_kmd:                 { DataType: NVARCHAR(400), Source: [kmd_uddata.dimension.UNSPSC.UNSPSCClassDescription], Expr: "kun rækker hvor DW_IsCurrent = 1" }
-    unspsc_level_kmd:                { DataType: SMALLINT,      Source: [kmd_uddata.dimension.UNSPSC.UNSPSCLevel] }
-    unspsc_level_1_kode_kmd:         { DataType: NVARCHAR(50),  Source: [kmd_uddata.dimension.UNSPSC.UNSPSCClassLev1ID] }
-    unspsc_level_1_beskrivelse_kmd:  { DataType: NVARCHAR(400), Source: [kmd_uddata.dimension.UNSPSC.UNSPSCClassLev1Description] }
-    unspsc_level_2_kode_kmd:         { DataType: NVARCHAR(50),  Source: [kmd_uddata.dimension.UNSPSC.UNSPSCClassLev2ID] }
-    unspsc_level_2_beskrivelse_kmd:  { DataType: NVARCHAR(400), Source: [kmd_uddata.dimension.UNSPSC.UNSPSCClassLev2Description] }
-    unspsc_level_3_kode_kmd:         { DataType: NVARCHAR(50),  Source: [kmd_uddata.dimension.UNSPSC.UNSPSCClassLev3ID] }
-    unspsc_level_3_beskrivelse_kmd:  { DataType: NVARCHAR(400), Source: [kmd_uddata.dimension.UNSPSC.UNSPSCClassLev3Description] }
-    unspsc_level_4_kode_kmd:         { DataType: NVARCHAR(50),  Source: [kmd_uddata.dimension.UNSPSC.UNSPSCClassLev4ID] }
-    unspsc_level_4_beskrivelse_kmd:  { DataType: NVARCHAR(400), Source: [kmd_uddata.dimension.UNSPSC.UNSPSCClassLev4Description] }
+    dw_ek_UNSPSC:                    { Type: PK, DataType: INT, Description: "Nøgle til UNSPSC-koden; bruges til at koble andre tabeller til koden." }
+    unspsc_kode:                     { DataType: NVARCHAR(50), Source: [ils.dbo.unspsc.unspsc, ils.dbo.vare.unspc, ils.dbo.vare.unspsc2, kmd_uddata.dimension.UNSPSC.UNSPSCClassID], Expr: "rå UNSPSC-kode (.0-suffiks fjernet på vare.unspsc2)", Description: "UNSPSC-koden (international varekategori), som den er registreret i kilderne." }
+    dw_source_ils:                   { DataType: BIT, Expr: "1 hvis koden er observeret i ILS, ellers 0 (sticky 1 efter første ILS-observation)", Description: "1 hvis koden er set i ILS, ellers 0. Forbliver 1, når koden først er set i ILS." }
+    dw_source_kmd:                   { DataType: BIT, Expr: "1 hvis koden er observeret i KMD, ellers 0 (sticky 1 efter første KMD-observation)", Description: "1 hvis koden er set i KMD, ellers 0. Forbliver 1, når koden først er set i KMD." }
+    beskrivelse_ils:                 { DataType: NVARCHAR(255), Source: [ils.dbo.unspsc.betegn], Description: "Betegnelse for koden fra ILS." }
+    beskrivelse_engelsk_ils:         { DataType: NVARCHAR(255), Source: [ils.dbo.unspsc.un_name], Description: "Engelsk betegnelse for koden fra ILS." }
+    beskrivelse_kmd:                 { DataType: NVARCHAR(400), Source: [kmd_uddata.dimension.UNSPSC.UNSPSCClassDescription], Expr: "kun rækker hvor DW_IsCurrent = 1", Description: "Beskrivelse af koden fra KMD (den aktuelle version)." }
+    unspsc_level_kmd:                { DataType: SMALLINT,      Source: [kmd_uddata.dimension.UNSPSC.UNSPSCLevel], Description: "Kodens niveau i UNSPSC-hierarkiet ifølge KMD." }
+    unspsc_level_1_kode_kmd:         { DataType: NVARCHAR(50),  Source: [kmd_uddata.dimension.UNSPSC.UNSPSCClassLev1ID], Description: "Kode for hierarkiets niveau 1 over koden ifølge KMD." }
+    unspsc_level_1_beskrivelse_kmd:  { DataType: NVARCHAR(400), Source: [kmd_uddata.dimension.UNSPSC.UNSPSCClassLev1Description], Description: "Beskrivelse af hierarkiets niveau 1 over koden ifølge KMD." }
+    unspsc_level_2_kode_kmd:         { DataType: NVARCHAR(50),  Source: [kmd_uddata.dimension.UNSPSC.UNSPSCClassLev2ID], Description: "Kode for hierarkiets niveau 2 over koden ifølge KMD." }
+    unspsc_level_2_beskrivelse_kmd:  { DataType: NVARCHAR(400), Source: [kmd_uddata.dimension.UNSPSC.UNSPSCClassLev2Description], Description: "Beskrivelse af hierarkiets niveau 2 over koden ifølge KMD." }
+    unspsc_level_3_kode_kmd:         { DataType: NVARCHAR(50),  Source: [kmd_uddata.dimension.UNSPSC.UNSPSCClassLev3ID], Description: "Kode for hierarkiets niveau 3 over koden ifølge KMD." }
+    unspsc_level_3_beskrivelse_kmd:  { DataType: NVARCHAR(400), Source: [kmd_uddata.dimension.UNSPSC.UNSPSCClassLev3Description], Description: "Beskrivelse af hierarkiets niveau 3 over koden ifølge KMD." }
+    unspsc_level_4_kode_kmd:         { DataType: NVARCHAR(50),  Source: [kmd_uddata.dimension.UNSPSC.UNSPSCClassLev4ID], Description: "Kode for hierarkiets niveau 4 over koden ifølge KMD." }
+    unspsc_level_4_beskrivelse_kmd:  { DataType: NVARCHAR(400), Source: [kmd_uddata.dimension.UNSPSC.UNSPSCClassLev4Description], Description: "Beskrivelse af hierarkiets niveau 4 over koden ifølge KMD." }

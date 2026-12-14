@@ -13,7 +13,7 @@ docs/source_systems/drg/drg_leverancedetektion_beslutningsnotat.md):
 * **Cadence.** A monthly (M) and a weekly (U) delivery for the same
   takstsystem collide in ext — they share KONTAKT_VAERDI for the overlapping
   activity years, which guard_key_uniqueness correctly fails. Separate jobs
-  give two ext->arc cycles per night instead of a backlog spread over days.
+  give two ext->arc cycles per day instead of a backlog spread over days.
 * **Leverancetype.** Somatik and psyk come from different files and write to
   different ext tables, so nothing forces them to share a fate. In one job a
   psyk failure would make the RUN fail, and a run-status sensor would then
@@ -30,9 +30,10 @@ a failed M stops the queue before U is reached — the gating is a property of
 the queue, not a separate trigger.
 
 ``drg_publish_job`` is not on that clock: ``sensors/drg_publish_sensor.py``
-fires it on ``ifdb_dfm_daily_job`` SUCCESS, after the chain has minted
-dw_ek_Borger for the ingest queue's stub Patients. Ungated — the publish is
-delta, so a night without a delivery is a no-op.
+fires it when ``dwh_borger_keys_job`` has ended, which runs after
+``ifdb_dfm_daily_job`` has minted dw_ek_Borger for the ingest queue's stub
+Patients. Not gated on a delivery — the publish is delta, so a night without one
+is a no-op; the sensor skips while a DRG ingest queue is in progress.
 
 No DQA subjects — the source is files, not a queryable system. Control totals
 come from SDP_ExportLog (hard fail in extract); the staleness alarm is its own
@@ -40,6 +41,7 @@ asset (drg_leverance_freshness) deliberately outside the load path.
 """
 
 import dagster as dg
+from DSA.SQL.borger_keys.factory import GROUP_NAME as BORGER_KEYS_GROUP
 from DSI.csv_files.drg_datasets import DATASETS
 
 
@@ -102,16 +104,22 @@ drg_publish_job = dg.define_asset_job(
         "drg_dimension",
         "drg_fact",
         "drg_dso_sync",
+    )
+    # The borger-key asset of fct.DRGKontakt.
+    | (
+        dg.AssetSelection.groups("drg_fact").downstream(depth=1, include_self=False)
+        & dg.AssetSelection.groups(BORGER_KEYS_GROUP)
     ),
     description=(
         "Rebuild the DRG DSA layer from arc (pre-staging -> staging -> map key "
         "minting -> code/klassifikation/DRGKontakt dims + group-key maps and "
-        "bridges -> fct) and sync the CPR-free dim/fct/bridge tables to DSO. "
+        "bridges -> fct -> dw_sk_Borger and populationsansvar on the fct) and sync the "
+        "CPR-free dim/fct/bridge tables to DSO. "
         "Delta-scoped off the DFM checkpoint plus the contacts still at "
         "dw_ek_Borger = -1 (last 14 days), which every run re-resolves against "
-        "the current dim.Borger. Triggered by drg_publish_sensor on "
-        "ifdb_dfm_daily_job SUCCESS, so unknown-CPR stubs created on ingest "
-        "have a dw_ek_Borger before publish."
+        "the current dim.Borger. Triggered by drg_publish_sensor when "
+        "dwh_borger_keys_job has ended, after ifdb_dfm_daily_job, so unknown-CPR "
+        "stubs created on ingest have a dw_ek_Borger before publish."
     ),
 )
 

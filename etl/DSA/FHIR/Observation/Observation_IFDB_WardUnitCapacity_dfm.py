@@ -15,7 +15,8 @@ Own DFM checkpoint (fhir_server / Observation_WardUnitCapacity). Not a
 producer of fhir.Observation — that grain is SFI-only.
 """
 
-from datetime import UTC, datetime
+from dataclasses import dataclass, field
+from datetime import UTC, datetime, timedelta
 from typing import Any
 
 import dagster as dg
@@ -26,11 +27,10 @@ from DSA.FHIR.utils.dfm_query import build_fhir_archive_query
 from DSA.FHIR.utils.fhir_checkpoint import advance_fhir_checkpoint
 from DSA.FHIR.utils.ifdb.fhir_posting import prepare_resources_for_upsert
 from DSA.FHIR.utils.ifdb.posting_config import TAG_CHUNK_SIZE, TAG_MAX_WORKERS
-from DSA.FHIR.utils.ifdb.transforms import is_true_flag, normalize_oracle_id
+from DSA.FHIR.utils.ifdb.transforms import ifdb_datetime_to_fhir, is_true_flag, normalize_oracle_id
 from DSA.FHIR.utils.ifdb.ward_unit_bed import (
     KAPACITET_TYPE_DISPONIBLE,
     KAPACITET_TYPE_NORMEREDE,
-    archive_datetime_to_fhir,
     build_capacity_identifier_value,
     parse_antal,
 )
@@ -52,6 +52,9 @@ from utils.fhir.is_deleted_extension import build_is_deleted_extension
 
 BATCH_SIZE = 10_000
 
+# A capacity row whose sengeenhed Location is still missing after this long is given up.
+UNRESOLVED_SUBJECT_MAX_AGE = timedelta(days=3)
+
 _KAPACITET_SOURCES: tuple[tuple[str, str], ...] = (
     ("arc.ifdb_sengeenhed_disponible", KAPACITET_TYPE_DISPONIBLE),
     ("arc.ifdb_sengeenhed_normerede", KAPACITET_TYPE_NORMEREDE),
@@ -68,28 +71,57 @@ KAPACITET_REFERENCE_CONFIGS = [
 ]
 
 
+@dataclass
+class _UnresolvedSubjects:
+    """Capacity rows dropped for an unresolved sengeenhed Location, and what happens to them."""
+
+    held_back: int = 0
+    abandoned: int = 0
+    oldest_held_back: datetime | None = None
+    abandoned_sengeenhed_ids: set[str] = field(default_factory=set)
+
+    @property
+    def dropped(self) -> int:
+        return self.held_back + self.abandoned
+
+    @property
+    def checkpoint_hold(self) -> str | None:
+        """The checkpoint that makes the next run read the oldest held-back row again."""
+        if self.oldest_held_back is None:
+            return None
+        just_below = self.oldest_held_back - timedelta(microseconds=1)
+        return just_below.isoformat(sep=" ", timespec="microseconds")
+
+
 def _transform_capacity_to_fhir(
     rows: list[dict[str, Any]],
     context: dg.AssetExecutionContext,
+    source_updated_at: dict[str, datetime] | None = None,
 ) -> list[Observation]:
-    """Transform disponible/normerede archive rows to Observation resources."""
+    """Transform disponible/normerede archive rows to Observation resources.
+
+    ``source_updated_at`` receives each row's ``dw_timestamp_update`` keyed by identifier value.
+    """
     observations: list[Observation] = []
     skipped = 0
 
     for row in rows:
         kapacitet_type = row.get("kapacitet_type")
         sengeenhed_id = normalize_oracle_id(row.get("SENGEENHED_ID"))
-        fra_fhir = archive_datetime_to_fhir(row.get("FRA"))
+        fra_fhir = ifdb_datetime_to_fhir(row.get("FRA"))
         count = parse_antal(row.get("ANTAL"))
         if not kapacitet_type or not sengeenhed_id or fra_fhir is None or count is None:
             skipped += 1
             continue
 
-        til_fhir = archive_datetime_to_fhir(row.get("TIL"))
+        til_fhir = ifdb_datetime_to_fhir(row.get("TIL"))
         deleted = 1 if is_true_flag(row.get("dw_is_deleted")) else 0
         identifier_value = build_capacity_identifier_value(
             kapacitet_type, sengeenhed_id, row.get("FRA")
         )
+
+        if source_updated_at is not None:
+            source_updated_at[identifier_value] = row["dw_timestamp_update"]
 
         observations.append(
             Observation(
@@ -142,32 +174,44 @@ def _transform_capacity_to_fhir(
 def _filter_unresolved_subjects(
     observations: list[Observation],
     context: dg.AssetExecutionContext,
-    counters: dict[str, int] | None = None,
+    unresolved: _UnresolvedSubjects,
+    source_updated_at: dict[str, datetime],
+    run_started_at: datetime,
 ) -> list[Observation]:
-    """Drop Observations whose sengeenhed Location subject did not resolve.
+    """Drop Observations whose sengeenhed Location did not resolve, and record them in ``unresolved``.
 
-    ``counters`` carries the drop count out to the asset's metadata: with a
-    half-built fhir.Sengeenhed the capacity would otherwise disappear with no
-    trace but a log line.
+    A dropped row younger than ``UNRESOLVED_SUBJECT_MAX_AGE`` is held back: the checkpoint stays
+    below it so a later run reads it again. An older row is given up.
     """
     kept: list[Observation] = []
-    dropped = 0
     for obs in observations:
         if obs.subject and getattr(obs.subject, "id", None):
             kept.append(obs)
             continue
-        dropped += 1
         subject_id = "unknown"
         if obs.subject and getattr(obs.subject, "identifier", None):
             subject_id = str(obs.subject.identifier.value or "unknown")
+        updated_at = source_updated_at[obs.identifier[0].value]
+        if run_started_at - updated_at > UNRESOLVED_SUBJECT_MAX_AGE:
+            unresolved.abandoned += 1
+            unresolved.abandoned_sengeenhed_ids.add(subject_id)
+            continue
+        unresolved.held_back += 1
         context.log.warning(
             f"Could not resolve sengeenhed Location for Observation subject {subject_id}"
         )
-    if dropped:
-        context.log.warning(f"Dropped {dropped} kapacitet Observations with unresolved subject")
-    if counters is not None:
-        counters["unresolved_subject_dropped"] = (
-            counters.get("unresolved_subject_dropped", 0) + dropped
+        if unresolved.oldest_held_back is None or updated_at < unresolved.oldest_held_back:
+            unresolved.oldest_held_back = updated_at
+    if unresolved.abandoned:
+        context.log.warning(
+            f"Gave up {unresolved.abandoned} kapacitet Observations whose sengeenhed Location "
+            f"is still missing after {UNRESOLVED_SUBJECT_MAX_AGE}: "
+            f"sengeenhed ids {sorted(unresolved.abandoned_sengeenhed_ids)}"
+        )
+    if unresolved.held_back:
+        context.log.warning(
+            f"Holding back the checkpoint for {unresolved.held_back} kapacitet Observations "
+            "with unresolved subject"
         )
     return kept
 
@@ -177,7 +221,9 @@ def _post_capacity_to_fhir(
     observations: list[Observation],
     fhir_database: FHIRDatabaseResource,
     extracted_count: int,
-    counters: dict[str, int] | None = None,
+    unresolved: _UnresolvedSubjects,
+    source_updated_at: dict[str, datetime],
+    run_started_at: datetime,
 ) -> int:
     """Resolve subject Locations and upsert capacity Observations."""
     logger = dg.get_dagster_logger()
@@ -192,7 +238,9 @@ def _post_capacity_to_fhir(
         reference_configs=KAPACITET_REFERENCE_CONFIGS,
         logger=logger,
     )
-    observations = _filter_unresolved_subjects(observations, context, counters=counters)
+    observations = _filter_unresolved_subjects(
+        observations, context, unresolved, source_updated_at, run_started_at
+    )
     if not observations:
         return 0
 
@@ -275,21 +323,34 @@ def fhir_server_observation_ward_unit_capacity_dfm(
             finally:
                 cursor.close()
 
-        dropped: dict[str, int] = {}
+        unresolved = _UnresolvedSubjects()
+        source_updated_at: dict[str, datetime] = {}
+        run_started_at = (
+            datetime.fromisoformat(run_ctx.started_at)
+            if run_ctx.started_at
+            else datetime.now(UTC).replace(tzinfo=None)
+        )
         if tagged_rows:
-            observations = _transform_capacity_to_fhir(tagged_rows, context)
+            observations = _transform_capacity_to_fhir(tagged_rows, context, source_updated_at)
             total_posted = _post_capacity_to_fhir(
                 context=context,
                 observations=observations,
                 fhir_database=fhir_database,
                 extracted_count=total_fetched,
-                counters=dropped,
+                unresolved=unresolved,
+                source_updated_at=source_updated_at,
+                run_started_at=run_started_at,
             )
 
         context.log.info(f"Done: {total_fetched} fetched, {total_posted} posted")
 
         new_checkpoint = advance_fhir_checkpoint(
-            dfm, run_ctx, "Observation_WardUnitCapacity", config, total_fetched
+            dfm,
+            run_ctx,
+            "Observation_WardUnitCapacity",
+            config,
+            total_fetched,
+            hold_back_to=unresolved.checkpoint_hold,
         )
 
         dfm.complete_dfm_run(
@@ -301,10 +362,12 @@ def fhir_server_observation_ward_unit_capacity_dfm(
             metadata={
                 "posted_count": total_posted,
                 "fetched_count": total_fetched,
-                # Kapacitet uden en oploest sengeenhed forsvinder. Tallet hoerer
+                # Kapacitet uden en oploest sengeenhed postes ikke. Tallene hoerer
                 # i metadata, ikke kun i loggen: en tom eller halv
                 # fhir.Sengeenhed viser sig praecis her.
-                "unresolved_subject_dropped": dropped.get("unresolved_subject_dropped", 0),
+                "unresolved_subject_dropped": unresolved.dropped,
+                "unresolved_subject_held_back": unresolved.held_back,
+                "unresolved_subject_abandoned": unresolved.abandoned,
                 "mode": config.mode,
                 "decorated_at": dg.MetadataValue.text(datetime.now(UTC).isoformat()),
             }

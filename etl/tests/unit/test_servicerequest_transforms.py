@@ -6,6 +6,8 @@
 
 """Unit tests for IFDB ServiceRequest transforms."""
 
+from datetime import datetime, timedelta
+
 import pytest
 from DSA.FHIR.ServiceRequest import ServiceRequest_IFDB_dfm as sr_mod
 from DSA.FHIR.ServiceRequest.ServiceRequest_IFDB_dfm import (
@@ -15,7 +17,8 @@ from DSA.FHIR.ServiceRequest.ServiceRequest_IFDB_dfm import (
     _transform_ris_ydelse_to_service_requests,
 )
 from DSA.FHIR.utils.code_normalization import shak_identifier_value
-from DSA.FHIR.utils.ifdb.ris_ydelse_xml import extract_ris_row_fields
+from DSA.FHIR.utils.sql_on_fhir.sof_utils import SOF_RESOURCE_CONFIGS, SofRowPreparer
+from DSI.oracle.ifdb_xml.ris_ydelse_parser import extract_ris_row_fields
 from utils.fhir.condition_categories import (
     CODE_REFERRAL_INDICATION,
     SYSTEM_CONDITION_CATEGORY_LOCAL,
@@ -28,6 +31,7 @@ from utils.fhir.fhir_extensions import (
     EXTENSION_SOURCE_TABLE,
 )
 from utils.fhir.identifier_systems import (
+    SYSTEM_IFDB_EPISODE_OF_CARE_ID,
     SYSTEM_IFDB_HENVISNING_ID,
     SYSTEM_IFDB_PATIENT_ID,
     SYSTEM_IFDB_RIS_YDELSE,
@@ -36,6 +40,7 @@ from utils.fhir.identifier_systems import (
     SYSTEM_SHAK,
     SYSTEM_SKS,
     SYSTEM_SKS_D,
+    SYSTEM_SOR,
 )
 from utils.fhir.is_deleted_extension import EXTENSION_FHIR_IS_DELETED
 
@@ -75,8 +80,10 @@ class _MockContext:
     log = _Log()
 
 
-def _ris_transform(rows):
-    return _transform_ris_ydelse_to_service_requests(rows, _MockContext())
+def _ris_transform(rows, shak_to_sor=None):
+    return _transform_ris_ydelse_to_service_requests(
+        rows, _MockContext(), shak_to_sor=shak_to_sor or {}
+    )
 
 
 def _ris_requests(rows):
@@ -423,28 +430,6 @@ def test_ris_rows_carry_modtidspunkt_extension():
     assert EXTENSION_MODTIDSPUNKT in urls
 
 
-def test_fetch_latest_history_picks_newest_per_henvisning(monkeypatch):
-    grouped = {
-        "H1": [
-            {
-                "HENVISNING_ID": "H1",
-                "BESLUT_TIDSPUNKT": "2025-01-01T00:00:00",
-                "ORDNING": 1,
-                "DIAGNOSE_ID": "OLD",
-            },
-            {
-                "HENVISNING_ID": "H1",
-                "BESLUT_TIDSPUNKT": "2025-03-01T00:00:00",
-                "ORDNING": 2,
-                "DIAGNOSE_ID": "NEW",
-            },
-        ]
-    }
-    monkeypatch.setattr(sr_mod, "chunked_in_fetch_grouped", lambda *a, **k: grouped)
-    latest = sr_mod._fetch_latest_history_for_batch(["H1"], object())
-    assert latest["H1"]["DIAGNOSE_ID"] == "NEW"
-
-
 def test_build_enrichment_for_batch_keys_on_henvisning_and_episode(monkeypatch):
     """The archive lookup is keyed, so every row in the batch is covered.
 
@@ -497,6 +482,13 @@ def test_ris_source_meta_carries_rekvirent_producent_shak():
     assert parts["rekvirentShak"].valueIdentifier.value == "4202041"
     assert parts["producentShak"].valueIdentifier.system == SYSTEM_SHAK
     assert parts["producentShak"].valueIdentifier.value == "6008053"
+
+
+def test_ris_kontakt_starttidspunkt_gets_danish_offset():
+    requests = _ris_requests([_ris_row()])
+    kontakt = _source_meta_parts(requests[0], EXTENSION_SERVICE_REQUEST_RIS_SOURCE_META)["kontakt"]
+    parts = {p.url: p for p in kontakt.extension}
+    assert parts["starttidspunkt"].valueString == "2026-05-11T14:23:00+02:00"
 
 
 def test_ris_source_meta_shak_absent_when_no_org_block():
@@ -648,6 +640,10 @@ def test_ris_posting_posts_referral_conditions_before_service_requests():
     cond_prepare = mock_prepare.call_args_list[0].kwargs
     assert cond_prepare["resource_type"] == "Condition"
     assert cond_prepare["preferred_id_systems"] == [SYSTEM_IFDB_RIS_YDELSE_DIAGNOSE]
+    assert (
+        sr_mod.EPISODE_OF_CARE_EXTENSION_REFERENCE_CONFIG
+        in cond_prepare["nested_reference_configs"]
+    )
 
 
 # ---------------------------------------------------------------------------
@@ -677,34 +673,6 @@ def _sr(patient_id: str | None, source_id: str):
         extension=None,
         identifier=[Identifier.construct(system=SYSTEM_IFDB_HENVISNING_ID, value=source_id)],
     )
-
-
-def test_dfm_batches_create_missing_patients_from_archive():
-    """Begge DFM-portionsstier løser manglende patienter fra arkivet (som aktivitetsresultat)."""
-    from unittest.mock import MagicMock, patch
-
-    import dagster as dg
-    from DSA.FHIR.ServiceRequest import ServiceRequest_IFDB_dfm as m
-
-    result = dg.MaterializeResult(
-        metadata={"posted_count": dg.MetadataValue.int(1), "failed_count": dg.MetadataValue.int(0)}
-    )
-    mssql, fhir_db, ctx = MagicMock(), MagicMock(), MagicMock()
-    with (
-        patch.object(m, "_build_enrichment_for_batch", return_value=({}, {})),
-        patch.object(
-            m, "_transform_henvisning_to_service_requests", return_value=[_sr("p1", "h1")]
-        ),
-        patch.object(
-            m, "_transform_ris_ydelse_to_service_requests", return_value=([_sr("p1", "r1")], [])
-        ),
-        patch.object(m, "_post_service_requests_to_fhir", return_value=result) as post,
-    ):
-        assert m._process_henvisning_batch(ctx, [{"OBJEKT_ID": 1}], mssql, fhir_db, None) == (1, 0)
-        assert m._process_ris_batch(ctx, [{"OBJEKT_ID": 2}], mssql, fhir_db, None) == (1, 0)
-    for call in post.call_args_list:
-        assert call.kwargs["mssql"] is mssql
-        assert call.kwargs["resolve_missing_dependencies"] is True
 
 
 def test_unresolved_patient_drops_only_the_affected_requests_and_counts_them_failed():
@@ -839,31 +807,28 @@ def test_henvisning_status_oversaetter_alle_ti_kildevaerdier(suffix, tekst, expe
     assert sr_mod._map_henvisning_status(row) == expected
 
 
-def test_henvisning_status_kodetekst_bruges_naar_koden_mangler():
-    row = {"SLETTET": "0", "STATUS_KODE": None, "STATUS_KODETEKST": "Sendt (ingen kvittering)"}
-    assert sr_mod._map_henvisning_status(row) == "active"
-
-
-def test_henvisning_status_slettet_vinder():
-    row = {
-        "SLETTET": "1",
-        "STATUS_KODE": _STATUS_PREFIX + "Afsluttet",
-        "STATUS_KODETEKST": "Afsluttet",
-    }
-    assert sr_mod._map_henvisning_status(row) == "entered-in-error"
-
-
-def test_henvisning_status_fhir_koder_gaar_igennem_uaendret():
-    assert (
-        sr_mod._map_henvisning_status({"SLETTET": "0", "STATUS_KODE": "completed"}) == "completed"
-    )
-
-
-def test_henvisning_status_ukendt_vaerdi_bliver_unknown():
-    assert (
-        sr_mod._map_henvisning_status({"SLETTET": "0", "STATUS_KODE": _STATUS_PREFIX + "NyVaerdi"})
-        == "unknown"
-    )
+@pytest.mark.parametrize(
+    ("row", "expected"),
+    [
+        (
+            {"SLETTET": "0", "STATUS_KODE": None, "STATUS_KODETEKST": "Sendt (ingen kvittering)"},
+            "active",
+        ),
+        (
+            {
+                "SLETTET": "1",
+                "STATUS_KODE": _STATUS_PREFIX + "Afsluttet",
+                "STATUS_KODETEKST": "Afsluttet",
+            },
+            "entered-in-error",
+        ),
+        ({"SLETTET": "0", "STATUS_KODE": "completed"}, "completed"),
+        ({"SLETTET": "0", "STATUS_KODE": _STATUS_PREFIX + "NyVaerdi"}, "unknown"),
+    ],
+    ids=["kodetekst_naar_koden_mangler", "slettet_vinder", "fhir_kode_uaendret", "ukendt_vaerdi"],
+)
+def test_henvisning_status_ud_over_kildevaerdierne(row, expected):
+    assert sr_mod._map_henvisning_status(row) == expected
 
 
 def test_henvisning_source_meta_baerer_afsendelsesdato():
@@ -942,6 +907,36 @@ def test_referral_dates_and_named_visitation_list_are_preserved():
     assert hist["faellesvisitation"].valueBoolean is None
 
 
+@pytest.mark.parametrize(
+    "wall_clock",
+    [datetime(2026, 10, 20, 8, 15), datetime(2026, 10, 27, 8, 15)],
+    ids=["summer_time", "winter_time"],
+)
+def test_referral_times_land_in_the_flat_table_as_ifdb_wall_clock(wall_clock):
+    times = {
+        "henvisningsdato": wall_clock,
+        "afsendelsesdato": wall_clock + timedelta(minutes=1),
+        "modtaget": wall_clock + timedelta(minutes=2),
+        "slutdato": wall_clock + timedelta(minutes=3),
+    }
+    req = _transform_henvisning_to_service_requests(
+        [_henvisning_row(**{column.upper(): value for column, value in times.items()})],
+        _MockContext(),
+        {},
+        {},
+    )[0]
+    parts = _source_meta_parts(req, EXTENSION_HENVISNING_SOURCE_META)
+    cfg = SOF_RESOURCE_CONFIGS["servicerequest_view"]
+    prepare = SofRowPreparer(
+        list(times),
+        cfg["mssql_table"],
+        cfg,
+        null_sentinel_columns=cfg.get("null_sentinel_columns"),
+        normalized_datetime_columns=cfg["normalized_datetime_columns"],
+    )
+    assert prepare(tuple(parts[column].valueDateTime for column in times)) == tuple(times.values())
+
+
 def test_requested_referral_fields_survive_without_organisation_resolution():
     row = {c: "SYNTHETIC" for c in sr_mod._HENVISNING_RAW_FIELDS}
     extensions = sr_mod._build_henvisning_source_meta(row, None, None)
@@ -966,3 +961,61 @@ def test_treating_department_is_not_invented_as_requester():
     assert req.requester is None
     parts = _source_meta_parts(req, EXTENSION_HENVISNING_SOURCE_META)
     assert parts["behandlerAfdelingSorkode"].valueString == "SYNTHETIC-TREATING"
+
+
+def test_ris_requester_resolved_from_rekvirent_shak_via_sor():
+    (mapped,) = _ris_requests_with_map({"4202041": "SOR-REQ"})
+    assert mapped.requester.type == "Organization"
+    assert mapped.requester.identifier.system == SYSTEM_SOR
+    assert mapped.requester.identifier.value == "SOR-REQ"
+
+    (unmapped,) = _ris_requests_with_map({"6008053": "SOR-PRODUCENT"})
+    assert unmapped.requester is None
+
+
+def _ris_requests_with_map(shak_to_sor):
+    requests, _ = _ris_transform([_ris_row()], shak_to_sor=shak_to_sor)
+    return requests
+
+
+def test_ris_referral_condition_carries_episode_of_care():
+    _, (condition,) = _ris_transform([_ris_row()])
+    (eoc,) = [e for e in condition.extension if e.url == EXTENSION_EPISODE_OF_CARE]
+    assert eoc.valueReference.identifier.system == SYSTEM_IFDB_EPISODE_OF_CARE_ID
+    assert eoc.valueReference.identifier.value == "EOC-1"
+
+    _, (without_episode,) = _ris_transform([_ris_row(EPISODE_OF_CARE_ID=None)])
+    assert EXTENSION_EPISODE_OF_CARE not in {e.url for e in without_episode.extension}
+
+
+def test_load_shak_to_sor_keeps_direct_normalised_unambiguous_mappings():
+    from unittest.mock import MagicMock
+
+    cursor = MagicMock()
+    cursor.fetchall.return_value = [
+        ("4202.041", "SOR-A", "equivalent"),
+        ("4202041", "SOR-A", "equivalent"),
+        ("5000.1", "SOR-B", "equivalent"),
+        ("50001", "SOR-C", "equivalent"),
+        ("6008", None, "equivalent"),
+        ("7000", "SOR-D", "inexact"),
+    ]
+    mssql = MagicMock()
+    mssql.get_connection.return_value.__enter__.return_value.cursor.return_value = cursor
+
+    assert sr_mod._load_shak_to_sor(mssql) == {"4202041": "SOR-A"}
+
+
+def test_load_shak_to_sor_fails_without_usable_direct_mappings():
+    """An empty map must stop the run before RIS rows are posted without requester."""
+    from unittest.mock import MagicMock
+
+    import dagster as dg
+
+    cursor = MagicMock()
+    cursor.fetchall.return_value = [("7000", "SOR-D", "inexact"), ("6008", None, "equivalent")]
+    mssql = MagicMock()
+    mssql.get_connection.return_value.__enter__.return_value.cursor.return_value = cursor
+
+    with pytest.raises(dg.Failure, match="cm_shak_to_sor"):
+        sr_mod._load_shak_to_sor(mssql)

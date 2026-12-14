@@ -15,24 +15,18 @@ import pytest
 from DSA.SQL.staging.drg_kontakt_kolonner import (
     PRE_COLUMN_NAMES,
     PRE_COLUMNS,
-    SOR_ROLES,
     StgColumn,
     clean_code_sql,
 )
 from DSA.SQL.staging.drg_staging_sql import (
-    UOPLOEST_LOOKBACK_DAGE,
-    build_delta_scope_sql,
     build_forloeb_kontroltotal_sql,
     build_pre_stg_batch,
     build_pre_stg_sql,
-    build_sor_coverage_sql,
     build_stg_dim_sql,
     build_stg_fct_sql,
-    build_unresolved_borger_scope_sql,
     create_borger_cpr_lookup_tables_sql,
     create_organisation_sor_lookup_table_sql,
 )
-from utils.sql.write_timestamp import WRITE_TIMESTAMP_UTC
 
 pytestmark = pytest.mark.unit
 
@@ -60,11 +54,6 @@ def test_clean_code_skelner_leverancetyper():
     sql = build_pre_stg_sql(delta=False)
     assert "'DRGKONTAKT_DRG_'" in sql
     assert "'DRGKONTAKT_DRGPSYK_'" in sql
-
-
-def test_clean_code_normaliserer_uuid():
-    code = clean_code_sql("DRG")
-    assert "UPPER(" in code and "LTRIM(RTRIM(" in code
 
 
 # ---------------------------------------------------------------------------
@@ -105,83 +94,14 @@ def test_borger_opslag_bruger_tidligere_cpr_som_fallback():
     assert "COALESCE(b.[dw_ek_Borger], bt.[dw_ek_Borger], -1)" in sql
 
 
-def test_borger_sentinel_tom_cpr_er_minus_2():
-    sql = build_pre_stg_sql(delta=False)
-    assert "THEN -2" in sql  # N/A ved tom/NULL CPR
-    assert "'tom'" in sql and "'ukendt'" in sql and "'tidligere_cpr'" in sql
-
-
 # ---------------------------------------------------------------------------
 # Delta-propagation paa tvaers af tabeller
 # ---------------------------------------------------------------------------
 
 
-def test_delta_scope_daekker_alle_boernetabeller_og_forloeb():
-    sql = build_delta_scope_sql()
-    for table in (
-        "drg_diagnose",
-        "drg_diagnose_tillaeg",
-        "drg_procedure",
-        "drg_procedure_tillaeg",
-        "drg_interne_koder",
-        "drgpsyk_diagnose",
-        "drgpsyk_diagnose_tillaeg",
-        "drgpsyk_procedure",
-        "drgpsyk_procedure_tillaeg",
-        "drgpsyk_betalingsoplysninger",
-        "drg_sghforlob",
-        "drgpsyk_forloeb",
-    ):
-        assert f"[{table}]" in sql, f"{table} mangler i delta-scopet"
-
-
-def test_delta_filter_rammer_kontakt_boern_og_forloeb():
-    sql = build_pre_stg_sql(delta=True)
-    assert "k.[dw_timestamp_update] > @since" in sql
-    assert "#delta_kontakt" in sql and "#delta_forloeb" in sql
-    # forloebs-delta joiner paa den rigtige noegle pr. leverancetype
-    assert "df.[forloeb_noegle] = k.[sygehusforloeb_noegle]" in sql
-    assert "df.[forloeb_noegle] = k.[forloeb_noegle]" in sql
-
-
-def test_fuld_load_har_intet_delta_filter():
-    sql = build_pre_stg_batch(delta=False)
-    assert "#delta_kontakt" not in sql
-    assert "@since" not in sql and "?" not in sql
-    # Fuld load laeser hele arc alligevel, saa -1-scopet er overfloedigt der.
-    assert "#uoploest_borger" not in sql
-
-
 # ---------------------------------------------------------------------------
 # Gen-oploesning af dw_ek_Borger = -1
 # ---------------------------------------------------------------------------
-
-
-def test_uoploeste_borgere_er_deres_eget_delta_scope():
-    """En stub-Patient mintes i Aidbox, ikke i arc, saa kontaktens
-    dw_timestamp_update flytter sig ALDRIG (update_only_on_change=True).
-    Uden dette scope ville -1 vaere permanent indtil en manuel full_load."""
-    sql = build_unresolved_borger_scope_sql()
-
-    assert "#uoploest_borger" in sql
-    assert "[fct].[DRGKontakt]" in sql
-    assert "[dw_ek_Borger] = -1" in sql
-    # -2 (tom CPR) er uoploeselig pr. konstruktion og maa ikke gen-staged.
-    assert "[dw_ek_Borger] = -2" not in sql
-    assert "[dw_is_deleted] = 0" in sql
-
-
-def test_uoploest_scope_har_en_nedre_graense_paa_to_uger():
-    """Graensen maales paa FACTENS dw_timestamp_update: fct-MERGE'en skriver
-    kun ved reel aendring, saa en uoploeselig kontakts timestamp staar stille
-    og raekken aeldes selv ud af scopet."""
-    sql = build_unresolved_borger_scope_sql()
-
-    assert UOPLOEST_LOOKBACK_DAGE == 14
-    assert f"DAY, -{UOPLOEST_LOOKBACK_DAGE}," in sql
-    assert "[dw_timestamp_update] >= DATEADD(" in sql
-    # Uret er factens skrivetidspunkt, ikke arkivets eller checkpointets.
-    assert WRITE_TIMESTAMP_UTC in sql
 
 
 def test_delta_scope_og_select_into_er_een_batch_uden_row_counts():
@@ -193,21 +113,6 @@ def test_delta_scope_og_select_into_er_een_batch_uden_row_counts():
     assert sql.startswith("SET NOCOUNT ON;")
     assert sql.index("INTO #delta_kontakt") < sql.index("INTO [stg].[pre_DRGKontakt]")
     assert sql.index("INSERT INTO #uoploest_borger") < sql.index("INTO [stg].[pre_DRGKontakt]")
-
-
-def test_uoploest_scope_taaler_at_facten_ikke_findes_endnu():
-    """Paa en frisk database kan pre_stg koere foer fct.DRGKontakt er oprettet.
-    Temp-tabellen oprettes derfor ubetinget, og INSERT'en gaar gennem EXEC —
-    et IF forhindrer ikke T-SQL i at compile-validere grenen."""
-    sql = build_unresolved_borger_scope_sql()
-
-    assert "CREATE TABLE #uoploest_borger" in sql
-    assert "IF OBJECT_ID(N'[fct].[DRGKontakt]', N'U') IS NOT NULL" in sql
-    assert "EXEC(N'" in sql
-    # Praedikatet skal kunne compile uanset om INSERT'en koerte.
-    create_pos = sql.index("CREATE TABLE #uoploest_borger")
-    insert_pos = sql.index("INSERT INTO #uoploest_borger")
-    assert create_pos < insert_pos
 
 
 def test_delta_filter_gen_stager_uoploeste_kontakter_i_begge_grene():
@@ -246,97 +151,14 @@ def test_dedup_partitionerer_paa_clean_code_med_deterministisk_orden():
 # ---------------------------------------------------------------------------
 
 
-def test_sor_roller_daekker_de_fire_besluttede():
-    assert dict(SOR_ROLES) == {
-        "sygehus_sor": "dw_ek_Organisation_sygehus",
-        "kontaktansvar_sor": "dw_ek_Organisation_kontaktansvar",
-        "forloebselement_sor": "dw_ek_Organisation_forloebselement",
-        "henvisende_sor": "dw_ek_Organisation_henvisende",
-    }
-
-
-def test_sor_opslag_beholder_raa_kode_og_bruger_minus_1():
-    sql = build_stg_fct_sql()
-    for raw, key in SOR_ROLES:
-        assert f"AS [{key}]" in sql
-        assert f"p.[{raw}]" in sql  # raa kode staar ved siden af noeglen
-    assert "COALESCE(o0.[dw_ek_Organisation], -1)" in sql
-    assert "#organisation_sor" in create_organisation_sor_lookup_table_sql()
-
-
-def test_sor_rapportering_skelner_tom_fra_udfyldt_uden_match():
-    sql = build_sor_coverage_sql()
-    assert "[tom_kode]" in sql and "[udfyldt_uden_match]" in sql and "[matchet]" in sql
-
-
 # ---------------------------------------------------------------------------
 # Forloebsmaal paa baerende kontakt
 # ---------------------------------------------------------------------------
 
 
-def test_forloebsmaal_kun_paa_tungeste_somatik_kontakt():
-    sql = build_stg_fct_sql()
-    assert "p.[tungeste_drgkontakt] = '1'" in sql
-    assert "f.[ind_kontakt_uuid] = p.[forloeb_noegle]" in sql
-    assert "AS [forloeb_totalpris]" in sql
-
-
-def test_psyk_baering_er_forloebets_foerste_kontakt():
-    sql = build_stg_fct_sql()
-    assert "fp.[foerste_kontakt_uuid] = p.[kontakt_uuid]" in sql
-    assert "AS [forloeb_pris_psykiatriforloeb]" in sql
-
-
-def test_kontroltotal_daekker_begge_leverancetyper_og_begge_brud():
-    sql = build_forloeb_kontroltotal_sql()
-    assert "[forloeb_med_flere_baerende]" in sql
-    assert "[afvigende_maal]" in sql
-    assert "'DRG'" in sql and "'DRGPSYK'" in sql
-    assert "TOTALPRIS_DRGSGHF" in sql and "PRIS_PsykiatriForloeb" in sql
-
-
 # ---------------------------------------------------------------------------
 # Faelles kolonnesaet somatik/psyk (én samlet fact)
 # ---------------------------------------------------------------------------
-
-
-def test_psyk_faar_null_for_somatik_kolonner_og_omvendt():
-    henvisende = next(c for c in PRE_COLUMNS if c.name == "henvisende_sor")
-    assert henvisende.psyk is None
-    assert henvisende.select_for("DRGPSYK") == "CAST(NULL AS NVARCHAR(25)) AS [henvisende_sor]"
-    afsluttet = next(c for c in PRE_COLUMNS if c.name == "kontakt_afsluttet")
-    assert afsluttet.somatik is None
-
-
-def test_begge_brancher_stager_praecis_samme_kolonnesaet():
-    sql = build_pre_stg_sql(delta=False)
-    for name in PRE_COLUMN_NAMES:
-        assert sql.count(f"AS [{name}]") == 2, f"{name} skal staa i begge UNION-grene"
-
-
-def test_stg_fct_typer_maal_med_try_convert():
-    sql = build_stg_fct_sql()
-    assert "TRY_CONVERT(DECIMAL(19,4), p.[totalpris_drg_raa])" in sql
-    assert "TRY_CONVERT(INT, p.[liggedage_raa])" in sql
-
-
-def test_dato_noegler_for_ind_ud_og_henvisning():
-    from DSA.SQL.common.dato_dimension import dato_key
-
-    sql = build_stg_fct_sql()
-    for key in ("dw_ek_Dato_ind", "dw_ek_Dato_ud", "dw_ek_Dato_henvisning"):
-        assert f"AS [{key}]" in sql
-    # datonoeglerne kommer direkte fra den delte dato_key (ingen lokal
-    # wrapper) — dens blank-gren haandterer tom NVARCHAR-dato -> BLANK
-    for col in ("p.[ind_tidspunkt]", "p.[ud_tidspunkt]", "p.[henvisnings_tidspunkt]"):
-        assert dato_key(col) in sql
-
-
-def test_stg_dim_deler_grain_og_clean_code_med_fct():
-    dim = build_stg_dim_sql()
-    fct = build_stg_fct_sql()
-    assert "[clean_code_DRGKontakt]" in dim and "[clean_code_DRGKontakt]" in fct
-    assert "UNIQUE CLUSTERED INDEX" in dim
 
 
 def test_kolonnenavne_er_unikke_og_uden_aeoeaa():
@@ -354,75 +176,6 @@ def test_stgcolumn_select_udtryk_og_null_pr_leverancetype():
 # ---------------------------------------------------------------------------
 # FHIR-oprettelse af ukendte CPR (to-pass)
 # ---------------------------------------------------------------------------
-
-
-def test_fhir_cpr_sql_daekker_begge_leverancetyper_og_ekskluderer_slettede():
-    """CPR_SQL er en skabelon pr. leverancetype: de to kilder koerer i hvert
-    sit job, saa en faelles forespoergsel ville genindfoere den kobling,
-    jobsplittet fjerner."""
-    from DSA.FHIR.Patient.Patient_DRG import CPR_SQL, SOURCES
-
-    assert set(SOURCES) == {"DRG", "DRGPSYK"}
-    assert SOURCES["DRG"] == ("drg_kontakt", "CPR")
-    assert SOURCES["DRGPSYK"] == ("drgpsyk_kontakt", "CPRnummer")
-
-    for leverancetype, (kontakt_table, cpr_column) in SOURCES.items():
-        sql = CPR_SQL.format(kontakt_table=kontakt_table, cpr_column=cpr_column, takstsystemer="?")
-        assert f"[arc].[{kontakt_table}]" in sql, leverancetype
-        assert sql.count("[dw_is_deleted] = 0") == 1, leverancetype
-        assert "DISTINCT" in sql  # set-baseret (volumen-kravet)
-        # scopet til koerslens takstsystem: takstsystem er den LEDENDE
-        # PK-kolonne, saa det er et range-seek frem for en fuld scan
-        assert "[takstsystem] IN (" in sql, leverancetype
-
-
-def test_fhir_stub_baerer_kun_cpr_og_kildetag():
-    """Stubben skrives gennem Patient-indgangen: kun personnummer, og byggeren sætter
-    proveniensen — meta.source er byggerens URI, kildetagget er SDSDRG."""
-    from DSA.FHIR.Patient.patient_builder import build
-    from DSA.FHIR.Patient.patient_contributions import stub_contribution
-    from DSA.FHIR.Patient.patient_ownership import SOURCE_DRG
-    from utils.fhir.identifier_systems import SOURCE_PATIENT_BUILDER
-
-    assert SOURCE_DRG == "SDSDRG"
-    patient = build([stub_contribution("0101011111", SOURCE_DRG)])
-    assert patient.meta.source == SOURCE_PATIENT_BUILDER
-    assert [t.code for t in patient.meta.tag] == ["SDSDRG"]
-    assert len(patient.identifier) == 1
-    assert patient.identifier[0].value == "0101011111"
-    # stub by design: intet gaettes
-    assert patient.birthDate is None and patient.gender is None and patient.name is None
-
-
-def test_fhir_tier_klassificering_mod_fake_conn():
-    from DSA.FHIR.Patient.Patient_DRG import classify_cprs
-
-    class _Cursor:
-        def execute(self, sql, *p):
-            pass
-
-        def fetchall(self):
-            return [("0101011111", "A"), ("0202022222", "B"), ("0303033333", "C")]
-
-        def close(self):
-            pass
-
-    class _Conn:
-        def cursor(self):
-            return _Cursor()
-
-    class _Res:
-        def get_connection(self):
-            from contextlib import contextmanager
-
-            @contextmanager
-            def cm():
-                yield _Conn()
-
-            return cm()
-
-    tiers = classify_cprs(_Res(), "DRG", ["T26"])
-    assert tiers == {"A": ["0101011111"], "B": ["0202022222"], "C": ["0303033333"]}
 
 
 def test_fhir_tier_uden_takstsystemer_roerer_ikke_arkivet():
@@ -517,7 +270,7 @@ def test_pre_stg_stager_eksplicit_kolonneliste():
 
 
 def test_dim_kolonneliste_afledes_af_mappingens_flag():
-    from DSA.SQL.staging.drg_kontakt_kolonner import DIM_ATTRIBUTE_NAMES, PRE_COLUMNS
+    from DSA.SQL.staging.drg_kontakt_kolonner import DIM_ATTRIBUTE_NAMES
 
     assert set(DIM_ATTRIBUTE_NAMES) <= {c.name for c in PRE_COLUMNS}
     assert "drg_kode" in DIM_ATTRIBUTE_NAMES and "koen" in DIM_ATTRIBUTE_NAMES

@@ -19,26 +19,25 @@ if "mssql_python" not in sys.modules:
 
 import dagster as dg
 import pytest
+from DSI.mssql.extract.sydax_extract_configs import SYDAX_DFM_EXTRACT_CONFIGS
 
 pytestmark = pytest.mark.unit
 
-# The 9 delta tables that use flow_start (Buckets B + C). ext-side target_table
-# -> arc-side name. Identical except for sydax_kreditor,
-# whose ext.* is source-prefix orphaned while arc.* keeps its clean name (see
+# The delta tables (Buckets B + C) use flow_start. ext-side target_table ->
+# arc-side name. Identical except for sydax_kreditor, whose ext.* is
+# source-prefix orphaned while arc.* keeps its clean name (see
 # sydax_archive_configs._EXT_ORPHAN_SOURCE). DFM state keys (flow_start asset
 # name + ArchiveMergeConfig.flow_start_key) are keyed off the arc-side name.
 EXT_TO_ARC = {
-    "sydax_kreditor_legacy_orphan": "sydax_kreditor",
-    "sydax_finanskladde": "sydax_finanskladde",
-    "sydax_finanskonto_omkostningssted": "sydax_finanskonto_omkostningssted",
-    "sydax_finanskonto": "sydax_finanskonto",
-    "sydax_finanskladdelinje": "sydax_finanskladdelinje",
-    "sydax_kreditortransaktion": "sydax_kreditortransaktion",
-    "sydax_finanspostering": "sydax_finanspostering",
-    "sydax_finanspostering_kreditortrans_relation": "sydax_finanspostering_kreditortrans_relation",
-    "sydax_budgetpost": "sydax_budgetpost",
+    cfg.target_table: cfg.target_table.removesuffix("_legacy_orphan")
+    for cfg in SYDAX_DFM_EXTRACT_CONFIGS
+    if not cfg.is_full_load
 }
 ARC_TARGETS = set(EXT_TO_ARC.values())
+
+
+def test_delta_tables_found():
+    assert EXT_TO_ARC, "no delta SydAX extract config found"
 
 
 @pytest.fixture(scope="module")

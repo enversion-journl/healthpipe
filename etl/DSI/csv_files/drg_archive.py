@@ -52,6 +52,7 @@ import dagster as dg
 from core.archive_merge import build_archive_metadata, execute_archive_merge
 from core.dfm_config import ArchiveMergeConfig, RunModeConfig
 from core.dfm_manager import DfmManager
+from core.mssql_application_lock import application_lock
 from core.resources import MSSQLResource
 from DSI.connectors.delivery_detection import (
     DELIVERY_SCHEMA,
@@ -69,6 +70,9 @@ LEVERANCE_TABLE = "DRGLeverance"
 # width is checked before anything is merged (the lesson).
 MAX_AKTIVITETSAAR_WIDTH = 4
 REVISION_TABLE = "drg_pris_revision"
+# Concurrent NOT EXISTS inserts into the revision table deadlock under parallel plans.
+REVISION_LOCK = "drg-pris-revision"
+REVISION_LOCK_TIMEOUT_MS = 300_000
 
 _DATASETS_BY_TABLE = {d.ext_table: d for d in DATASETS}
 
@@ -962,7 +966,10 @@ def _run_archive(
                 f"Dedup slaaet til for denne koersel; konfliktende dubletter "
                 f"fejler fortsat."
             )
-        revisions = capture_price_revisions(conn, dataset, source_scope_src)
+        revisions = 0
+        if dataset.revision_columns:
+            with application_lock(mssql, REVISION_LOCK, timeout_ms=REVISION_LOCK_TIMEOUT_MS):
+                revisions = capture_price_revisions(conn, dataset, source_scope_src)
         if revisions:
             context.log.info(
                 f"arc.{REVISION_TABLE}: {revisions:,} prisaendringer logget for "

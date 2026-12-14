@@ -39,8 +39,14 @@ class ArchiveSource:
     deleted_column: str | None = None
     # Served by dqa_arc_remediation: the check queues its gaps for replay and soft-delete.
     remediation: bool = False
+    # Remediate every entity after each weekly check the source's post-ETL sensor started.
+    auto_remediation: bool = False
     # Keys per IN-list when remediation looks up or replays keys (Oracle caps it at 1000).
     in_list_chunk_size: int = 1000
+
+    def __post_init__(self) -> None:
+        if self.auto_remediation and not self.remediation:
+            raise ValueError(f"ArchiveSource {self.name}: auto_remediation needs remediation=True.")
 
 
 def _base_table(extract_config: DfmExtractConfig, dialect: str = "mssql") -> str:

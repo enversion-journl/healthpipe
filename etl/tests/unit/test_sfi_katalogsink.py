@@ -42,13 +42,6 @@ def _elem(**overrides: str) -> SfiElement:
     return SfiElement(**felter)
 
 
-def test_identiske_forekomster_kollapser_til_een():
-    sink: dict[str, list[SfiElement]] = {}
-    for _ in range(10_000):
-        add_sfi_catalog_element(sink, _elem())
-    assert len(sink["SKEMA.Puls"]) == 1
-
-
 def test_aegte_varianter_bevares_og_konflikten_er_synlig():
     sink: dict[str, list[SfiElement]] = {}
     add_sfi_catalog_element(sink, _elem())

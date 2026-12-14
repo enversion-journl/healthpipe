@@ -61,25 +61,13 @@ def _make_resource(result_sets, description):
     return _FakeMssqlResource(cursor), cursor
 
 
-def test_empty_ids_returns_empty_without_cursor():
+@pytest.mark.parametrize("ids", [[], [None, None]])
+def test_no_usable_ids_returns_empty_without_cursor(ids):
     res, cursor = _make_resource([], [])
     out = chunked_in_fetch(
-        [],
+        ids,
         table="arc.ifdb_x",
         columns=["A", "B"],
-        where_column="A",
-        mssql=res,
-    )
-    assert out == []
-    assert cursor.executes == []
-
-
-def test_all_none_ids_returns_empty():
-    res, cursor = _make_resource([], [])
-    out = chunked_in_fetch(
-        [None, None],
-        table="arc.ifdb_x",
-        columns=["A"],
         where_column="A",
         mssql=res,
     )
@@ -110,7 +98,12 @@ def test_single_chunk_brackets_identifiers_and_binds_params():
     assert "'1'" not in query and "'2'" not in query
 
 
-def test_filters_deleted_rows_by_default():
+@pytest.mark.parametrize(
+    ("kwargs", "filtered"),
+    [({}, True), ({"include_deleted": True}, False)],
+    ids=["default", "include"],
+)
+def test_soft_delete_filter_is_default_and_dropped_by_include_deleted(kwargs, filtered):
     res, cursor = _make_resource([[]], [("ID", None)])
     chunked_in_fetch(
         ["1"],
@@ -118,21 +111,10 @@ def test_filters_deleted_rows_by_default():
         columns=["ID"],
         where_column="ID",
         mssql=res,
+        **kwargs,
     )
-    assert "[dw_is_deleted] = 0" in cursor.executes[0][0]
-
-
-def test_include_deleted_drops_soft_delete_filter():
-    res, cursor = _make_resource([[]], [("ID", None)])
-    chunked_in_fetch(
-        ["1"],
-        table="arc.ifdb_x",
-        columns=["ID"],
-        where_column="ID",
-        mssql=res,
-        include_deleted=True,
-    )
-    assert "dw_is_deleted" not in cursor.executes[0][0]
+    sql = cursor.executes[0][0]
+    assert ("[dw_is_deleted] = 0" in sql, "dw_is_deleted" in sql) == (filtered, filtered)
 
 
 def test_dedupes_and_sorts_ids_before_chunking():

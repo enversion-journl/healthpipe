@@ -22,7 +22,7 @@ from DSA.FHIR.utils.code_normalization import (
     is_sks_diagnosis_code,
     load_ifdb_diagnosis_code_rules,
 )
-from DSA.FHIR.utils.ifdb.xml_aktivitetsresultat import AktivitetsresultatRow
+from DSI.oracle.ifdb_xml.aktivitetsresultat_parser import AktivitetsresultatRow
 from utils.fhir.identifier_systems import (
     SYSTEM_IFDB_AKTIVITETSRESULTAT_CONDITION,
     SYSTEM_IFDB_AKTIVITETSRESULTAT_XML_CONDITION,
@@ -39,30 +39,19 @@ class TestIsSKSDiagnosisCode:
     """Test SKS diagnosis code classification."""
 
     @pytest.mark.parametrize(
-        "code",
+        ("code", "expected"),
         [
-            "SKS.a.diaDA01",
-            "SKS.a.diaI10",
+            ("SKS.a.diaDA01", True),
+            ("SKS.a.oprKABC10", False),
+            ("KPYdelser.Afdelingsydelser.X", False),
+            ("BomKS.a.BomYdelsesTyper.Ambulant", False),
+            ("DA01", False),
+            ("", False),
+            (None, False),
         ],
     )
-    def test_diagnosis_codes(self, code: str) -> None:
-        assert is_sks_diagnosis_code(code) is True
-
-    @pytest.mark.parametrize(
-        "code",
-        [
-            "SKS.a.oprKABC10",
-            "SKS.a.proZXY01",
-            "SKS.a.undZZ3170",
-            "KPYdelser.Afdelingsydelser.X",
-            "BomKS.a.BomYdelsesTyper.Ambulant",
-            "DA01",
-            "",
-            None,
-        ],
-    )
-    def test_non_diagnosis_codes(self, code: str | None) -> None:
-        assert is_sks_diagnosis_code(code) is False
+    def test_classifies_diagnosis_codes(self, code: str | None, expected: bool) -> None:
+        assert is_sks_diagnosis_code(code) is expected
 
     def test_diagnosis_rules_can_add_exact_bare_codes(self, tmp_path) -> None:
         rules_path = tmp_path / "ifdb_diagnosis_code_rules.yml"
@@ -116,7 +105,7 @@ def _make_row(**overrides: object) -> dict:
 class TestBuildConditionDict:
     """Test Condition dict builder."""
 
-    def test_basic_structure(self) -> None:
+    def test_default_row_maps_every_field(self):
         row = _make_row()
         _, cond = _build_aktivitetsresultat_condition_dict(row)
 
@@ -125,6 +114,39 @@ class TestBuildConditionDict:
         assert cond["identifier"][0]["value"] == "12345"
         assert cond["clinicalStatus"]["coding"][0]["code"] == "active"
         assert cond["verificationStatus"]["coding"][0]["code"] == "confirmed"
+
+        row = _make_row()
+        _, cond = _build_aktivitetsresultat_condition_dict(row)
+
+        assert cond["subject"]["identifier"]["system"] == SYSTEM_IFDB_PATIENT_ID
+        assert cond["subject"]["identifier"]["value"] == "PAT-001"
+
+        row = _make_row()
+        _, cond = _build_aktivitetsresultat_condition_dict(row)
+
+        assert cond["encounter"]["identifier"]["system"] == SYSTEM_IFDB_OBJECT_ID
+        assert cond["encounter"]["identifier"]["value"] == "ENC-001"
+
+        row = _make_row()
+        _, cond = _build_aktivitetsresultat_condition_dict(row)
+
+        assert "onsetDateTime" in cond
+        assert "abatementDateTime" not in cond
+
+        row = _make_row()
+        _, cond = _build_aktivitetsresultat_condition_dict(row)
+
+        source_ext = [e for e in cond["extension"] if "ConditionSourceMeta" in e["url"]]
+        assert len(source_ext) == 1
+        sub_urls = {s["url"] for s in source_ext[0]["extension"]}
+        assert "udfoertBrugerrolle" in sub_urls
+        assert "modtidspunkt" in sub_urls
+
+        row = _make_row()
+        _, cond = _build_aktivitetsresultat_condition_dict(row)
+
+        eoc_ext = [e for e in cond["extension"] if "episodeOfCare" in e["url"]]
+        assert len(eoc_ext) == 1
 
     def test_code_mapping(self) -> None:
         # SKS.a.diaI10 -> bare ICD-10 "I10" -> canonical SKS-D "DI10".
@@ -135,27 +157,6 @@ class TestBuildConditionDict:
         assert cond["code"]["coding"][0]["code"] == "DI10"
         assert cond["code"]["coding"][0]["display"] == "Hypertension"
         assert cond["code"]["text"] == "Hypertension"
-
-    def test_subject_reference(self) -> None:
-        row = _make_row()
-        _, cond = _build_aktivitetsresultat_condition_dict(row)
-
-        assert cond["subject"]["identifier"]["system"] == SYSTEM_IFDB_PATIENT_ID
-        assert cond["subject"]["identifier"]["value"] == "PAT-001"
-
-    def test_encounter_reference(self) -> None:
-        row = _make_row()
-        _, cond = _build_aktivitetsresultat_condition_dict(row)
-
-        assert cond["encounter"]["identifier"]["system"] == SYSTEM_IFDB_OBJECT_ID
-        assert cond["encounter"]["identifier"]["value"] == "ENC-001"
-
-    def test_onset_datetime(self) -> None:
-        row = _make_row()
-        _, cond = _build_aktivitetsresultat_condition_dict(row)
-
-        assert "onsetDateTime" in cond
-        assert "abatementDateTime" not in cond
 
     def test_resolved_status_when_period_end(self) -> None:
         row = _make_row(PERIOD_END="2024-06-20T10:00:00")
@@ -176,23 +177,6 @@ class TestBuildConditionDict:
         ]
         assert len(is_deleted) == 1
         assert is_deleted[0].get("valueInteger") == 1
-
-    def test_source_meta_extension(self) -> None:
-        row = _make_row()
-        _, cond = _build_aktivitetsresultat_condition_dict(row)
-
-        source_ext = [e for e in cond["extension"] if "ConditionSourceMeta" in e["url"]]
-        assert len(source_ext) == 1
-        sub_urls = {s["url"] for s in source_ext[0]["extension"]}
-        assert "udfoertBrugerrolle" in sub_urls
-        assert "modtidspunkt" in sub_urls
-
-    def test_episode_of_care_extension(self) -> None:
-        row = _make_row()
-        _, cond = _build_aktivitetsresultat_condition_dict(row)
-
-        eoc_ext = [e for e in cond["extension"] if "episodeOfCare" in e["url"]]
-        assert len(eoc_ext) == 1
 
 
 def _make_xml_row(**overrides: object) -> AktivitetsresultatRow:
@@ -337,10 +321,6 @@ class TestKladdeModtidspunktOgLpr3:
     def test_slettet_slaar_kladde(self) -> None:
         _, cond = _build_aktivitetsresultat_condition_dict(_make_row(KLADDE="1", SLETTET="1"))
         assert cond["verificationStatus"]["coding"][0]["code"] == "entered-in-error"
-
-    def test_uden_kladde_forbliver_confirmed(self) -> None:
-        _, cond = _build_aktivitetsresultat_condition_dict(_make_row(KLADDE=None))
-        assert cond["verificationStatus"]["coding"][0]["code"] == "confirmed"
 
     def test_modtidspunkt_extension_saettes_som_datetime(self) -> None:
         from utils.fhir.fhir_extensions import EXTENSION_MODTIDSPUNKT

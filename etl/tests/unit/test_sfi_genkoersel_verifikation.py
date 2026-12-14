@@ -23,19 +23,11 @@ def test_tjeknavne_er_unikke_og_klassificerede():
     assert {t.art for t in TJEK} == {"kontrakt", "maaling"}
 
 
-def test_hvert_tjek_maaler_brud_og_grundlag():
-    # SQL-kontrakten: én række med (antal, grundlag), så et PASS på nul rækker
-    # aldrig kan forveksles med et bevis.
-    for t in TJEK:
-        assert t.sql.upper().startswith("SELECT COUNT(*)"), t.navn
-        assert "[fhir].[" in t.sql, t.navn
-        assert t.hvorfor
+def test_afstemningen_daekker_de_tabeller_nulstillingen_rydder():
+    from adhoc.sfi_genkoersel_nulstilling import FLADE_FAMILIETABELLER
 
-
-def test_afstemningen_daekker_alle_ni_familietabeller():
-    assert len(AFSTEMNINGSTABELLER) == 9
-    assert "Procedure" in AFSTEMNINGSTABELLER
-    assert "QuestionnaireResponse_item" in AFSTEMNINGSTABELLER
+    assert FLADE_FAMILIETABELLER
+    assert set(AFSTEMNINGSTABELLER) == set(FLADE_FAMILIETABELLER)
 
 
 class _Cursor:

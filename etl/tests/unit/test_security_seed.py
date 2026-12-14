@@ -11,9 +11,7 @@ from __future__ import annotations
 import pytest
 from infrastructure.security import security_seed
 from infrastructure.security.security_seed import (
-    SeedCollisionError,
     SeedInProdError,
-    assert_no_collision,
     rolle_domaene_rows,
     seed_enabled,
 )
@@ -63,18 +61,3 @@ def test_rolle_domaene_rows_add_ad_only_domain_without_duplicating_known_domain(
     assert "DPA_Nyt" in population_domains
     assert [d.lower() for d in population_domains].count("dpa_medicin") == 1
     assert len(population_domains) == len(security_seed.SIKKERHEDSDOMAENER) + 1
-
-
-def test_rolle_domaene_rows_population_user_has_p_and_slb_in_every_domain():
-    rows = rolle_domaene_rows([])
-    population = {(r, p) for b, _, r, p in rows if b == "testbruger_population"}
-    assert population == {("P", "SLB")}
-
-
-def test_assert_no_collision_is_case_insensitive():
-    with pytest.raises(SeedCollisionError, match="testbruger_u"):
-        assert_no_collision(["ab1", "TESTBRUGER_U"])
-
-
-def test_assert_no_collision_passes_for_real_users():
-    assert_no_collision(["ab1", "esti5m"])
