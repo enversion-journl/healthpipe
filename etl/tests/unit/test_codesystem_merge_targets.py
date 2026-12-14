@@ -10,6 +10,7 @@ import re
 
 import pytest
 from DSA.CodeSystem.utils import merge_codesystem_tables, touch_concepts
+from utils.sql.write_timestamp import WRITE_TIMESTAMP_UTC
 
 pytestmark = pytest.mark.unit
 
@@ -108,7 +109,7 @@ class TestTouchConcepts:
         touch_concepts(cursor, "okosted", ["A", "B"])
         assert cursor.executed == [
             "UPDATE [codesystem].[OkostedConcept] "
-            "SET [dw_timestamp_update] = CAST(SYSDATETIME() AS datetime2(0)) "
+            f"SET [dw_timestamp_update] = {WRITE_TIMESTAMP_UTC} "
             "WHERE [code] IN (?, ?)"
         ]
 

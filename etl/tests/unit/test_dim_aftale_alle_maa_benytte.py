@@ -7,10 +7,8 @@
 """Contract tests for dim.Aftale.alle_maa_benytte (spec 2026-08-31).
 
 Step 1 gate (verified manually, not re-tested here): stg_dim_Aftale_ils reads
-the FULL stg.pre_vareaftaler_ils picture each run (no checkpoint filter on
-staged rows), and pre_stg_Vareaftaler_ils itself is a full rebuild from arc
-each run — so the flag refreshes every run without a dedicated lafthsgh
-delta signal.
+arc.ils_lafth in full each run (no checkpoint filter), so the flag refreshes
+every run without a dedicated lafthsgh delta signal.
 
 These tests assert: (1) the staging EXISTS-flag expression is correlated on
 lnr + aftale against arc.ils_lafthsgh; (2) dim_Aftale.py carries
@@ -56,11 +54,11 @@ def test_staging_exists_correlation_is_qualified_on_outer_alias():
     the innermost scope (arc.ils_lafthsgh AS lhs itself), turning the
     predicate into a tautology (lhs.lnr = lhs.lnr) that is always true — the
     flag would then be 0 for EVERY agreement. The outer table must carry an
-    alias (pva) and the correlation must reference it explicitly."""
+    alias (h) and the correlation must reference it explicitly."""
     src = _stg_src()
-    assert "FROM [stg].[pre_vareaftaler_ils] pva" in src, "outer table must be aliased pva"
-    assert "= LTRIM(RTRIM(pva.lnr))" in src, "lnr correlation must be qualified with pva."
-    assert "= LTRIM(RTRIM(pva.aftale))" in src, "aftale correlation must be qualified with pva."
+    assert "FROM [arc].[ils_lafth] h" in src, "outer table must be arc.ils_lafth aliased h"
+    assert "= LTRIM(RTRIM(h.lnr))" in src, "lnr correlation must be qualified with h."
+    assert "= LTRIM(RTRIM(h.aftale))" in src, "aftale correlation must be qualified with h."
     exists_match = re.search(
         r"CASE WHEN EXISTS \([\s\S]*?THEN 0 ELSE 1 END AS alle_maa_benytte",
         src,

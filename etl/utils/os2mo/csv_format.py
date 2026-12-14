@@ -9,10 +9,10 @@
 This file IS the delivery: it is uploaded through OS2mo's GraphQL
 ``upload_file`` mutation, and Magenta's import reads it from there.
 
-The header is always the 11 fixed codesystem columns (``kode``, ``kode_parent``,
-``gyldig_fra``, ``gyldig_til``, ``navn``, ``type``, ``niveau``, ``aktiv``,
-``dw_is_deleted``, ``dw_timestamp_insert``, ``dw_timestamp_update``), regardless
-of data — there is no dynamic map-column width.
+The header is always the 7 fixed codesystem columns (``kode``, ``kode_parent``,
+``gyldig_fra``, ``gyldig_til``, ``navn``, ``type``, ``niveau``), regardless of
+data — there is no dynamic map-column width. The rows' table-only columns
+(``dw_is_deleted`` and the two timestamps) are left out of the file.
 
 ``;`` separator and CRLF line endings, as in the phase-1 file. Every field is
 quoted and an embedded quote is doubled (RFC 4180), so a name containing ``;``,

@@ -49,7 +49,6 @@ def stg_dim_AfdelingLagerbeholdningEgenskaber_ils(
                     """
                     SELECT
                         brik AS brik,
-                        MAX(CASE WHEN LTRIM(RTRIM(lnr)) <> '' THEN UPPER(LTRIM(RTRIM(lnr))) END) AS lnr,
                         ISNULL(CAST(brik AS NVARCHAR(20)), '') AS clean_code_AfdelingLagerbeholdningEgenskaber
                     INTO [stg].[dim_AfdelingLagerbeholdningEgenskaber_ils]
                     FROM [stg].[pre_fct_AfdelingLagerbeholdning_ils]

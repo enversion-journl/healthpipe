@@ -46,8 +46,8 @@ dso_lineage:
     kode_niveau9:            { DataType: VARCHAR(50), Source: [sor.SOR_registry.SORId], Expr: "SOR-kode på hierarkiniveau 9" }
     navn_niveau9:            { DataType: NVARCHAR(500), Source: [sor.SOR_registry.EntityName], Expr: "Navn på hierarkiniveau 9" }
     dw_is_deleted:           { Type: Audit, DataType: BIT, Expr: "Kopi af ref.Organisation.dw_is_deleted. 0 = live (filtered UNIQUE på kode). Rækker slettes aldrig fysisk." }
-    dw_timestamp_insert:     { Type: Audit, DataType: DATETIME2(0), Expr: "GETDATE() ved første INSERT" }
-    dw_timestamp_update:     { Type: Audit, DataType: DATETIME2(0), Expr: "GETDATE() ved attribut- eller hierarkiændring" }
+    dw_timestamp_insert:     { Type: Audit, DataType: DATETIME2(0), Expr: "SYSUTCDATETIME() (UTC) ved første INSERT" }
+    dw_timestamp_update:     { Type: Audit, DataType: DATETIME2(0), Expr: "SYSUTCDATETIME() (UTC) ved attribut- eller hierarkiændring" }
 
   Notes: |
     Bygges fra fhir.Organization + ref.Organisation:

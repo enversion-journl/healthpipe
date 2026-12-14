@@ -97,6 +97,8 @@ class GrainSpec:
     map_table: str | None = None
     map_grain_column: str | None = None
     source_system: str | None = None
+    # The fact shares its dw_ek_* PK with dim.<table> (transaction dimension).
+    transaction_dim: bool = False
 
 
 # ---------------------------------------------------------------------------
@@ -140,6 +142,15 @@ MAP_SPECS: list[GrainSpec] = [
         "clean_code_Vareudlevering",
     ),
     GrainSpec("Ordre", "map", "Ordre", ["dw_ek_Ordre"], "clean_code_Ordre"),
+    GrainSpec("Ordrelinje", "map", "Ordrelinje", ["dw_ek_Ordrelinje"], "clean_code_Ordrelinje"),
+    GrainSpec("Indkoeb", "map", "Indkoeb", ["dw_ek_Indkoeb"], "clean_code_Indkoeb"),
+    GrainSpec(
+        "Varemodtagelse",
+        "map",
+        "Varemodtagelse",
+        ["dw_ek_Varemodtagelse"],
+        "clean_code_Varemodtagelse",
+    ),
     GrainSpec(
         "Leverandoervare",
         "map",
@@ -248,6 +259,15 @@ DIM_SPECS: list[GrainSpec] = [
         map_grain_column="dw_ek_Ordre",
     ),
     GrainSpec(
+        "Varemodtagelse",
+        "dim",
+        "Varemodtagelse",
+        ["dw_ek_Varemodtagelse"],
+        "clean_code_Varemodtagelse",
+        map_table="map.Varemodtagelse",
+        map_grain_column="dw_ek_Varemodtagelse",
+    ),
+    GrainSpec(
         "Leverandoervare",
         "dim",
         "Leverandoervare",
@@ -280,15 +300,21 @@ FCT_SPECS: list[GrainSpec] = [
         # (shared with dim.Fakturalinje).
         map_table="map.Fakturalinje",
         map_grain_column="dw_ek_Fakturalinje",
+        transaction_dim=True,
     ),
     GrainSpec(
         "Postering",
         "fct",
         "Postering",
-        ["ref_ledgertrans_id"],
+        ["dw_ek_Postering"],
         staging_table="stg.fct_Postering_sydax",
         staging_grain_columns=["ref_ledgertrans_id"],
         source_system="SydAX",
+        # Transaction dim: dw_ek_Postering is resolved from map.Postering
+        # (shared with dim.Postering).
+        map_table="map.Postering",
+        map_grain_column="dw_ek_Postering",
+        transaction_dim=True,
     ),
     GrainSpec(
         "Vareudlevering",
@@ -302,6 +328,7 @@ FCT_SPECS: list[GrainSpec] = [
         # (shared with dim.Vareudlevering).
         map_table="map.Vareudlevering",
         map_grain_column="dw_ek_Vareudlevering",
+        transaction_dim=True,
     ),
     GrainSpec(
         "Ordre",
@@ -314,6 +341,43 @@ FCT_SPECS: list[GrainSpec] = [
         # Transaction dim: dw_ek_Ordre is resolved from map.Ordre (shared with dim.Ordre).
         map_table="map.Ordre",
         map_grain_column="dw_ek_Ordre",
+        transaction_dim=True,
+    ),
+    GrainSpec(
+        "Ordrelinje",
+        "fct",
+        "Ordrelinje",
+        ["clean_code_Ordrelinje"],
+        staging_table="stg.fct_Ordrelinje_ils",
+        staging_grain_columns=["clean_code_Ordrelinje"],
+        source_system="ILS",
+        map_table="map.Ordrelinje",
+        map_grain_column="dw_ek_Ordrelinje",
+    ),
+    GrainSpec(
+        "Indkoeb",
+        "fct",
+        "Indkoeb",
+        ["clean_code_Indkoeb"],
+        staging_table="stg.fct_Indkoeb_ils",
+        staging_grain_columns=["clean_code_Indkoeb"],
+        source_system="ILS",
+        map_table="map.Indkoeb",
+        map_grain_column="dw_ek_Indkoeb",
+    ),
+    GrainSpec(
+        "Varemodtagelse",
+        "fct",
+        "Varemodtagelse",
+        ["clean_code_Varemodtagelse"],
+        staging_table="stg.fct_Varemodtagelse_ils",
+        staging_grain_columns=["clean_code_Varemodtagelse"],
+        source_system="ILS",
+        # Transaction dim: dw_ek_Varemodtagelse is resolved from map.Varemodtagelse
+        # (shared with dim.Varemodtagelse).
+        map_table="map.Varemodtagelse",
+        map_grain_column="dw_ek_Varemodtagelse",
+        transaction_dim=True,
     ),
     GrainSpec(
         "AftaleVarePris",
@@ -645,7 +709,7 @@ def _run_fct_dim_parity_check(
     Both layers share the same dw_ek_* PK resolved from map.* — every
     non-sentinel fct key must exist in dim and vice versa.
     """
-    if not spec.map_table or not spec.map_grain_column:
+    if not spec.transaction_dim or not spec.map_table or not spec.map_grain_column:
         return None
 
     col = spec.map_grain_column
@@ -916,9 +980,8 @@ def run_all_checks(
                     results.append(cov)
                     _print_check(cov)
 
-                # Transaction-dim facts (map_table/map_grain_column set) must have
-                # their PK resolve into the shared map table, e.g. fct.Fakturalinje
-                # -> map.Fakturalinje.
+                # Facts with map_table/map_grain_column must have their PK resolve
+                # into that map, e.g. fct.Fakturalinje -> map.Fakturalinje.
                 xl = _safe_run(cursor, _run_cross_layer_check, spec, max_samples)
                 if xl:
                     results.append(xl)

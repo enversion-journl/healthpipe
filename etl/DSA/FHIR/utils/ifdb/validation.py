@@ -26,6 +26,7 @@ from DSA.FHIR.utils.ifdb.yaml_loader import (
     load_fhir_ifdb_yaml,
     parse_column_from_path,
 )
+from DSA.FHIR.utils.sql_on_fhir.period_keys import DW_TIMEZONE
 
 
 class ValidationResult:
@@ -562,7 +563,7 @@ class FHIRAttributeValidator:
         """Get current timestamp as string."""
         from datetime import datetime
 
-        return datetime.now().isoformat()
+        return datetime.now(DW_TIMEZONE).isoformat()
 
 
 __all__ = ["FHIRAttributeValidator", "ValidationResult"]

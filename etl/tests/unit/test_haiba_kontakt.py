@@ -212,10 +212,9 @@ def test_timestamp_parsing_handles_the_offset_form():
 
 
 def test_blank_timestamps_cannot_become_1900():
-    """TRY_CONVERT(datetime2, '') returns 1900-01-01, not NULL. 3,558,776
-    Encounter_Location rows carry a blank start and a NULL end, so without a
-    NULLIF each one becomes an interval from 1900 to forever and matches every
-    case tested against it. It shipped once and the output looked plausible."""
+    """TRY_CONVERT(datetime2, '') returns 1900-01-01, not NULL. A blank start is the
+    null sentinel, so without a NULLIF such a row becomes an interval from 1900 to
+    forever and matches every case tested against it."""
     for tabel, rolle in ROLLER:
         sql = build_match_sql(tabel, rolle)
         for column in re.findall(r"TRY_CONVERT\(datetime2\(0\), LEFT\((.*?), 19\)\)", sql):

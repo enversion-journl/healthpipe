@@ -88,7 +88,7 @@ def test_migration_skips_when_dim_dato_missing():
 
 def test_relative_refresh_contract():
     text = REL.read_text(encoding="utf-8")
-    assert "Central European Standard Time" in text
+    assert "AT TIME ZONE 'Romance Standard Time'" in text
     assert "WHERE d.[dw_ek_Dato] BETWEEN 19700101 AND 20501231" in text
     for col in [
         "[aar_afsluttet]",

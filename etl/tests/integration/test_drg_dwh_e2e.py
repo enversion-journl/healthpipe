@@ -16,7 +16,7 @@ Kraever USE_REAL_DB_FOR_TESTS=true og ENABLE_TEST_WRITES=true.
 import dagster as dg
 import pytest
 from core.dfm_config import RunModeConfig
-from DSA.SQL.dim.dim_DRGKontaktEgenskaber import dim_DRGKontaktEgenskaber
+from DSA.SQL.dim.dim_DRGKontakt import dim_DRGKontakt
 from DSA.SQL.dim.dim_DRGKontaktKlassifikation import dim_DRGKontaktKlassifikation
 from DSA.SQL.fct.fct_DRGKontakt import fct_DRGKontakt
 from DSA.SQL.map.map_DRGDiagnoseGruppe import map_DRGDiagnoseGruppe
@@ -48,7 +48,7 @@ pytestmark = pytest.mark.integration
 # tabel -> dens noegle (egenskabsdimensionen deler PK med facten)
 _DWH_TABELLER = (
     ("[fct].[DRGKontakt]", None),
-    ("[dim].[DRGKontaktEgenskaber]", "dw_ek_DRGKontakt"),
+    ("[dim].[DRGKontakt]", "dw_ek_DRGKontakt"),
     ("[dim].[DRGKontaktKlassifikation]", "dw_ek_DRGKontaktKlassifikation"),
     ("[map].[DRGKontakt]", "dw_ek_DRGKontakt"),
     ("[map].[DRGKontaktKlassifikation]", "dw_ek_DRGKontaktKlassifikation"),
@@ -73,7 +73,7 @@ def _koer_dwh(res):
     for navn, fn in (
         ("map_DRGKontakt", map_DRGKontakt),
         ("map_DRGKontaktKlassifikation", map_DRGKontaktKlassifikation),
-        ("dim_DRGKontaktEgenskaber", dim_DRGKontaktEgenskaber),
+        ("dim_DRGKontakt", dim_DRGKontakt),
         ("dim_DRGKontaktKlassifikation", dim_DRGKontaktKlassifikation),
         # fct.DRGKontakt now resolves its code-set group FKs from the group
         # staging + group maps; build them first (empty here -> group -1).
@@ -113,7 +113,7 @@ def test_1_hele_kaeden_materialiserer_med_korrekt_grain(dwh_db):
         scalar(
             dwh_db,
             "SELECT COUNT(*) FROM [fct].[DRGKontakt] f "
-            "JOIN [dim].[DRGKontaktEgenskaber] d ON d.[dw_ek_DRGKontakt] = f.[dw_ek_DRGKontakt]",
+            "JOIN [dim].[DRGKontakt] d ON d.[dw_ek_DRGKontakt] = f.[dw_ek_DRGKontakt]",
         )
         == 3
     )
@@ -127,7 +127,7 @@ def test_2_noeglestabilitet_paa_tvaers_af_leverancer(dwh_db):
             dwh_db,
             "SELECT d.[clean_code_DRGKontakt], f.[dw_ek_DRGKontakt] "
             "FROM [fct].[DRGKontakt] f "
-            "JOIN [dim].[DRGKontaktEgenskaber] d ON d.[dw_ek_DRGKontakt] = f.[dw_ek_DRGKontakt]",
+            "JOIN [dim].[DRGKontakt] d ON d.[dw_ek_DRGKontakt] = f.[dw_ek_DRGKontakt]",
         )
     }
     # simuler en genlevering: prisen revideres og arkivraekken roeres
@@ -145,7 +145,7 @@ def test_2_noeglestabilitet_paa_tvaers_af_leverancer(dwh_db):
             dwh_db,
             "SELECT d.[clean_code_DRGKontakt], f.[dw_ek_DRGKontakt] "
             "FROM [fct].[DRGKontakt] f "
-            "JOIN [dim].[DRGKontaktEgenskaber] d ON d.[dw_ek_DRGKontakt] = f.[dw_ek_DRGKontakt]",
+            "JOIN [dim].[DRGKontakt] d ON d.[dw_ek_DRGKontakt] = f.[dw_ek_DRGKontakt]",
         )
     }
     assert efter == foer, "dw_ek_DRGKontakt skal vaere stabil paa tvaers af leverancer"
@@ -153,7 +153,7 @@ def test_2_noeglestabilitet_paa_tvaers_af_leverancer(dwh_db):
     ny_pris = scalar(
         dwh_db,
         "SELECT f.[totalpris_drg] FROM [fct].[DRGKontakt] f "
-        "JOIN [dim].[DRGKontaktEgenskaber] d ON d.[dw_ek_DRGKontakt] = f.[dw_ek_DRGKontakt] "
+        "JOIN [dim].[DRGKontakt] d ON d.[dw_ek_DRGKontakt] = f.[dw_ek_DRGKontakt] "
         "WHERE d.[clean_code_DRGKontakt] LIKE '%' + ?",
         UUID_A,
     )
@@ -233,7 +233,7 @@ def test_5_soft_delete_retirerer_fact_raekken(dwh_db):
     retireret = scalar(
         dwh_db,
         "SELECT f.[dw_is_deleted] FROM [fct].[DRGKontakt] f "
-        "JOIN [dim].[DRGKontaktEgenskaber] d ON d.[dw_ek_DRGKontakt] = f.[dw_ek_DRGKontakt] "
+        "JOIN [dim].[DRGKontakt] d ON d.[dw_ek_DRGKontakt] = f.[dw_ek_DRGKontakt] "
         "WHERE d.[clean_code_DRGKontakt] LIKE '%' + ?",
         UUID_B,
     )
@@ -273,11 +273,11 @@ def test_7_ingen_cpr_vaerdier_i_dwh_laget(dwh_db):
         dwh_db,
         "SELECT COUNT(*) FROM INFORMATION_SCHEMA.COLUMNS "
         "WHERE TABLE_SCHEMA IN ('fct','dim','map') "
-        "AND TABLE_NAME IN ('DRGKontakt','DRGKontaktEgenskaber',"
+        "AND TABLE_NAME IN ('DRGKontakt',"
         "'DRGKontaktKlassifikation','DRG') AND COLUMN_NAME LIKE '%cpr%'",
     )
     assert n == 0
-    for tabel in ("[dim].[DRGKontaktEgenskaber]", "[dim].[DRGKontaktKlassifikation]"):
+    for tabel in ("[dim].[DRGKontakt]", "[dim].[DRGKontaktKlassifikation]"):
         kolonner = _rows(
             dwh_db,
             "SELECT COLUMN_NAME FROM INFORMATION_SCHEMA.COLUMNS "

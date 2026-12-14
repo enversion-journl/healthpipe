@@ -17,10 +17,13 @@ Dedup rationale: arc.ils_udlev is UPSERT-keyed on prrowid, so there is at most
 one row per business key. The ROW_NUMBER dedup here is retained defensively so
 both downstream consumers (stg_dim_Vareudlevering_ils and
 stg_fct_Vareudlevering_ils) are protected from any grain violations.
+
+The line's last-updating user (bruger) and update date (sysdato) are staged as they
+stand; stg_fct_Vareudlevering_ils resolves the user.
 """
 
 from core.dfm_config import RunModeConfig
-from core.dfm_manager import DfmManager
+from core.dfm_manager import DfmManager, resolve_min_checkpoint
 from core.resources import MSSQLResource
 from dagster import (
     AssetExecutionContext,
@@ -78,11 +81,15 @@ def pre_stg_Vareudlevering_ils(
     dfm = DfmManager(mssql_target_staging, context)
 
     # Delta filter from downstream checkpoints (MIN of dim/fct owners).
-    # full_load mode rebuilds everything; first run (no checkpoints) too.
-    dim_cp = dfm.get_checkpoint("dim", "Vareudlevering")
-    fct_cp = dfm.get_checkpoint("fct", "Vareudlevering")
-    checkpoints = [cp for cp in [dim_cp, fct_cp] if cp is not None]
-    min_checkpoint = min(checkpoints) if checkpoints else None
+    # full_load mode rebuilds everything.
+    dim_checkpoint = dfm.get_checkpoint("dim", "Vareudlevering")
+    fct_checkpoint = dfm.get_checkpoint("fct", "Vareudlevering")
+    context.log.info(
+        "DFM-checkpoints: dim.Vareudlevering=%s, fct.Vareudlevering=%s",
+        dim_checkpoint,
+        fct_checkpoint,
+    )
+    min_checkpoint = resolve_min_checkpoint([dim_checkpoint, fct_checkpoint])
     if config.mode == "full_load":
         min_checkpoint = None  # full rebuild ignores checkpoint
 
@@ -172,6 +179,7 @@ def pre_stg_Vareudlevering_ils(
                         sw_erstat,
                         projnr,
                         bruger,
+                        sysdato,
                         refnr,
                         reflinie,
                         salgsordre,
@@ -228,6 +236,7 @@ def pre_stg_Vareudlevering_ils(
                             sw_erstat,
                             projnr,
                             bruger,
+                            sysdato,
                             refnr,
                             reflinie,
                             salgsordre,

@@ -24,7 +24,8 @@ _SIMPLE_SPEC = CodesystemExportSpec(
     to_property="valid_to",
 )
 
-# Test rows keyed by BASE_COLUMNS from Task 1
+# Test rows as build_export_rows returns them: the file's columns, then the
+# table-only ones the file leaves out.
 SOR_ROW = {
     "kode": "6101000016001",
     "kode_parent": "",
@@ -33,7 +34,6 @@ SOR_ROW = {
     "navn": "Example Region",
     "type": "",
     "niveau": "1",
-    "aktiv": "",
     "dw_is_deleted": "",
     "dw_timestamp_insert": "",
     "dw_timestamp_update": "",
@@ -48,7 +48,6 @@ OKOSTED_ROWS = [
         "navn": "OUH",
         "type": "",
         "niveau": "1",
-        "aktiv": "",
         "dw_is_deleted": "",
         "dw_timestamp_insert": "",
         "dw_timestamp_update": "",
@@ -61,7 +60,6 @@ OKOSTED_ROWS = [
         "navn": "Kardiologi",
         "type": "",
         "niveau": "2",
-        "aktiv": "",
         "dw_is_deleted": "",
         "dw_timestamp_insert": "",
         "dw_timestamp_update": "",
@@ -74,7 +72,6 @@ OKOSTED_ROWS = [
         "navn": "Ingen match",
         "type": "",
         "niveau": "2",
-        "aktiv": "",
         "dw_is_deleted": "",
         "dw_timestamp_insert": "",
         "dw_timestamp_update": "",
@@ -92,15 +89,17 @@ def _reparse_rows(text: str) -> list[dict[str, str]]:
 
 
 class TestRender:
-    EXPECTED_HEADER = (
-        '"kode";"kode_parent";"gyldig_fra";"gyldig_til";"navn";"type";'
-        '"niveau";"aktiv";"dw_is_deleted";"dw_timestamp_insert";"dw_timestamp_update"'
-    )
+    EXPECTED_HEADER = '"kode";"kode_parent";"gyldig_fra";"gyldig_til";"navn";"type";"niveau"'
 
-    def test_header_is_always_the_eleven_agreed_columns(self):
+    def test_header_is_always_the_seven_agreed_columns(self):
         # The header must not depend on the data: no dynamic map-column width.
         text = render_csv(_SIMPLE_SPEC, [])
         assert text.split("\r\n")[0] == self.EXPECTED_HEADER
+
+    def test_the_table_only_columns_stay_out_of_the_file(self):
+        row = {**SOR_ROW, "dw_is_deleted": "true", "dw_timestamp_insert": "2026-10-15T01:00:00"}
+        line = render_csv(_SIMPLE_SPEC, [row]).split("\r\n")[1]
+        assert line == '"6101000016001";"";"";"";"Example Region";"";"1"'
 
     def test_every_field_is_quoted_even_when_empty(self):
         line = render_csv(_SIMPLE_SPEC, [SOR_ROW]).split("\r\n")[1]

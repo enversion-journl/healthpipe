@@ -4,7 +4,7 @@
 # This file is part of Healthpipe. See the LICENSE file in the project
 # root for the full AGPL-3.0 license text.
 
-"""Capture business keys into ``dqa.RemediationQueue`` for DFM ids-mode replay.
+"""Capture business keys into ``dqa.RemediationQueue`` for DFM ids-mode replay and arc remediation.
 
 Three producers feed the queue, all for subjects that declare a ``ReplaySpec``:
 
@@ -20,10 +20,14 @@ Three producers feed the queue, all for subjects that declare a ``ReplaySpec``:
   never propagated (arc-deleted ``delete_status_mismatch``). Replaying posts /
   tomb-stones them. Only valid when ``source_key == ReplaySpec.filter_column``.
 - ``capture_source_archive_reconciliation_gaps`` -- ``source_archive_reconciliation``'s
-  ``missing_in_arc`` keys (in the DFM source, absent from the archive). Fixed by
-  ``dqa_arc_ifdb_replay`` (ids-mode re-extract + archive merge), NOT the FHIR
-  replay -- the queue rows are namespaced by ``replay_entity`` (``arc_ifdb_*``),
-  so they never leak into the ``dqa.v_replay_<entity>`` feeder views.
+  gaps for remediation sources, one ``reference_column`` per kind (``REF_ARC_*``):
+  ``vanished_not_marked_deleted`` keys, and when the extract can replay them also
+  ``missing_in_arc`` keys (in the DFM source, absent from the archive) and
+  ``present_but_marked_deleted`` keys. Fixed by
+  ``dqa_arc_remediation`` (replay and soft-delete), NOT the FHIR replay -- the queue
+  rows are namespaced by ``replay_entity`` (``arc_<source>_*``), so they never leak
+  into the ``dqa.v_replay_<entity>`` feeder views. A composite merge key is queued
+  as its parts joined by ``ARC_KEY_SEPARATOR``.
 
 Set-based throughout (``INSERT ... SELECT`` via ``MERGE``) -- the keys never enter
 Python, so it scales. Best-effort (never fails the check). A guard
@@ -40,6 +44,35 @@ from dqa.checks.helpers import dqa_environment, get_conn, split_table, sql_liter
 from dqa.model import CheckSpecification, DqaSubject
 
 _DEFAULT_MAX_KEYS = 100_000
+
+# reference_column per source_archive_reconciliation gap kind in dqa.RemediationQueue.
+REF_ARC_MISSING = "source_archive_reconciliation"
+REF_ARC_VANISHED = "source_archive_reconciliation_vanished"
+REF_ARC_PRESENT_BUT_MARKED_DELETED = "source_archive_reconciliation_present_but_marked_deleted"
+
+ARC_KEY_SEPARATOR = " | "
+
+
+def arc_key_sql(columns: list[str]) -> str:
+    """The queued business key of a merge key's column expressions, as one NVARCHAR."""
+    parts = [f"CAST({c} AS NVARCHAR(255))" for c in columns]
+    if len(parts) == 1:
+        return parts[0]
+    return "CONCAT(" + f", N'{ARC_KEY_SEPARATOR}', ".join(parts) + ")"
+
+
+def join_arc_key(parts) -> str:
+    """The queued business key of one merge key's string parts."""
+    return ARC_KEY_SEPARATOR.join(parts)
+
+
+def split_arc_key(key: str, n: int) -> tuple[str, ...]:
+    """The ``n`` parts of a queued business key; raises if it does not have ``n``."""
+    parts = tuple(key.split(ARC_KEY_SEPARATOR)) if n > 1 else (key,)
+    if len(parts) != n:
+        raise ValueError(f"Queued key {key!r} does not have {n} parts.")
+    return parts
+
 
 # Per-run override of the capture guard, set by the factory from DqaCheckConfig
 # around each check. A ContextVar (not a parameter) so the override scopes to the
@@ -303,18 +336,18 @@ def capture_source_archive_reconciliation_gaps(
     subject: DqaSubject,
     resources,
     *,
-    missing_source: str,
+    gap_source: str,
     key_expr: str,
-    source_table: str,
+    target: str,
+    reference_column: str = REF_ARC_MISSING,
 ) -> None:
-    """Enqueue ``source_archive_reconciliation``'s ``missing_in_arc`` keys for arc replay.
+    """Enqueue one kind of ``source_archive_reconciliation`` gap for arc remediation.
 
-    ``missing_source`` is the check's own missing-keys FROM/WHERE clause over its
-    (still-live) ``##dqa_recon_*`` staging temp; ``key_expr`` the single merge-key
-    expression within it. Global temp tables are visible cross-session, so the
-    MERGE (which opens its own connection) can read it -- call this BEFORE the
-    check drops the staging table. Single-key subjects only (the replay filters
-    one source column); the caller enforces that.
+    ``gap_source`` is the check's own FROM/WHERE clause over its (still-live)
+    ``##dqa_recon_*`` staging temp; ``key_expr`` the business-key expression
+    within it. Global temp tables are visible cross-session, so the MERGE (which
+    opens its own connection) can read it -- call this BEFORE the check drops the
+    staging table. ``key_expr`` is ``arc_key_sql`` over the merge key's columns.
     """
     if subject.replay is None:
         return
@@ -322,10 +355,10 @@ def capture_source_archive_reconciliation_gaps(
         context,
         subject,
         resources,
-        reference_column="source_archive_reconciliation",
-        target=source_table,
+        reference_column=reference_column,
+        target=target,
         key_expr=key_expr,
-        source=missing_source,
+        source=gap_source,
     )
 
 

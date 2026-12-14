@@ -20,6 +20,7 @@ from pathlib import Path
 import pytest
 from DSO.load.sync_configs import DRG_SYNC_CONFIGS
 from DSO.load.sync_drg import all_drg_dso_sync_assets
+from tests.utils.ddl_text import read_ddl
 
 pytestmark = pytest.mark.unit
 
@@ -33,7 +34,7 @@ _VIEWS_DIR = _DDL / "views" / "drg"
 
 # The seven CPR-free tables that make up the queryable DRG model on DSO.
 EXPECTED = {
-    ("dim", "DRGKontaktEgenskaber"),
+    ("dim", "DRGKontakt"),
     ("dim", "DRGKontaktKlassifikation"),
     ("dim", "DRGDiagnose"),
     ("dim", "DRGProcedure"),
@@ -123,12 +124,12 @@ def test_group_bridges_sync_after_their_code_dims():
 
 
 def test_fact_syncs_last_after_all_its_fk_targets():
-    """fct.DRGKontakt FKs the klassifikation + egenskaber dims, both group
+    """fct.DRGKontakt FKs the klassifikation dim, dim.DRGKontakt, both group
     bridges, and the shared borger/organisation dims. All must be on DSO first."""
     fct = _by_name()["dso_sync_fct_drgkontakt"]
     for target in (
         "dso_sync_dim_drgkontaktklassifikation",
-        "dso_sync_dim_drgkontaktegenskaber",
+        "dso_sync_dim_drgkontakt",
         "dso_sync_bridge_drgdiagnosegruppe",
         "dso_sync_bridge_drgproceduregruppe",
         "dso_sync_dim_borger",
@@ -169,21 +170,25 @@ def test_cpr_free_pass_through_views_exist():
 
 def test_no_person_or_demografi_view_is_defined_here():
     """The DPA-secured views for the person-referable fct.DRGKontakt and the
-    demografi-carrying dim.DRGKontaktEgenskaber are owned by the separate
+    demografi-carrying dim.DRGKontakt are owned by the separate
     security-views repo. This repo's presentation layer must not define them —
     a plain pass-through here would expose demografi/person data unfiltered."""
-    combined = "\n".join(p.read_text(encoding="utf-8") for p in _VIEWS_DIR.glob("*.sql"))
+    combined = "\n".join(read_ddl(p) for p in _VIEWS_DIR.glob("*.sql"))
     # Only actual view DEFINITIONS are forbidden — a bare mention in a comment
     # (e.g. documenting the vw_fct.DRGKontakt consumer join) is fine and expected.
-    assert not re.search(
-        r"CREATE OR ALTER VIEW\s*\[vw_fct\]", combined
-    ), "views/drg must not define a fct view (DPA-secured elsewhere)"
-    assert not re.search(
-        r"CREATE OR ALTER VIEW\s*\[vw_\w+\]\.\[DRGKontaktEgenskaber\]", combined
-    ), "views/drg must not define a view named after dim.DRGKontaktEgenskaber"
-    assert not re.search(
-        r"FROM\s*\[dim\]\.\[DRGKontaktEgenskaber\]", combined
-    ), "views/drg must not select from dim.DRGKontaktEgenskaber (DPA-secured elsewhere)"
+    views = re.findall(r"CREATE OR ALTER VIEW\s*(\w+)\.(\w+)", combined)
+    sources = re.findall(r"FROM\s*(\w+)\.(\w+)", combined)
+    assert views and sources, "the scan of views/drg found no view definition"
+    assert not [
+        v for v in views if v[0] == "vw_fct"
+    ], "views/drg must not define a fct view (DPA-secured elsewhere)"
+    assert not [
+        v for v in views if v[0].startswith("vw_") and v[1] == "DRGKontakt"
+    ], "views/drg must not define a view named after dim.DRGKontakt"
+    assert (
+        "dim",
+        "DRGKontakt",
+    ) not in sources, "views/drg must not select from dim.DRGKontakt (DPA-secured elsewhere)"
 
 
 def test_view_asset_wraps_the_tables_without_security_infra():

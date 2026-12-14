@@ -8,15 +8,29 @@
 Dimension table asset for SHAK (Sygehus-Afdelingsklassifikation).
 
 Populates dim.SHAK with Type 1 SCD. Resolves parent DW_EK from the
-self-referencing hierarchy via map.SHAK.
+self-referencing hierarchy via map.SHAK, then unfolds the parent chain into
+kode_niveau / navn_niveau columns (niveau1 = root, normally sygehus).
 """
 
 import dagster as dg
 from core.dfm_config import RunModeConfig
 from core.dfm_manager import DfmManager
 from core.resources import MSSQLResource
+from DSA.SQL.common.hierarchy_unfold import HierarchyColumns, unfold_hierarchy
 from DSA.SQL.map.map_SHAK import map_SHAK
 from DSA.SQL.staging.stg_SHAK import stg_SHAK
+from utils.sql.write_timestamp import WRITE_TIMESTAMP_UTC
+
+# SHAK codes are at most 7 characters and the root (normally sygehus) has at least 4, so a chain
+# has at most 4 nodes.
+SHAK_HIERARCHY = HierarchyColumns(
+    table="[dim].[SHAK]",
+    key_column="dw_ek_SHAK",
+    parent_column="dw_ek_SHAK_parent",
+    code_column="code_shak",
+    name_column="name",
+    depth=4,
+)
 
 
 @dg.asset(
@@ -120,7 +134,7 @@ def dim_SHAK(
                     cursor.executemany(insert_sql, dim_tuples[i : i + batch_size])
 
                 cursor.execute(
-                    """
+                    f"""
                     MERGE INTO [dim].[SHAK] AS target
                     USING #staging_dim_shak AS source
                     ON target.dw_ek_SHAK = source.dw_ek_SHAK
@@ -132,7 +146,7 @@ def dim_SHAK(
                             dw_ek_SHAK_parent = source.dw_ek_SHAK_parent,
                             parent_code = source.parent_code,
                             active = source.active,
-                            dw_timestamp_update = CAST(SYSDATETIME() AS datetime2(0))
+                            dw_timestamp_update = {WRITE_TIMESTAMP_UTC}
                     WHEN NOT MATCHED THEN
                         INSERT (dw_ek_SHAK, code_shak, name, [level],
                                 dw_ek_SHAK_parent, parent_code, active,
@@ -141,7 +155,7 @@ def dim_SHAK(
                                 source.name, source.[level],
                                 source.dw_ek_SHAK_parent, source.parent_code,
                                 source.active,
-                                CAST(SYSDATETIME() AS datetime2(0)))
+                                {WRITE_TIMESTAMP_UTC})
                     OUTPUT $action;
                     """
                 )
@@ -149,6 +163,7 @@ def dim_SHAK(
                 inserted = sum(1 for r in merge_results if r[0] == "INSERT")
                 updated = sum(1 for r in merge_results if r[0] == "UPDATE")
                 merge_count = inserted + updated
+                hierarchy = unfold_hierarchy(cursor, SHAK_HIERARCHY, context.log)
                 conn.commit()
             finally:
                 cursor.close()
@@ -169,6 +184,7 @@ def dim_SHAK(
             "inserted": inserted,
             "updated": updated,
             "total": len(dim_tuples),
+            **hierarchy,
             "method": "bulk_insert_with_merge",
             "checkpoint_after": logged_cp,
             "mode": config.mode,

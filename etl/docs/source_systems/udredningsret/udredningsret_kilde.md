@@ -23,7 +23,7 @@ Tallene nedenfor er målt på healthpipe-dev 2026-09-07/09 mod leverancerne 2026
 | Kilde | SDS' datamart "Monitorering af udredningsretten" (LPR_Udredningsret), region 1083 |
 | Placering | Ressourcen `udredningsret_share` (`FileShareResource`) bundet til `UDREDNINGSRET_BASE_DIR` (`/mnt/ftproot/Udredningsret`, read-only CIFS-mount injiceret pr. allokering). Ingen default i kode og ingen værdi i `.env.template`: manglende variabel er hård fejl |
 | Filnavn | `Region_1083_LPR_Udredningsret_<U|M>_<yyyyMMddHHmmss>.tar.bz2` |
-| Kadence | `U` hver mandag aften, `M` en gang om måneden. Samme spor pakket på forskellige tidspunkter, så den nyeste brugbare fil er autoritativ uanset kadence (B6/B7) |
+| Kadence | `U` pakkes hver mandag aften, `M` omkring den 12. i måneden; filen lander på sharet kl. 03:40 natten efter pakningen. Falder ugeleverancen sammen med månedskørslen, leverer SDS kun `M`. Samme spor pakket på forskellige tidspunkter, så den nyeste brugbare fil er autoritativ uanset kadence (B6/B7) |
 | Retention på sharet | ~3 måneder. Ældre `Arkiv/`-formater (2021–22) matches ikke |
 | Indhold | Ét FULDT snapshot fra 2018-07. Delta-semantik findes ikke i kilden |
 | Medlemmer i tar | `Metadata_UdredningsretMont_1083_<dato>.csv` (SDS' kolonneskema), `SDP_ExportLog_<dato>.csv` (rækkeantal pr. fil), `UdredningsretMont_1083_<dato>.csv` (data), `UdredningsretMont_LEVERANCEINFO_1083_<dato>.csv` (`DATAOMRAADE`, `LPROPDATERINGSDATO`) — i den rækkefølge |
@@ -173,7 +173,7 @@ snapshot), så der er én checkpoint-enhed og ingen niveau 2 pr. skive — retni
 | Manifest | Én række pr. indlæst leverance: `filnavn`, `kadence`, `leverance_tidsstempel`, `leverance_dato`, `lpropdateringsdato`, `checkpoint_enhed`, `checkpoint_identitet`, `ryk_checkpoint`. Committes sammen med data; arkivet læser leverancen herfra (ikke fra `MAX()` over ext) |
 | Gate | `udredningsret_leverance_checkpoint` (deps på `arc_udredningsret_mont`) stempler `meta.DFMState` med manifestets identitet, når mergen er lykkedes. Rykker ALDRIG ved pin (`ryk_checkpoint = 0`) |
 | Pin / backfill | `delivery_on_or_before` omgår checkpointet (vælger blandt filer på/før datoen) og rykker det ikke. `backfill_historical` bruges sammen med pin. Ud over disse og et eksplicit checkpoint-reset (`EXEC meta.usp_dfm_reset @schema_name='dfm', @table_name='udredningsret_leverance_1083', ...`) læses ingen fil to gange |
-| Forældelse | `udredningsret_leverance_alder` (eget asset i extract-gruppen, ingen deps): fejler når nyeste fil på sharet er > 10 dage gammel. Kigger kun på filnavne og påvirkes ikke af checkpoint eller pin. Ikke en afhængighed for loadet — et forældet share blokerer aldrig indlæsning af det, der er kommet |
+| Forældelse | `udredningsret_leverance_alder` (eget asset i extract-gruppen, ingen deps): fejler når nyeste fil på sharet er > 16 dage gammel (SDS springer ugefilen over omkring månedskørslen, så huller på 12 dage forekommer). Kigger kun på filnavne og påvirkes ikke af checkpoint eller pin. Ikke en afhængighed for loadet — et forældet share blokerer aldrig indlæsning af det, der er kommet |
 
 Verificeret E2E (devcontainer): første leverance → checkpoint stemples; ny leverance → kun den er
 kandidat; samme filer igen → tomt manifest, ext uændret, arkiv og gate no-op; efter checkpoint-reset
@@ -183,7 +183,7 @@ checkpointet.
 ## Orkestrering
 
 `udredningsret_ingest_job` (grupperne `udredningsret_extract`, `udredningsret_archive`) kører
-dagligt kl. 02:00 CET via `udredningsret_ingest_daily_schedule` (auto-enabled på
+dagligt kl. 04:15 CET, efter at nattens leverance er landet kl. 03:40, via `udredningsret_ingest_daily_schedule` (auto-enabled på
 development/prod/release-*, ellers STOPPED som repoets øvrige schedules). Dagligt frem for ugentligt,
 fordi en dag uden ny fil er en no-op med kun en mappelistning og et checkpoint-opslag, mens en
 forsinket kadence risikerer sharets ~3 måneders retention. Forudsætning på miljøerne:

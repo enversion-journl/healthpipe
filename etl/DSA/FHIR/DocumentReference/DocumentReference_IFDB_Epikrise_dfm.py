@@ -32,11 +32,11 @@ from DSA.FHIR.DocumentReference.document_reference_common import (
     build_metadata_only_content,
     build_recipients_extension,
     build_source_table_meta,
-    fetch_child_rows_for_batch,
     map_document_reference_status,
 )
 from DSA.FHIR.utils.dfm_query import build_fhir_archive_query
 from DSA.FHIR.utils.fhir_checkpoint import advance_fhir_checkpoint
+from DSA.FHIR.utils.ifdb.arc_lookup import chunked_in_fetch_grouped
 from DSA.FHIR.utils.ifdb.fhir_posting import prepare_resources_for_upsert
 from DSA.FHIR.utils.ifdb.patient_cpr_fallback import build_patient_cpr_fallback
 from DSA.FHIR.utils.ifdb.posting_config import TAG_CHUNK_SIZE, TAG_MAX_WORKERS
@@ -564,12 +564,13 @@ def fhir_server_documentreference_epikrise_dfm(
                     )
 
                     epikrise_ids = [str(r["OBJEKT_ID"]) for r in batch if r.get("OBJEKT_ID")]
-                    modtagere_by_epikrise = fetch_child_rows_for_batch(
-                        mssql_target_staging,
-                        "arc.ifdb_epikrise_modtager",
-                        "EPIKRISE_ID",
+                    modtagere_by_epikrise = chunked_in_fetch_grouped(
                         epikrise_ids,
-                        _MODTAGER_COLUMNS,
+                        table="arc.ifdb_epikrise_modtager",
+                        columns=_MODTAGER_COLUMNS,
+                        where_column="EPIKRISE_ID",
+                        mssql=mssql_target_staging,
+                        key_fn=lambda row: str(row["EPIKRISE_ID"]),
                     )
 
                     documents = _transform_epikrise_to_fhir(batch, modtagere_by_epikrise, context)

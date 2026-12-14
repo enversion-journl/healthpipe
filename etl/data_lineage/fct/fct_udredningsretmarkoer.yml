@@ -51,4 +51,4 @@ dso_lineage:
   Notes:
     - "Ingen retireringsrutine i fact-asset'et: hver markør findes 1:1 i arkivet, staging bærer de soft-slettede rækker med i scopet, og arkivet hard-sletter aldrig — en markør kan derfor kun retireres gennem sin egen dw_is_deleted."
     - "Kontroltotal i fact-asset'et: levende fact-rækker og SUM(antal_kilderaekker) holdes op mod hele arc.udredningsret_mont's levende rækker — afvigelse fejler kørslen."
-    - "FK-Target for dw_ek_Udredningsforloeb er forældrefacten fct.Udredningsforloeb og ikke transaktionsdimensionen dim.UdredningsretEgenskaber: DQA'ens referencetjek udleder forældrenøglen af målets navn (dw_ek_<Tabel>), og forløbets nøgle hedder dw_ek_Udredningsforloeb netop på facten."
+    - "FK-Target for dw_ek_Udredningsforloeb er forældrefacten fct.Udredningsforloeb, som deler nøglen med transaktionsdimensionen dim.Udredningsforloeb."

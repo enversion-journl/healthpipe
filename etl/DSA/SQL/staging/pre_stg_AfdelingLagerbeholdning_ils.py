@@ -10,7 +10,7 @@ Pre-Staging: afdlgrbeh from arc.ils_afdlgrbeh
 
 import dagster as dg
 from core.dfm_config import RunModeConfig
-from core.dfm_manager import DfmManager
+from core.dfm_manager import DfmManager, resolve_min_checkpoint
 from core.resources import MSSQLResource
 from DSA.SQL.common.dato_dimension import dato_key
 from DSA.SQL.common.ils_clean_code_shared import (
@@ -39,10 +39,16 @@ def pre_stg_AfdelingLagerbeholdning_ils(
 ) -> dg.MaterializeResult:
     dfm = DfmManager(mssql_target_staging, context)
 
-    dim_cp = dfm.get_checkpoint("dim", "AfdelingLagerbeholdningEgenskaber")
-    fct_cp = dfm.get_checkpoint("fct", "AfdelingLagerbeholdning")
-    checkpoints = [cp for cp in [dim_cp, fct_cp] if cp is not None]
-    min_checkpoint = min(checkpoints) if checkpoints else None
+    dim_checkpoint = dfm.get_checkpoint("dim", "AfdelingLagerbeholdningEgenskaber")
+    fct_checkpoint = dfm.get_checkpoint("fct", "AfdelingLagerbeholdning")
+    context.log.info(
+        "DFM-checkpoints: dim.AfdelingLagerbeholdningEgenskaber=%s, fct.AfdelingLagerbeholdning=%s",
+        dim_checkpoint,
+        fct_checkpoint,
+    )
+    min_checkpoint = resolve_min_checkpoint([dim_checkpoint, fct_checkpoint])
+    if config.mode == "full_load":
+        min_checkpoint = None
 
     run_ctx = dfm.start_dfm_run(
         "pre_stg",
@@ -54,7 +60,7 @@ def pre_stg_AfdelingLagerbeholdning_ils(
     try:
         where_clause = ""
         if min_checkpoint is not None:
-            where_clause = f"WHERE src.dw_timestamp_update > '{min_checkpoint}'"
+            where_clause = "WHERE src.dw_timestamp_update > ?"
             context.log.info(f"Checkpoint filter: dw_timestamp_update > {min_checkpoint}")
         else:
             context.log.info("No checkpoint found — loading all rows from archive")
@@ -64,8 +70,7 @@ def pre_stg_AfdelingLagerbeholdning_ils(
             try:
                 cursor.execute("DROP TABLE IF EXISTS [stg].[pre_fct_AfdelingLagerbeholdning_ils];")
 
-                cursor.execute(
-                    f"""
+                select_sql = f"""
                     WITH ranked AS (
                         SELECT
                             src.*,
@@ -85,7 +90,10 @@ def pre_stg_AfdelingLagerbeholdning_ils(
                     FROM ranked
                     WHERE dr = 1;
                 """
-                )
+                if min_checkpoint is not None:
+                    cursor.execute(select_sql, (min_checkpoint,))
+                else:
+                    cursor.execute(select_sql)
 
                 row_count = cursor.rowcount
 

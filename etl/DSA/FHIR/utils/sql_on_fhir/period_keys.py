@@ -27,11 +27,8 @@ from __future__ import annotations
 import re
 from datetime import date, datetime
 from typing import Any
-from zoneinfo import ZoneInfo
 
-# The DWH's business timezone. Offset-aware source values are resolved to this
-# zone before the offset is discarded.
-DW_TIMEZONE = ZoneInfo("Europe/Copenhagen")
+from utils.business_time import DW_TIMEZONE
 
 # Canonical "no period start recorded" value. Matches the DEFAULT on
 # ref.Patient_Address_To_Borger.address_period_start, so the sentinel means the

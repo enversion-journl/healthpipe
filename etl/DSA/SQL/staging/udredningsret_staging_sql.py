@@ -8,7 +8,7 @@
 
 Pure functions returning T-SQL for stg.pre_Helbredsforloeb,
 stg.pre_Udredningsforloeb, stg.dim_Forloebsmarkoer, stg.fct_UdredningsretMarkoer,
-stg.fct_Udredningsforloeb and stg.dim_UdredningsretEgenskaber — kept out of the
+stg.fct_Udredningsforloeb and stg.dim_Udredningsforloeb — kept out of the
 asset modules so the SQL is unit-testable without a database (the DRG/HAIBA
 pattern, drg_staging_sql.py). Each builder returns ONE batch: DROP TABLE IF
 EXISTS + SELECT INTO + indexes, statements separated by ';\\n'. Column names,
@@ -97,8 +97,8 @@ from DSA.SQL.common.dimension_lookup_temp_tables import (
     create_organisation_sor_lookup_table_sql,
 )
 from DSA.SQL.staging.udredningsret_kolonner import (
-    DIM_EGENSKABER_TABLE,
     DIM_FORLOEBSMARKOER_TABLE,
+    DIM_UDREDNINGSFORLOEB_TABLE,
     EGENSKABER_ATTRIBUTTER,
     FCT_FORLOEB_TABLE,
     FCT_MARKOER_TABLE,
@@ -130,7 +130,7 @@ __all__ = [
     "build_pre_helbredsforloeb_sql",
     "build_pre_udredningsforloeb_sql",
     "build_sor_coverage_sql",
-    "build_stg_dim_egenskaber_sql",
+    "build_stg_dim_udredningsforloeb_sql",
     "build_stg_dim_forloebsmarkoer_sql",
     "build_stg_fct_markoer_sql",
     "build_stg_fct_udredningsforloeb_sql",
@@ -331,7 +331,7 @@ CREATE TABLE #forloeb_historik (
     [has_dimension] BIT NOT NULL
 );
 IF OBJECT_ID(N'[map].[Udredningsforloeb]', 'U') IS NOT NULL
-   AND OBJECT_ID(N'[dim].[UdredningsretEgenskaber]', 'U') IS NOT NULL
+   AND OBJECT_ID(N'[dim].[Udredningsforloeb]', 'U') IS NOT NULL
 BEGIN
     INSERT INTO #forloeb_historik
     SELECT
@@ -341,7 +341,7 @@ BEGIN
         d.[foerste_forloebselement_uuid], d.[start_markoer_uuid],
         CASE WHEN d.[dw_ek_Udredningsforloeb] IS NULL THEN 0 ELSE 1 END
     FROM [map].[Udredningsforloeb] AS m
-    LEFT JOIN [dim].[UdredningsretEgenskaber] AS d
+    LEFT JOIN [dim].[Udredningsforloeb] AS d
       ON d.[dw_ek_Udredningsforloeb] = m.[dw_ek_Udredningsforloeb]
     CROSS APPLY (SELECT NULLIF(CHARINDEX('_', REVERSE(m.[clean_code_Udredningsforloeb])), 0) - 1
                  AS [suffix_length]) AS p
@@ -657,7 +657,7 @@ CREATE UNIQUE CLUSTERED INDEX [IX_fct_UdredningsretMarkoer_PK]
 
 
 # ---------------------------------------------------------------------------
-# stg.fct_Udredningsforloeb + stg.dim_UdredningsretEgenskaber (spec 3.6)
+# stg.fct_Udredningsforloeb + stg.dim_Udredningsforloeb (spec 3.6)
 # ---------------------------------------------------------------------------
 
 
@@ -735,8 +735,8 @@ CREATE UNIQUE CLUSTERED INDEX [IX_fct_Udredningsforloeb_PK]
 """
 
 
-def build_stg_dim_egenskaber_sql() -> str:
-    """DROP + SELECT INTO stg.dim_UdredningsretEgenskaber from stg.pre_Udredningsforloeb.
+def build_stg_dim_udredningsforloeb_sql() -> str:
+    """DROP + SELECT INTO stg.dim_Udredningsforloeb from stg.pre_Udredningsforloeb.
 
     Shares grain and clean_code with stg.fct_Udredningsforloeb (the fact and
     its transaction dimension describe the same rows, shared PK downstream)
@@ -746,7 +746,7 @@ def build_stg_dim_egenskaber_sql() -> str:
     """
     cols = ",\n    ".join(f"p.[{c}]" for c in EGENSKABER_ATTRIBUTTER)
     return f"""
-DROP TABLE IF EXISTS {DIM_EGENSKABER_TABLE};
+DROP TABLE IF EXISTS {DIM_UDREDNINGSFORLOEB_TABLE};
 
 SELECT
     p.[clean_code_Udredningsforloeb],
@@ -754,11 +754,11 @@ SELECT
     {cols},
     p.[dw_is_deleted],
     p.[dw_timestamp_update]
-INTO {DIM_EGENSKABER_TABLE}
+INTO {DIM_UDREDNINGSFORLOEB_TABLE}
 FROM {PRE_FORLOEB_TABLE} AS p;
 
-CREATE UNIQUE CLUSTERED INDEX [IX_dim_UdredningsretEgenskaber_PK]
-    ON {DIM_EGENSKABER_TABLE}([clean_code_Udredningsforloeb]);
+CREATE UNIQUE CLUSTERED INDEX [IX_dim_Udredningsforloeb_PK]
+    ON {DIM_UDREDNINGSFORLOEB_TABLE}([clean_code_Udredningsforloeb]);
 """
 
 

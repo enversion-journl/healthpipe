@@ -15,6 +15,7 @@ import dagster as dg
 import pytest
 from DSA.ConceptMap.csv_to_sor import csv_sor_conceptmap_assets
 from DSA.ConceptMap.utils import conceptmap_rows_from_csv
+from tests.utils.asset_graph_helpers import assert_deps
 
 pytestmark = pytest.mark.unit
 
@@ -84,12 +85,19 @@ class TestCsvSorConceptmapAssets:
         names = {a.key.to_user_string() for a in csv_sor_conceptmap_assets}
         assert names == set(self._EXPECTED)
 
-    def test_only_upstream_is_the_csv_extract(self):
-        # CSV-only: no deps on cs_* codesystem assets may remain.
+    def test_upstreams_are_only_the_csv_extract_and_maps(self):
+        # CSV-only: no deps on cs_* codesystem assets may remain. A map_* dep is the
+        # table the source codes are resolved in. organisation_cs_job runs map_Okosted
+        # too, so cm_okosted_to_sor must wait for it.
+        required_maps = {"cm_okosted_to_sor": {"map_Okosted"}}
         for asset_def in csv_sor_conceptmap_assets:
             name = asset_def.key.to_user_string()
-            deps = asset_def.asset_deps[asset_def.key]
-            assert deps == {dg.AssetKey(self._EXPECTED[name])}, name
+            assert_deps(
+                asset_def,
+                name,
+                allowed_prefixes=("ext_csv_", "map_"),
+                required={self._EXPECTED[name], *required_maps.get(name, set())},
+            )
 
     def test_registered_in_conceptmap_aggregate(self):
         from DSA.ConceptMap import conceptmap_dsa_assets

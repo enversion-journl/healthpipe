@@ -19,7 +19,7 @@
 |---|---|---|
 | `deflevdage` | `standard_leveringsdage` | INT |
 | `sysdato` | `dw_ek_Dato_sysdato` + `dato_tid_sysdato` | INT (FK dim.Dato) + DATETIME2 |
-| `bruger` | `bruger` | NVARCHAR |
+| `bruger` | `dw_ek_ILSBruger_ajourfoert_af` | INT (FK dim.ILSBruger) |
 | `aktiv` | `aktiv` | BIT |
 | `fragtbel` | `fragt_beloeb` | DECIMAL(17,2) |
 | `sw_fragt` | `sw_fragt` | BIT |
@@ -27,8 +27,6 @@
 | `sw_gebyr` | `sw_gebyr` | BIT |
 | `graensebel` | `graense_beloeb` | DECIMAL(17,2) |
 | `fragtgraensebel` | `fragt_graense_beloeb` | DECIMAL(17,2) |
-
-`vw_dim.Aftale` er `SELECT *` og følger med automatisk.
 
 ## Beslutninger pr. gruppe
 
@@ -42,8 +40,9 @@
   (jf. dim.ILSVare's `dw_ek_Dato_oprettet`/`dato_tid_oprettet`) — INT-nøgle til
   dim.Dato plus fuldt tidsstempel. Kildenavnet `sysdato` beholdes bevidst frem for
   en oversættelse til "ajourfoert".
-- `bruger` → `bruger`: kildenavnet beholdes bevidst; samme navn findes allerede i
-  dim.Vareudlevering.
+- `bruger` → `dw_ek_ILSBruger_ajourfoert_af`: oprindeligt medtaget som
+  råt `bruger`, men brugeren er en rolle og kobles nu til `dim.ILSBruger` på initialer
+  og ellers bruger-id. Det rå felt er droppet.
 
 ### 2. Udbudsreference (`udbud`) — fravalgt
 

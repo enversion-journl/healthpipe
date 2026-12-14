@@ -262,19 +262,112 @@ class TestBoundColumnResolvesInTheSource:
                 offenders.append(f"{name}: extract bounds on {bound!r}, source is {source!r}")
         assert not offenders, "bound column cannot resolve in the source: " + "; ".join(offenders)
 
-    def test_a_derived_source_carries_the_merge_keys(self) -> None:
+    def test_a_derived_source_carries_the_merge_keys_and_the_bound(self) -> None:
         """Otherwise staging the source keys fails."""
-        from dqa.config.arc_subjects import _ARC
+        from dqa.config import ALL_SUBJECTS
+        from dqa.model import Track
 
+        derived = [
+            (s.name, spec.params)
+            for s in ALL_SUBJECTS
+            if s.track is Track.ARCHIVE
+            for spec in s.checks
+            if spec.params["source_table"].lstrip().startswith("(SELECT")
+        ]
+        assert derived, "no derived arc source found -- the scan is broken"
         offenders: list[str] = []
-        for spec in _ARC:
-            name, _table, source, archive_cfg = spec[:4]
-            if not source.lstrip().startswith("(SELECT"):
-                continue
-            for key in archive_cfg.merge_keys:
-                if key not in source:
-                    offenders.append(f"{name}: key {key} is not projected")
-        assert not offenders, "derived source lacks keys: " + "; ".join(offenders)
+        for name, params in derived:
+            projected = [*params["key_columns"], params.get("flow_start_bound_column") or ""]
+            for column in projected:
+                if column not in params["source_table"]:
+                    offenders.append(f"{name}: {column} is not projected")
+        assert not offenders, "derived source lacks columns: " + "; ".join(offenders)
+
+
+class TestArcSubjectBound:
+    """Which window bounds the missing direction, taken from the DFM configs."""
+
+    @staticmethod
+    def _subject(extract_kwargs: dict):
+        from core.dfm_config import ArchiveMergeConfig
+        from dqa.config.arc_common import ArchiveSource, build_arc_subject
+        from DSI.connectors.extract_config import DfmExtractConfig
+
+        # A flow_start_key distinct from every checkpoint_from: the bound must not read it.
+        archive_cfg = ArchiveMergeConfig(
+            source_schema="ext",
+            source_table="src_t",
+            target_schema="arc",
+            target_table="src_t",
+            merge_keys=("id",),
+            non_key_columns=("x",),
+            flow_start_key=("dfm", "archive_flow_start"),
+        )
+        extract_cfg = DfmExtractConfig(
+            source_schema="dbo", source_table="t", target_table="src_t", **extract_kwargs
+        )
+        source = ArchiveSource("src", "mssql", "src_mssql", ("src_job",))
+        (spec,) = build_arc_subject(
+            source, "arc_src_t", "arc.src_t", None, archive_cfg, extract_cfg
+        ).checks
+        return spec.params
+
+    @pytest.mark.parametrize(
+        ("extract_kwargs", "expected"),
+        [
+            pytest.param(
+                {
+                    "delta_column": "Changed",
+                    "lookback_days": 3,
+                    "checkpoint_from": ("arc", "src_t"),
+                    "upper_bound_column": "Modified",
+                    "flow_start_from": ("dfm", "extract_ceiling"),
+                },
+                ("Modified", ["dfm", "extract_ceiling"], None),
+                id="the extract ceiling wins and needs no lookback",
+            ),
+            pytest.param(
+                {
+                    "delta_expression": "TRY_CAST([D] AS DATETIME2)",
+                    "lookback_days": 7,
+                    "checkpoint_from": ("arc", "src_t"),
+                },
+                ("dqa_delta_value", ["arc", "src_t"], 7),
+                id="without a ceiling the delta is bounded at its checkpoint less lookback",
+            ),
+            pytest.param(
+                {
+                    "delta_column": "RECID",
+                    "checkpoint_type": "int",
+                    "lookback_days": 7,
+                    "checkpoint_from": ("arc", "src_t"),
+                },
+                (None, None, None),
+                id="an int delta cannot compare to a checkpoint timestamp",
+            ),
+            pytest.param(
+                {
+                    "is_full_load": True,
+                    "delta_column": "Changed",
+                    "checkpoint_from": ("arc", "src_t"),
+                },
+                (None, None, None),
+                id="a full load is unbounded",
+            ),
+            pytest.param(
+                {"delta_column": "Changed", "lookback_days": 7},
+                (None, None, None),
+                id="no checkpoint row to bound against",
+            ),
+        ],
+    )
+    def test_bound(self, extract_kwargs: dict, expected: tuple) -> None:
+        params = self._subject(extract_kwargs)
+        assert (
+            params.get("flow_start_bound_column"),
+            params.get("flow_start_state"),
+            params.get("flow_start_lookback_days"),
+        ) == expected
 
 
 class TestMissingOnly:
@@ -318,3 +411,48 @@ class TestMissingOnly:
     def test_without_it_the_extra_direction_still_runs(self) -> None:
         executed = self._run({}, [(1, 1), (0,), (5, 0, 0)])
         assert any("LEFT JOIN" in sql for sql in executed)
+
+
+class TestPlanRemediation:
+    """Each queued arc key is acted on from its state now, not from when the check ran."""
+
+    @pytest.mark.parametrize(
+        ("kind", "in_source", "arc_flag", "expected"),
+        [
+            ("missing", True, None, "replay"),
+            ("missing", True, True, "replay"),
+            ("missing", True, False, "resolved"),
+            ("missing", False, None, "resolved"),
+            ("vanished", False, False, "soft_delete"),
+            ("vanished", False, True, "resolved"),
+            ("vanished", True, False, "resolved"),
+            ("marked_deleted", True, True, "replay"),
+            ("marked_deleted", True, False, "resolved"),
+            ("marked_deleted", False, True, "resolved"),
+        ],
+    )
+    def test_plan(self, kind: str, in_source: bool, arc_flag, expected: str) -> None:
+        from dqa.remediation.arc_remediation import plan_remediation
+        from dqa.remediation.capture import (
+            REF_ARC_MISSING,
+            REF_ARC_PRESENT_BUT_MARKED_DELETED,
+            REF_ARC_VANISHED,
+        )
+
+        ref = {
+            "missing": REF_ARC_MISSING,
+            "vanished": REF_ARC_VANISHED,
+            "marked_deleted": REF_ARC_PRESENT_BUT_MARKED_DELETED,
+        }[kind]
+        # A second key in the opposite state guards against deciding per batch, not per key.
+        plan = plan_remediation(
+            {ref: ["101", "202"]},
+            {"101"} if in_source else {"202"},
+            {"101": arc_flag} if arc_flag is not None else {"202": not bool(arc_flag)},
+        )
+        buckets = {
+            "replay": plan.replay,
+            "soft_delete": plan.soft_delete,
+            "resolved": plan.resolved,
+        }
+        assert [name for name, items in buckets.items() if (ref, "101") in items] == [expected]

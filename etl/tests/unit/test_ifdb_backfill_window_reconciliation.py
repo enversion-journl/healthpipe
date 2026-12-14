@@ -130,7 +130,7 @@ class TestReconcileWindow:
         assert seen, "no archive was reconciled"
         for params in seen:
             assert params["missing_only"] is True
-            assert "capture_replay" not in params
+            assert "capture_remediation" not in params
             assert "flow_start_bound_column" not in params
             assert "source_filter" not in params
             assert params["source_table"].startswith("(") and "2023-05-01" in params["source_table"]

@@ -16,17 +16,17 @@
 -- enforced by tests/unit/test_udredningsret_dwh.py.
 -- ============================================================================
 
--- dim.UdredningsretEgenskaber
+-- dim.Udredningsforloeb
 -- Transaction dimension: dw_ek_Udredningsforloeb is the shared PK with
 -- fct.Udredningsforloeb (both sourced from map.Udredningsforloeb via the
 -- clean_code), so there is exactly one row here per fact row and the fact
--- needs no separate egenskaber key. Carries every descriptive attribute —
+-- needs no separate dimension key. Carries every descriptive attribute —
 -- SDS' own ids (f_id, pk) included, as "last delivered" values — so the fact
 -- stays free of text columns. No borger key and no CPR: identity is the
 -- fact's side.
-IF NOT EXISTS (SELECT * FROM sys.objects WHERE object_id = OBJECT_ID(N'[dim].[UdredningsretEgenskaber]') AND type = 'U')
+IF NOT EXISTS (SELECT * FROM sys.objects WHERE object_id = OBJECT_ID(N'[dim].[Udredningsforloeb]') AND type = 'U')
 BEGIN
-    CREATE TABLE [dim].[UdredningsretEgenskaber](
+    CREATE TABLE [dim].[Udredningsforloeb](
         [dw_ek_Udredningsforloeb] INT NOT NULL,
         [clean_code_Udredningsforloeb] VARCHAR(100) NULL,
         [f_id] NVARCHAR(500) NULL,
@@ -49,15 +49,15 @@ BEGIN
         [speciale] NVARCHAR(100) NULL,
         [forloebslabel] NVARCHAR(20) NULL,
         [mrk_l_n] NVARCHAR(5) NULL,
-        [dw_timestamp_insert] DATETIME2 NOT NULL CONSTRAINT [DF_UdredningsretEgenskaber_dw_timestamp_insert] DEFAULT SYSUTCDATETIME(),
-        [dw_timestamp_update] DATETIME2 NOT NULL CONSTRAINT [DF_UdredningsretEgenskaber_dw_timestamp_update] DEFAULT SYSUTCDATETIME(),
-        CONSTRAINT [PK_Dim_UdredningsretEgenskaber] PRIMARY KEY CLUSTERED ([dw_ek_Udredningsforloeb] ASC)
+        [dw_timestamp_insert] DATETIME2 NOT NULL CONSTRAINT [DF_Udredningsforloeb_dw_timestamp_insert] DEFAULT SYSUTCDATETIME(),
+        [dw_timestamp_update] DATETIME2 NOT NULL CONSTRAINT [DF_Udredningsforloeb_dw_timestamp_update] DEFAULT SYSUTCDATETIME(),
+        CONSTRAINT [PK_Dim_Udredningsforloeb] PRIMARY KEY CLUSTERED ([dw_ek_Udredningsforloeb] ASC)
     ) ON [PRIMARY];
 
-    CREATE UNIQUE NONCLUSTERED INDEX [IX_Dim_UdredningsretEgenskaber_clean_code] ON [dim].[UdredningsretEgenskaber]
+    CREATE UNIQUE NONCLUSTERED INDEX [IX_Dim_Udredningsforloeb_clean_code] ON [dim].[Udredningsforloeb]
     ([clean_code_Udredningsforloeb] ASC) WHERE [clean_code_Udredningsforloeb] IS NOT NULL ON [PRIMARY];
 
-    CREATE NONCLUSTERED INDEX [IX_Dim_UdredningsretEgenskaber_Watermark] ON [dim].[UdredningsretEgenskaber]
+    CREATE NONCLUSTERED INDEX [IX_Dim_Udredningsforloeb_Watermark] ON [dim].[Udredningsforloeb]
     ([dw_timestamp_update] ASC) ON [PRIMARY];
 END
 GO

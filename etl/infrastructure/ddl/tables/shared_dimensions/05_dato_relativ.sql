@@ -17,7 +17,7 @@ GO
 
 SET DATEFIRST 1;
 
-DECLARE @today DATE = CAST(SYSDATETIMEOFFSET() AT TIME ZONE 'Central European Standard Time' AS DATE);
+DECLARE @today DATE = CAST(SYSDATETIMEOFFSET() AT TIME ZONE 'Romance Standard Time' AS DATE);
 DECLARE @today_year INT = YEAR(@today);
 DECLARE @today_quarter INT = DATEPART(QUARTER, @today);
 DECLARE @today_month INT = MONTH(@today);

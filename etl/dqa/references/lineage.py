@@ -15,6 +15,11 @@ Both tracks resolve their FK edges from the lineage, with no separate registry:
   resolved via an explicit ``FK-Target`` or the ``dw_ek_<Dim>[_<role>]`` naming
   convention. The parent key is always the dim/map PK ``dw_ek_<Dim>``, and ``-1``
   (the unknown-member surrogate) is ignored.
+- **FHIR dw-keys** (``data_lineage/fhir/*.yml``): the ``Type: FK`` ``dw_ek_*`` and
+  ``dw_sk_*`` columns the dw-key assets set, resolved like the DWH track; a
+  ``dw_sk_<Dim>`` resolves to the dimension's version key ``dw_sk_<Dim>``. These edges
+  are kept apart from ``edges_for`` and reach a check only through
+  ``dw_key_referential_specs``.
 
 ``referential_specs(table)`` turns the edges for a table into
 ``referential_integrity`` CheckSpecifications, so a subject config never hand-lists FKs.
@@ -41,6 +46,7 @@ _DWH_DIRS = (
 
 # dw_ek_<Dim> or dw_ek_<Dim>_<role>; the dim name must not contain underscores.
 _DW_EK_RE = re.compile(r"^dw_ek_([A-Za-z][A-Za-z0-9]*)(?:_(.+))?$")
+_DW_SK_RE = re.compile(r"^dw_sk_([A-Za-z][A-Za-z0-9]*)$")
 _DWH_SENTINELS = ("-1",)  # unknown-member surrogate keys
 
 
@@ -66,6 +72,12 @@ def _iter_docs(directory: Path):
         dl = doc.get("dso_lineage") or {}
         if dl.get("TableName"):
             yield dl
+
+
+@functools.lru_cache(maxsize=1)
+def fhir_tables() -> frozenset[str]:
+    """The flat fhir tables with a lineage YAML, without the schema (``"Encounter"``)."""
+    return frozenset(dl["TableName"].removeprefix("fhir.") for dl in _iter_docs(_FHIR_DIR))
 
 
 @functools.lru_cache(maxsize=1)
@@ -120,6 +132,33 @@ def load_dwh_edges() -> tuple[FkEdge, ...]:
 
 
 @functools.lru_cache(maxsize=1)
+def load_fhir_dw_key_edges() -> tuple[FkEdge, ...]:
+    """Parse the FK edges of the dw-key columns (``Type: FK``, ``dw_*``) in the FHIR lineage."""
+    edges: list[FkEdge] = []
+    for dl in _iter_docs(_FHIR_DIR):
+        table = dl["TableName"]
+        for col, meta in (dl.get("Columns") or {}).items():
+            if not isinstance(meta, dict) or meta.get("Type") != "FK" or not col.startswith("dw_"):
+                continue
+            resolved = _dw_key_target(col, meta.get("FK-Target"))
+            if resolved is None:
+                continue
+            parent_table, parent_key = resolved
+            edges.append(
+                FkEdge(
+                    child_table=table,
+                    child_column=col,
+                    parent_table=parent_table,
+                    parent_key=parent_key,
+                    required=False,
+                    ignore_values=_DWH_SENTINELS,
+                    track="fhir",
+                )
+            )
+    return tuple(edges)
+
+
+@functools.lru_cache(maxsize=1)
 def _all_edges() -> tuple[FkEdge, ...]:
     return load_fhir_edges() + load_dwh_edges()
 
@@ -164,6 +203,15 @@ def _dwh_target(col: str, fk_target: str | None) -> tuple[str, str] | None:
     return parent_table, parent_key
 
 
+def _dw_key_target(col: str, fk_target: str | None) -> tuple[str, str] | None:
+    """Resolve a dw-key column: ``dw_sk_<Dim>`` -> ``dim.<Dim>.dw_sk_<Dim>``, else as DWH."""
+    match = _DW_SK_RE.match(col)
+    if match:
+        dim = match.group(1)
+        return f"dim.{dim}", f"dw_sk_{dim}"
+    return _dwh_target(col, fk_target)
+
+
 # ---------------------------------------------------------------------------
 # CheckSpecification builders
 # ---------------------------------------------------------------------------
@@ -181,8 +229,28 @@ def referential_specs(
     Required edges (FK-Required: true) default to BLOCKING; optional edges to ERROR.
     Works for both tracks (FHIR FK-Target edges and DWH dw_ek_ edges).
     """
+    return _specs(edges_for(table), cadence, required_severity, optional_severity)
+
+
+def dw_key_referential_specs(
+    table: str,
+    *,
+    cadence: Cadence = Cadence.WEEKLY,
+    severity: Severity = Severity.ERROR,
+) -> list[CheckSpecification]:
+    """referential_integrity CheckSpecifications for the dw-key columns on a flat FHIR table."""
+    edges = [e for e in load_fhir_dw_key_edges() if e.child_table == table]
+    return _specs(edges, cadence, severity, severity)
+
+
+def _specs(
+    edges: list[FkEdge],
+    cadence: Cadence,
+    required_severity: Severity,
+    optional_severity: Severity,
+) -> list[CheckSpecification]:
     specs: list[CheckSpecification] = []
-    for e in edges_for(table):
+    for e in edges:
         specs.append(
             CheckSpecification(
                 check_type="referential_integrity",

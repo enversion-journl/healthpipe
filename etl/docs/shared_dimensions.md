@@ -10,7 +10,7 @@
 
 **Cross-domain dimensions used by multiple ETL modules.**
 
-Location: `DSA/SQL/dim/borger.py`, `DSA/SQL/ref/`
+Location: `DSA/SQL/dim/borger.py`, `DSA/SQL/ref/` (Borger); `DSA/SQL/{staging,map,dim,bridge}/` (Personale)
 
 ## Overview
 
@@ -29,6 +29,8 @@ These dimensions are "shared" because they're referenced by multiple data domain
 - **ref.Patient_Address_To_Borger**: Assigns version-specific `dw_sk_Borger` (IDENTITY) per (patient x address-period)
 - **dim.Borger**: Type 2 SCD with `dw_sk_Borger` (carried from ref, no local IDENTITY) + `dw_ek_Borger` (durable)
 
+Both ref tables exist on staging only, and so does `ref.PatientIdentity`, which records which CPR numbers and EPJ patient ids belong to the same citizen. The two ref tables are not created on DSO, because an IDENTITY there would issue keys that do not match `dim.Borger`; DSO gets the keys through `dim.Borger`. Nothing on DSO fills or reads `ref.PatientIdentity`.
+
 **Keys**:
 - `dw_sk_Borger`: Version-specific surrogate key (PK, carried from ref.Patient_Address_To_Borger) - stable once issued
 - `dw_ek_Borger`: Durable entity key from ref.PatientToBorger (IDENTITY) - stable across all T2 versions
@@ -41,7 +43,8 @@ These dimensions are "shared" because they're referenced by multiple data domain
 
 **Current Implementation**:
 - T2 scope is address fields only; all other attributes are Type 1 (overwritten)
-- MERGE-based incremental loads with patient-scoped delta for address changes
+- MERGE-based incremental loads with patient-scoped delta: a newer last_updated on
+  fhir.Patient or fhir.Patient_Address re-merges the patient
 - Soft-delete with a threshold guard on the borger tables (`core/etl_thresholds.py`)
 
 **Temporal Join Pattern** (for facts):
@@ -54,6 +57,20 @@ LEFT JOIN dim.Borger db
    AND fact_event_date >= db.dw_valid_from
    AND fact_event_date < db.dw_valid_to
 ```
+
+**On the flat FHIR tables**: the `fhir.*` tables with a patient carry `dw_ek_Borger`, `dw_sk_Borger` (the version valid at the row's time) and that version's `populationsansvar`, and the FHIR tables carry `dw_ek_Organisation` from `dim.Organisation`. The `fhir_dw_keys` assets set them after the SoF load. Join a FHIR table on these keys instead of repeating the temporal join. See [fhir_dw_keys.md](architecture/fhir_dw_keys.md).
+
+### 2. Personale (Staff) - Type 1
+
+**Purpose**: One row per staff person across EPJI accounts and SilkeborgData payroll persons in `fhir.Practitioner`.
+
+**Structure**:
+- **stg.dim_Personale** / **stg.bridge_PersonaleKonto**: Full snapshot that groups every `fhir.Practitioner` row into a person (`REGIONSID_<id>` or `PRACTITIONER_<id>`)
+- **map.Personale**: Assigns durable `dw_ek_Personale` (IDENTITY, insert-only)
+- **dim.Personale**: Type 1 MERGE; a person no row points to any more gets `dw_is_deleted = 1`
+- **bridge.PersonaleKonto**: One row per `fhir.Practitioner` row with the `dw_ek_Personale` of its person: the lookup from a staff code to its person
+
+The grouping rules are in `data_lineage/dim/dim_Personale.yml`.
 
 > **Note:** Organization is now handled separately in `DSA/SQL/organization/` (see `dim_organization`, `map_organization`).
 
@@ -71,11 +88,17 @@ LEFT JOIN dim.Borger db
 ### shared_dimensions_dso_sync
 - `dso_sync_dim_borger`: Sync dim.Borger staging → DSO
 
+### personale_staging, personale_map, personale_dimension, personale_dso_sync
+- `stg_dim_Personale` → `map_Personale` → `bridge_PersonaleKonto` → `dim_Personale`
+- `dso_sync_dim_personale`, `dso_sync_bridge_personalekonto`: Watermark sync staging → DSO
+
 ---
 
 ## Scheduling
 
 Borger runs as part of `ifdb_dfm_daily_job` (06:00 CET), after `sof_patient_dfm` / `sof_patient_address_dfm` in the same run. Selection is by explicit asset keys so Organisation assets sharing the `ref` / `shared_dimensions_dso_sync` groups are not included.
+
+Personale runs as part of `practitioner_daily_job` (10:00 Europe/Copenhagen), after `sof_practitioner_dfm`, `arc_epji_practitioner` and `arc_epji_practitioner_identifier` in the same run. No other job selects the `personale_*` groups.
 
 Organisation remains on `organisation_cs_job` (`organization_daily_schedule`, 01:00).
 
@@ -95,7 +118,13 @@ SharedDimensions are "foundational" — Borger is populated daily via the FHIR D
      → ref_patient_borger → ref_patient_address_borger
      → dim_Borger → dso_sync_dim_borger
 
-2. Domain ETL (e.g., ERP)
+2. Practitioner → Personale (practitioner_daily_job)
+   sof_practitioner_dfm
+     → stg_dim_Personale → map_Personale
+     → bridge_PersonaleKonto → dim_Personale
+     → dso_sync_dim_personale → dso_sync_bridge_personalekonto
+
+3. Domain ETL (e.g., ERP)
    Staging
    Maps (domain-specific)
    Dimensions (domain-specific)
@@ -138,12 +167,19 @@ DSA/SQL/ref/
 
 DSA/SQL/dim/
     borger.py                   # dim.Borger — T2 SCD (MERGE from FHIR + ref)
+    dim_Personale.py            # dim.Personale — T1 MERGE from stg via map.Personale
+
+DSA/SQL/staging/stg_dim_Personale.py  # stg.dim_Personale + stg.bridge_PersonaleKonto (person grouping)
+DSA/SQL/map/map_Personale.py          # map.Personale — dw_ek_Personale (insert-only)
+DSA/SQL/bridge/bridge_PersonaleKonto.py  # bridge.PersonaleKonto — account → person
 
 infrastructure/                 # Centralized infrastructure (DDL)
     assets/staging_infrastructure.py  # staging_infra_shared_dimensions + staging_infra_ref
     assets/dso_infrastructure.py      # dso_infra_shared_dimensions + dso_infra_ref
-    ddl/tables/shared_dimensions/     # dim.Borger DDL (02_dims.sql)
-    ddl/tables/ref/                   # ref.PatientToBorger + ref.Patient_Address_To_Borger DDL
+    ddl/tables/shared_dimensions/     # dim.Borger, dim.Dato, dim.Personale (02_dims.sql),
+                                      # map.Personale (01_maps.sql), bridge.PersonaleKonto (06_bridges.sql)
+    ddl/tables/ref/                   # 01_tables.sql: the patient and other ref tables (staging only)
+                                      # 02_staging_and_dso.sql: the ref tables DSO serves (staging + DSO)
 ```
 
 > Use `full_infrastructure_job` to create all DDL objects (staging + DSO). See the

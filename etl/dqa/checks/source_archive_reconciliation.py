@@ -7,8 +7,8 @@
 """source_archive_reconciliation check: an arc.* archive matches its DFM source.
 
 Completes the lineage <source> -> arc (MSSQL) -> downstream, for any source the
-platform extracts + archives via DFM (IFDB Oracle today; SydAX/MySupply/ILS/KMD
-MSSQL sources use the same shared factory + ``core.archive_merge``). Which SQL
+platform extracts + archives via DFM (IFDB Oracle and MySupply MSSQL today; the
+other MSSQL sources use the same shared factory + ``core.archive_merge``). Which SQL
 dialect the SOURCE speaks is a parameter (``dialect``); the diff itself always
 runs in MSSQL against the staged key set.
 
@@ -71,13 +71,33 @@ params:
     flow_start_state:   list[str]   -- the ``meta.DFMState`` row the flow-start
                                        checkpoint lives in, as [schema_name,
                                        table_name] -- i.e. the extract config's
-                                       ``flow_start_from``. Default
-                                       ["dfm", "ifdb_flow_start"] (IFDB).
-    capture_replay:     bool        -- when True and the subject has a ReplaySpec,
-                                       enqueue the missing_in_arc keys to
-                                       dqa.RemediationQueue for dqa_arc_ifdb_replay
-                                       (ids-mode re-extract + archive merge).
-                                       Single-column merge keys only.
+                                       ``flow_start_from``, or, for an extract
+                                       without a ceiling, its ``checkpoint_from``.
+                                       Default ["dfm", "ifdb_flow_start"] (IFDB).
+    flow_start_lookback_days: int   -- move the bound back by this many days
+                                       (default 0). For an extract without a
+                                       flow-start ceiling that re-reads its last
+                                       ``lookback_days`` every run: a row inside
+                                       that window is picked up by the next delta,
+                                       so only an older one is a gap. A NULL bound
+                                       value is never read by the delta, so it
+                                       counts as missing whatever its age.
+    capture_remediation: bool       -- when True and the subject has a ReplaySpec,
+                                       enqueue the vanished_not_marked_deleted keys
+                                       and, when the ReplaySpec names an ext asset,
+                                       the missing_in_arc and
+                                       present_but_marked_deleted keys, each under
+                                       its own reference_column, to
+                                       dqa.RemediationQueue for dqa_arc_remediation.
+    flag_present_but_marked_deleted: bool
+                                    -- count arc keys that are soft-deleted but
+                                       present in the source
+                                       (present_but_marked_deleted) as violations.
+                                       Only for an archive whose flag nothing but
+                                       remediation sets; a source with its own
+                                       delete flag keeps such rows.
+    source_base_table:  str | None  -- the plain source table behind a derived
+                                       ``source_table``; the queue's ``target``.
     missing_only:       bool        -- skip the EXTRA/vanished direction. For a
                                        caller whose source is bounded (e.g. one
                                        backfill window) while arc is not: every
@@ -97,6 +117,7 @@ from __future__ import annotations
 import time
 import uuid
 
+from core.dfm_manager import SCHEMA_TO_TARGET_TYPE, DfmManager
 from dqa.checks.helpers import COLLATE_DB_DEFAULT, get_conn, split_table
 from dqa.model import CheckOutcome
 from dqa.registry import register_check
@@ -123,18 +144,19 @@ def _stage_ddl(stage: str, kcols: list[str]) -> str:
 
 
 def _read_flow_start(cur, schema_name: str, table_name: str) -> str | None:
-    """Latest flow-start checkpoint from meta.DFMState (staging scope).
+    """The checkpoint the bound is read from, in meta.DFMState (staging scope).
 
-    ``(schema_name, table_name)`` is the extract config's ``flow_start_from`` --
-    the same row the DFM delta extract reads for its upper bound. Degrades to
-    None (unbounded) if the table/row is absent, never raising.
+    ``(schema_name, table_name)`` is the extract config's ``flow_start_from`` (the
+    row the DFM delta extract reads for its upper bound) or its ``checkpoint_from``
+    (the row its delta window starts from). Degrades to None (unbounded) if the
+    table/row is absent, never raising.
     """
     try:
         cur.execute(
-            "SELECT checkpoint_value FROM [meta].[DFMState] "
-            "WHERE scope = 'staging' AND target_type = 'dfm' "
+            f"SELECT checkpoint_value FROM {DfmManager.STATE_TABLE} "
+            "WHERE scope = 'staging' AND target_type = ? "
             "AND schema_name = ? AND table_name = ?",
-            (schema_name, table_name),
+            (SCHEMA_TO_TARGET_TYPE[schema_name], schema_name, table_name),
         )
         row = cur.fetchone()
         return row[0] if row and row[0] else None
@@ -142,19 +164,41 @@ def _read_flow_start(cur, schema_name: str, table_name: str) -> str | None:
         return None
 
 
-def _bound_literal(dialect: str, flow_start: str) -> str:
-    """The flow-start timestamp as a datetime literal in the SOURCE dialect.
+def _bound_literal(dialect: str, flow_start: str, lookback_days: int = 0) -> str:
+    """The flow-start timestamp less ``lookback_days``, as a SOURCE-dialect datetime literal.
 
     Fractional seconds are stripped ('YYYY-MM-DD HH:MM:SS'), matching how the DFM
     extracts normalize checkpoints before comparing.
     """
     fs_norm = flow_start.split(".")[0].strip()
+    days = int(lookback_days)
     if dialect == "oracle":
-        return f"TO_DATE('{fs_norm}', 'YYYY-MM-DD HH24:MI:SS')"
-    return f"CONVERT(DATETIME2, '{fs_norm}', 120)"  # mssql, ODBC canonical format
+        literal = f"TO_DATE('{fs_norm}', 'YYYY-MM-DD HH24:MI:SS')"
+        return f"({literal} - {days})" if days else literal
+    literal = f"CONVERT(DATETIME2, '{fs_norm}', 120)"  # mssql, ODBC canonical format
+    return f"DATEADD(day, -{days}, {literal})" if days else literal
 
 
-def _stringify(value, normalize: bool):
+def _bound_text(fs_col: str, flow_start: str, lookback_days: int) -> str:
+    """The bound as logged and stored in ``dqa.Results``."""
+    shift = f" - {lookback_days} days" if lookback_days else ""
+    return f"{fs_col} <= {flow_start}{shift}"
+
+
+def key_normalize_flags(p: dict) -> list[bool]:
+    """Per key column, whether its source value is run through ``normalize_oracle_id``."""
+    key_cols = list(p["key_columns"])
+    if "normalize_columns" in p:
+        norm = set(p["normalize_columns"] or [])
+    elif p.get("dialect", "oracle") == "oracle":
+        # Oracle NUMBER ids come back as floats -> strip the ".0" artifact.
+        norm = {c for c in key_cols if c.upper().endswith("_ID")}
+    else:
+        norm = set()  # mssql sources have no NUMBER artifact
+    return [c in norm for c in key_cols]
+
+
+def stringify_key(value, normalize: bool):
     """Canonicalize one source key value to the string the archive stored.
 
     Normalized columns get ``normalize_oracle_id`` (strips the stray ``.0`` Oracle
@@ -186,14 +230,7 @@ def source_archive_reconciliation(context, subject, spec, resources) -> CheckOut
     arc = f"[{schema}].[{table}]"
     key_cols = list(p["key_columns"])
     n = len(key_cols)
-    if "normalize_columns" in p:
-        norm = set(p["normalize_columns"] or [])
-    elif dialect == "oracle":
-        # Oracle NUMBER ids come back as floats -> strip the ".0" artifact.
-        norm = {c for c in key_cols if c.upper().endswith("_ID")}
-    else:
-        norm = set()  # mssql sources have no NUMBER artifact
-    norm_flags = [c in norm for c in key_cols]
+    norm_flags = key_normalize_flags(p)
     deleted_column = p.get("deleted_column")
     deleted_expr = (
         f"MAX(CASE WHEN CAST([{deleted_column}] AS NVARCHAR(10)) = '1' THEN 1 ELSE 0 END)"
@@ -203,6 +240,7 @@ def source_archive_reconciliation(context, subject, spec, resources) -> CheckOut
 
     kcols = [f"k{i}" for i in range(n)]  # staging temp column names
     fs_col = p.get("flow_start_bound_column")  # opt-in source upper-bound column
+    lookback_days = int(p.get("flow_start_lookback_days") or 0)
     stage = f"##dqa_recon_{uuid.uuid4().hex}"
 
     with get_conn(resources, subject.resource_key) as conn:
@@ -220,7 +258,8 @@ def source_archive_reconciliation(context, subject, spec, resources) -> CheckOut
             flow_start = _read_flow_start(cur, fs_schema, fs_table)
             if flow_start:
                 within_expr = (
-                    f"MAX(CASE WHEN ({fs_col} <= {_bound_literal(dialect, flow_start)} "
+                    f"MAX(CASE WHEN ({fs_col} <= "
+                    f"{_bound_literal(dialect, flow_start, lookback_days)} "
                     f"OR {fs_col} IS NULL) THEN 1 ELSE 0 END)"
                 )
             else:
@@ -260,7 +299,7 @@ def source_archive_reconciliation(context, subject, spec, resources) -> CheckOut
                     break
                 batch = []
                 for r in rows:
-                    vals = tuple(_stringify(r[i], norm_flags[i]) for i in range(n))
+                    vals = tuple(stringify_key(r[i], norm_flags[i]) for i in range(n))
                     if any(v is None for v in vals):
                         skipped_null += 1
                         continue
@@ -288,7 +327,11 @@ def source_archive_reconciliation(context, subject, spec, resources) -> CheckOut
                 loaded += len(batch)
 
         strategy = "bulkcopy" if used_bulkcopy and not bulkcopy_disabled else "executemany"
-        bound = f"bounded {fs_col} <= {flow_start}" if (fs_col and flow_start) else "unbounded"
+        bound = (
+            f"bounded {_bound_text(fs_col, flow_start, lookback_days)}"
+            if (fs_col and flow_start)
+            else "unbounded"
+        )
         context.log.info(
             f"source_archive_reconciliation: staged {loaded} source keys via {strategy} "
             f"({skipped_null} skipped for NULL key part) from {p['source_table']} "
@@ -337,20 +380,32 @@ def source_archive_reconciliation(context, subject, spec, resources) -> CheckOut
         missing = int(cur.fetchone()[0] or 0)
 
         # EXTRA/vanished: arc keys absent from the FULL live source (bound ignored).
+        flag_marked = bool(p.get("flag_present_but_marked_deleted"))
+        vanished_pred = f"s.{kcols[0]} IS NULL AND ak.d = 0"
+        deleted_pred = f"s.{kcols[0]} IS NOT NULL AND ak.d = 1"
+        present_but_marked_deleted = 0
         if p.get("missing_only"):
             arc_total, extra, stale = -1, 0, 0
         else:
+            deleted_sum = (
+                f", SUM(CASE WHEN {deleted_pred} THEN 1 ELSE 0 END)" if flag_marked else ""
+            )
             cur.execute(
                 f"SELECT COUNT(*), "
                 f"SUM(CASE WHEN s.{kcols[0]} IS NULL THEN 1 ELSE 0 END), "
-                f"SUM(CASE WHEN s.{kcols[0]} IS NULL AND ak.d = 0 THEN 1 ELSE 0 END) "
+                f"SUM(CASE WHEN {vanished_pred} THEN 1 ELSE 0 END){deleted_sum} "
                 f"FROM {arc_keys} LEFT JOIN {src} ON {join_s_ak}"
             )
-            arc_total, extra, stale = (int(v or 0) for v in cur.fetchone())
+            counts = [int(v or 0) for v in cur.fetchone()]
+            arc_total, extra, stale = counts[:3]
+            if flag_marked:
+                present_but_marked_deleted = counts[3]
         extra_part = (
             "extra direction skipped (missing_only)"
             if p.get("missing_only")
-            else f"arc={arc_total}, extra_in_arc={extra} (vanished_not_marked_deleted={stale})"
+            else f"arc={arc_total}, extra_in_arc={extra} (vanished_not_marked_deleted={stale}), "
+            f"present_but_marked_deleted="
+            f"{present_but_marked_deleted if flag_marked else 'not checked'}"
         )
         context.log.info(
             f"source_archive_reconciliation: diff done in {time.perf_counter() - t0:.1f}s -- "
@@ -372,38 +427,86 @@ def source_archive_reconciliation(context, subject, spec, resources) -> CheckOut
             cur.execute(
                 f"SELECT TOP 15 {', '.join('ak.' + kc for kc in kcols)} "
                 f"FROM {arc_keys} LEFT JOIN {src} ON {join_s_ak} "
-                f"WHERE s.{kcols[0]} IS NULL AND ak.d = 0"
+                f"WHERE {vanished_pred}"
             )
             examples += [
                 {"kind": "vanished_not_marked_deleted", "key": " | ".join(str(c) for c in row)}
                 for row in cur.fetchall()
             ]
-
-        # Enqueue the missing keys for the arc ids-mode replay (dqa_arc_ifdb_replay).
-        # Must run while the ##staging temp is still alive (global temps are visible
-        # to the capture's own connection; the commit above released this session's
-        # locks on it, so that read cannot block). Single-key subjects only -- the
-        # replay filters ONE source column; composite grains (Location) are excluded.
-        if missing and p.get("capture_replay") and subject.replay is not None and n == 1:
-            context.log.info(
-                f"source_archive_reconciliation: capturing {missing} missing keys to "
-                f"dqa.RemediationQueue for {subject.replay.entity}..."
+        if present_but_marked_deleted:
+            cur.execute(
+                f"SELECT TOP 15 {', '.join('ak.' + kc for kc in kcols)} "
+                f"FROM {arc_keys} LEFT JOIN {src} ON {join_s_ak} "
+                f"WHERE {deleted_pred}"
             )
-            try:
-                from dqa.remediation.capture import capture_source_archive_reconciliation_gaps
+            examples += [
+                {"kind": "present_but_marked_deleted", "key": " | ".join(str(c) for c in row)}
+                for row in cur.fetchall()
+            ]
 
-                capture_source_archive_reconciliation_gaps(
-                    context,
-                    subject,
-                    resources,
-                    missing_source=f"FROM {src} WHERE {missing_pred}",
-                    key_expr=f"s.{kcols[0]}",
-                    source_table=p["source_table"],
-                )
-            except Exception as exc:  # never let capture fail the check
+        # Enqueue the gap keys for dqa_arc_remediation. Must run while the ##staging
+        # temp is still alive (global temps are visible to the capture's own
+        # connection; the commit above released this session's locks on it, so that
+        # read cannot block). Missing and soft-deleted keys only when the extract can
+        # replay them; a full-load table heals on its next load.
+        if p.get("capture_remediation") and subject.replay is not None:
+            from dqa.remediation.capture import (
+                REF_ARC_MISSING,
+                REF_ARC_PRESENT_BUT_MARKED_DELETED,
+                REF_ARC_VANISHED,
+                arc_key_sql,
+                capture_source_archive_reconciliation_gaps,
+            )
+
+            joined = f"FROM {arc_keys} LEFT JOIN {src} ON {join_s_ak}"
+            arc_key = arc_key_sql([f"ak.{kc}" for kc in kcols])
+            if source_count == 0 and stale:
                 context.log.warning(
-                    f"DQA source_archive_reconciliation capture failed (non-fatal): {exc}"
+                    f"source_archive_reconciliation: the source staged 0 keys; not "
+                    f"capturing {stale} vanished keys for soft-delete."
                 )
+                stale_to_capture = 0
+            else:
+                stale_to_capture = stale
+            gaps = [
+                (REF_ARC_VANISHED, stale_to_capture, f"{joined} WHERE {vanished_pred}", arc_key)
+            ]
+            if subject.replay.ext_asset:
+                gaps += [
+                    (
+                        REF_ARC_MISSING,
+                        missing,
+                        f"FROM {src} WHERE {missing_pred}",
+                        arc_key_sql([f"s.{kc}" for kc in kcols]),
+                    ),
+                    (
+                        REF_ARC_PRESENT_BUT_MARKED_DELETED,
+                        present_but_marked_deleted,
+                        f"{joined} WHERE {deleted_pred}",
+                        arc_key,
+                    ),
+                ]
+            for reference_column, count, gap_source, key_expr in gaps:
+                if not count:
+                    continue
+                context.log.info(
+                    f"source_archive_reconciliation: capturing {count} {reference_column} "
+                    f"keys to dqa.RemediationQueue for {subject.replay.entity}..."
+                )
+                try:
+                    capture_source_archive_reconciliation_gaps(
+                        context,
+                        subject,
+                        resources,
+                        gap_source=gap_source,
+                        key_expr=key_expr,
+                        target=p.get("source_base_table") or p["source_table"],
+                        reference_column=reference_column,
+                    )
+                except Exception as exc:  # never let capture fail the check
+                    context.log.warning(
+                        f"DQA source_archive_reconciliation capture failed (non-fatal): {exc}"
+                    )
 
         # Best-effort drop; the global temp also auto-drops when *conn* closes.
         try:
@@ -412,7 +515,7 @@ def source_archive_reconciliation(context, subject, spec, resources) -> CheckOut
             pass
 
     bounded = bool(fs_col and flow_start)
-    violations = missing + stale
+    violations = missing + stale + present_but_marked_deleted
     return CheckOutcome(
         passed=violations == 0,
         checked=within_count if bounded else source_count,
@@ -424,12 +527,17 @@ def source_archive_reconciliation(context, subject, spec, resources) -> CheckOut
             "key_columns": ",".join(key_cols),
             "source_count": source_count,
             "within_flow_start": within_count if bounded else source_count,
-            "flow_start_bound": f"{fs_col} <= {flow_start}" if bounded else "unbounded",
+            "flow_start_bound": (
+                _bound_text(fs_col, flow_start, lookback_days)
+                if fs_col and flow_start
+                else "unbounded"
+            ),
             "arc_total": arc_total,
             "missing_in_arc": missing,
             "extra_in_arc": extra,
             "vanished_not_marked_deleted": stale,
             "vanished_marked_deleted": extra - stale,
+            "present_but_marked_deleted": present_but_marked_deleted,
             "source_null_keys": skipped_null,
         },
     )

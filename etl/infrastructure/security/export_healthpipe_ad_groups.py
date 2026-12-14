@@ -65,10 +65,15 @@ Output
 
 - ``healthpipe_roller.jsonl`` — én linje pr. (bruger, domæne, rolle, populationsansvar)
 
+**Alle grupper under OU'en** (``sec.ADGruppe`` og ``sec.ADGruppeMedlem``):
+
+- ``healthpipe_ad_grupper.jsonl`` — én linje pr. gruppe med gruppetype, parsede felter og
+  medlemmer; også tomme og ukendte grupper
+
 **Fejlede medlemsopslag** (læses af ``load_healthpipe_ad_to_mssql.py``):
 
-- ``healthpipe_fejlede_opslag.jsonl`` — én linje pr. medlems-DN, hvis opslag fejlede; loaderen
-  afbryder uden at ændre en tabel, når filen ikke er tom
+- ``healthpipe_fejlede_opslag.jsonl`` — én linje pr. medlems-DN i en org- eller domænerolle-gruppe,
+  hvis opslag fejlede; loaderen afbryder uden at ændre en tabel, når filen ikke er tom
 
 Brug ``load_healthpipe_ad_to_mssql.py`` til at indlæse JSONL-data i MSSQL.
 
@@ -89,16 +94,16 @@ import argparse
 import json
 import os
 import re
-import ssl
 from dataclasses import dataclass, field
-from datetime import date
+from datetime import datetime
 from pathlib import Path
 from typing import Any
 
-from core.resources import ActiveDirectoryLDAPResource
+from core.resources import ActiveDirectoryLDAPResource, build_ldap_tls
 from dotenv import load_dotenv
+from DSA.FHIR.utils.sql_on_fhir.period_keys import DW_TIMEZONE
 from DSA.SQL.ref.kommune_to_populationsansvar import POPULATIONSANSVAR_BY_KOMMUNEKODE
-from ldap3 import ALL, BASE, NTLM, SIMPLE, SUBTREE, Connection, Server, Tls
+from ldap3 import ALL, BASE, NTLM, SIMPLE, SUBTREE, Connection, Server
 from ldap3.core.exceptions import (
     LDAPBindError,
     LDAPException,
@@ -205,7 +210,7 @@ def _connect(ldap: ActiveDirectoryLDAPResource) -> tuple[Server, Connection]:
     if not ldap_password:
         raise ValueError("LDAP_PASSWORD er ikke sat")
 
-    tls = Tls(validate=ssl.CERT_NONE)
+    tls = build_ldap_tls(ldap_use_ssl)
     auth_method = NTLM if ldap_auth == "NTLM" else SIMPLE
 
     server = Server(
@@ -645,6 +650,45 @@ def _resolve_role_groups(
     return mappings, warnings
 
 
+def _resolve_all_groups(
+    conn: Connection,
+    raw_groups: list[dict[str, Any]],
+    org_groups: list[ParsedOrgGroup],
+    role_groups: list[ParsedRoleGroup],
+    cache: MemberCache,
+) -> tuple[list[dict[str, Any]], list[str]]:
+    """One row per raw group with its type, parsed fields and a (bruger, medlem_via) per path."""
+    org_by_name = {g.sam_account_name: g for g in org_groups}
+    role_by_name = {g.sam_account_name: g for g in role_groups}
+    grupper: list[dict[str, Any]] = []
+    warnings: list[str] = []
+
+    for raw in raw_groups:
+        name = raw.get("sAMAccountName") or raw.get("name") or ""
+        org = org_by_name.get(name)
+        role = role_by_name.get(name)
+        medlemmer: list[dict[str, str]] = []
+        for member_dn in raw.get("members_dn") or []:
+            users = _resolve_users_recursive(conn, [member_dn], cache, warnings, f"Gruppe {name}")
+            member = cache.get(member_dn)
+            via = member.sam_account_name if member and member.is_group else ""
+            medlemmer.extend({"bruger": u, "medlem_via": via} for u in users)
+        grupper.append(
+            {
+                "gruppe": name,
+                "gruppe_dn": raw["dn"],
+                "gruppetype": "Org" if org else "Domaenerolle" if role else "Ukendt",
+                "Sikkerhedsdomaene": role.domain if role else None,
+                "Rolle": role.role if role else None,
+                "Populationsansvar": (role.populationsansvar or None) if role else None,
+                "SOR_kode": org.sor_code if org else None,
+                "medlemmer": medlemmer,
+            }
+        )
+
+    return grupper, warnings
+
+
 # ---------------------------------------------------------------------------
 # Output writers
 # ---------------------------------------------------------------------------
@@ -715,7 +759,7 @@ def _write_txt(
         )
 
     with open(path, "w", encoding="utf-8") as f:
-        f.write(f"HealthPipe AD-gruppeeksport — {date.today().isoformat()}\n")
+        f.write(f"HealthPipe AD-gruppeeksport — {datetime.now(DW_TIMEZONE).date().isoformat()}\n")
         f.write(f"OU: {ou_dn}\n")
         f.write(f"antal SOR-koder (Org): {len(pairs)}\n")
         f.write(f"antal unikke (bruger, SOR) mappings: {len(org_mappings)}\n")
@@ -832,12 +876,18 @@ def run_export(ldap: ActiveDirectoryLDAPResource, verbose: bool = False) -> dict
         or str(default_output_dir / "healthpipe_fejlede_opslag.jsonl")
     )
 
+    output_grupper_jsonl = Path(
+        os.environ.get("LDAP_HP_OUTPUT_GRUPPER_JSONL")
+        or str(default_output_dir / "healthpipe_ad_grupper.jsonl")
+    )
+
     print(f"OU: {ou_dn}")
     print(f"Group filter: {group_filter}")
     print(f"Group page size: {group_page_size}")
     print(f"Output Org JSONL:    {output_jsonl}")
     print(f"Output Role JSONL:   {output_role_jsonl}")
     print(f"Output Fejlede opslag JSONL: {output_fejlede_jsonl}")
+    print(f"Output Grupper JSONL: {output_grupper_jsonl}")
     print(f"Output TXT:          {output_txt}")
     if verbose:
         print("Mode: VERBOSE")
@@ -943,15 +993,30 @@ def run_export(ldap: ActiveDirectoryLDAPResource, verbose: bool = False) -> dict
     )
     print(f"  Rolle-mappings (bruger → domæne): {len(role_mappings)}")
 
+    fejlede_opslag = sorted(member_cache.failed)
+
+    print("Opløser medlemmer af alle grupper...")
+    grupper, gruppe_warnings = _resolve_all_groups(
+        conn, raw_groups, org_groups, role_groups, member_cache
+    )
+    print(f"  Grupper: {len(grupper)}")
+    fejlede_opslag_grupper = sorted(member_cache.failed.difference(fejlede_opslag))
+    if fejlede_opslag_grupper:
+        parse_warnings.append(
+            f"{len(fejlede_opslag_grupper)} medlemsopslag fejlede kun under opløsningen af "
+            "alle grupper"
+        )
+
     if member_cache.failed:
         print(f"  ADVARSEL: {len(member_cache.failed)} medlemsopslag fejlede")
 
-    all_warnings = parse_warnings + org_warnings + role_warnings
+    all_warnings = parse_warnings + org_warnings + role_warnings + gruppe_warnings
 
     # -- Write output ----------------------------------------------------------
     _write_org_jsonl(output_jsonl, org_mappings)
     _write_role_jsonl(output_role_jsonl, role_mappings)
-    _write_rows_jsonl(output_fejlede_jsonl, [{"dn": dn} for dn in sorted(member_cache.failed)])
+    _write_rows_jsonl(output_fejlede_jsonl, [{"dn": dn} for dn in fejlede_opslag])
+    _write_rows_jsonl(output_grupper_jsonl, grupper)
     _write_txt(
         output_txt,
         pairs,
@@ -966,6 +1031,7 @@ def run_export(ldap: ActiveDirectoryLDAPResource, verbose: bool = False) -> dict
     print(f"Skrevet Org JSONL:    {output_jsonl}")
     print(f"Skrevet Role JSONL:   {output_role_jsonl}")
     print(f"Skrevet Fejlede opslag JSONL: {output_fejlede_jsonl}")
+    print(f"Skrevet Grupper JSONL: {output_grupper_jsonl}")
     print(f"Skrevet TXT:          {output_txt}")
 
     if all_warnings:
@@ -984,6 +1050,8 @@ def run_export(ldap: ActiveDirectoryLDAPResource, verbose: bool = False) -> dict
         "org": _read_rows(output_jsonl),
         "roller": _read_rows(output_role_jsonl),
         "fejlede_opslag": [r["dn"] for r in _read_rows(output_fejlede_jsonl)],
+        "grupper": _read_rows(output_grupper_jsonl),
+        "fejlede_opslag_grupper": fejlede_opslag_grupper,
         "advarsler": parse_warnings,
         "source": {"user": conn.user, "host": conn.server.host, "table": ou_dn},
     }

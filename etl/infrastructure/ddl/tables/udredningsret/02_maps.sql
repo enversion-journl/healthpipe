@@ -52,7 +52,7 @@ GO
 -- per-(helbredsforloeb, startdato) sequence ordered by the forloebselement
 -- uuid — never SDS' F_ID/PK, which are renumbered per delivery — so the key
 -- survives a redelivery by construction. Shared by fct.Udredningsforloeb and
--- dim.UdredningsretEgenskaber (shared PK).
+-- dim.Udredningsforloeb (shared PK).
 IF NOT EXISTS (SELECT * FROM sys.objects WHERE object_id = OBJECT_ID(N'[map].[Udredningsforloeb]') AND type = 'U')
 BEGIN
     CREATE TABLE [map].[Udredningsforloeb](

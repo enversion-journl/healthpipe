@@ -78,6 +78,7 @@ def _reconcile_vs_archive(
     target_filter: str | None = None,
     name_suffix: str = "vs_arc",
     capture_replay: bool = False,
+    severity: Severity = Severity.ERROR,
 ) -> CheckSpecification:
     """Reconcile a flat FHIR table's business key against its arc.* source archive.
 
@@ -94,7 +95,7 @@ def _reconcile_vs_archive(
     no-ops with a warning otherwise)."""
     return CheckSpecification(
         "archive_fhir_reconciliation",
-        Severity.ERROR,
+        severity,
         Cadence.WEEKLY,
         {
             "source_table": source_table,
@@ -861,33 +862,6 @@ FHIR_SUBJECTS: list[DqaSubject] = [
         replay=ReplaySpec("identifier_value", "bom_ifdb_aftale", "OID"),
         deleted_column="dw_is_deleted",
     ),
-]
-
-# ---------------------------------------------------------------------------
-# Non-DFM resources (legacy daily FHIR pipeline) -- NO REPLAY REMEDIATION.
-#
-# These resources have NOT been migrated to DFM, so there is no ids-mode replay
-# pipeline for them: no ReplaySpec, no capture_replay, and referential findings
-# are NOT enqueued to dqa.RemediationQueue (the capture no-ops without a
-# ReplaySpec). There are also no arc.* archives for them, so no source/oracle
-# reconciliation. Fixing a finding here means re-running the legacy daily job
-# for the affected period / fixing the transform. Their server reconciliation
-# runs as detection-only WARN until a dw_is_deleted column is added.
-#
-# When one of these resources is migrated to DFM: add ReplaySpec + vs_arc checks
-# and move it up to the DFM-backed list above.
-#
-# fhir_careplan and fhir_careplan_activity are the exception in this list: their
-# producer HAS moved to DFM and reads arc.ifdb_eventmarker, so the first two
-# sentences above no longer describe them. They stay here because a vs_arc check
-# for CarePlan is not the same shape as the others: elsewhere one archive row
-# (OBJECT_ID) is one resource, whereas CarePlan is many marker rows collapsed
-# into one resource per PERSON, keyed on the FHIR patient id — a value that does
-# not appear in the archive at all. The reconciliation has to go through the
-# patient bridge, and that is its own piece of work rather than a config entry.
-# ---------------------------------------------------------------------------
-
-_NON_DFM_SUBJECTS: list[DqaSubject] = [
     _fhir(
         "fhir_observation",
         "fhir.Observation",
@@ -907,6 +881,11 @@ _NON_DFM_SUBJECTS: list[DqaSubject] = [
             _reconcile_vs_fhir_server("observation", deleted_column=None, severity=Severity.WARN)
         ],
     ),
+    # No vs_arc and no ReplaySpec at the resource grain: one CarePlan holds all of
+    # a person's markers and is keyed on the FHIR patient id, which
+    # arc.ifdb_eventmarker does not carry, so a reconciliation would have to go
+    # through the patient bridge. The activity grain below is one row per marker
+    # OBJECT_ID and does carry a vs_arc check.
     _fhir(
         "fhir_careplan",
         "fhir.CarePlan",
@@ -966,13 +945,25 @@ _NON_DFM_SUBJECTS: list[DqaSubject] = [
     ),
     # Finer-grain projection of the same CarePlan resource (one row per activity),
     # like Encounter_Location is to Encounter: no daily checks of its own; weekly
-    # lineage refs + server reconciliation on the parent resource id.
+    # lineage refs, arc reconciliation per marker + server reconciliation on the
+    # parent resource id.
     _fhir(
         "fhir_careplan_activity",
         "fhir.CarePlan_Activity",
         "careplan_id",
         [],
         extra_weekly=[
+            # Live keys only: a marker retired before it was ever posted never gets
+            # an activity row, so comparing delete flags would report it as missing.
+            _reconcile_vs_archive(
+                "arc.ifdb_eventmarker",
+                target_key="ifdb_eventmarker_id",
+                source_deleted=None,
+                target_deleted=None,
+                source_filter="[dw_is_deleted] = 0 AND ISNULL(TRY_CAST([DELETED] AS FLOAT), 0) <> 1",
+                target_filter="[dw_is_deleted] = 0",
+                severity=Severity.WARN,
+            ),
             # Same as the parent: the cleanup retires this table's rows on the
             # PARENT careplan_id, so the check must not re-count them.
             _reconcile_vs_fhir_server(
@@ -1034,5 +1025,3 @@ _NON_DFM_SUBJECTS: list[DqaSubject] = [
         ],
     ),
 ]
-
-FHIR_SUBJECTS += _NON_DFM_SUBJECTS

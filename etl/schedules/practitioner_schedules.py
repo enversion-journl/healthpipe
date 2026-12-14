@@ -7,7 +7,7 @@
 """Practitioner daily schedule.
 
 Drives both Practitioner sources in one run: SilkeborgData share and EPJI -> arc ->
-FHIR server -> fhir.* -> reporting database. See jobs/practitioner_jobs.py for why
+FHIR server -> fhir.* -> dim.Personale -> reporting database. See jobs/practitioner_jobs.py for why
 every layer and both sources are in the same job.
 
 Daily, not monthly: SilkeborgData's delivery day is not contractually fixed, and a
@@ -20,8 +20,9 @@ EPJI is a full snapshot on every run.
 10:00, in working hours, and that is the point. One run posts to Aidbox, rebuilds
 the flat fhir.* tables and writes the reporting database. A failure in any of that
 is seen and can be acted on the same morning. The alternative — finishing before
-anyone arrives — buys nothing here, because nothing downstream waits on
-Practitioner: no other job selects its assets.
+anyone arrives — buys nothing here, because nothing outside this run waits on
+Practitioner: dim.Personale is built in the same run, and no other job selects
+these assets.
 
 Nothing else runs at 10:00. The nightly block ends with ifdb_dfm_base at 06:00
 and the evening block starts with linked_server at 22:00, so the run has the SMB
@@ -47,7 +48,7 @@ practitioner_daily_schedule = dg.ScheduleDefinition(
     default_status=get_schedule_default_status(),
     description=(
         "Run the Practitioner chain end to end for SilkeborgData and EPJI — "
-        "extract, archive, FHIR server, flat tables, reporting database — daily at "
+        "extract, archive, FHIR server, flat tables, dim.Personale, reporting database — daily at "
         "10:00 Europe/Copenhagen. In working hours deliberately: the run touches "
         "Aidbox and the reporting database, and a failure should be seen the same "
         "day. A day without a new SilkeborgData delivery folder is a no-op for "

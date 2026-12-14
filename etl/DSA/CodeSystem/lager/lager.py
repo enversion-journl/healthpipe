@@ -13,8 +13,8 @@ codesystem.LagerConcept, LagerProperties, LagerHierarchy.
 
 The build is a full snapshot of the archive, so the merge deletes properties and
 parent edges the build no longer emits, and only touches rows that changed.
-That makes dw_timestamp_update a real change signal — the OS2mo Lager delivery
-carries it as the row's "last changed".
+That makes dw_timestamp_update a real change signal — export.CodesystemToOs2mo
+carries it as the row's "last changed", for debugging a delivery.
 """
 
 from datetime import datetime

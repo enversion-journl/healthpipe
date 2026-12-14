@@ -80,9 +80,14 @@ def _agg_row(sor="245231000016009", antal="3"):
             "HAIBA_SSI_HIP_cases_RegS_2025_08_12.csv",
             ("SSI_HIP", "cases", date(2025, 8, 12)),
         ),
+        # SDS has spelled the type in lowercase beside the uppercase file.
+        (
+            "HAIBA_uti_cases_RegS_2026_11_15.csv",
+            ("UTI", "cases", date(2026, 11, 15)),
+        ),
     ],
 )
-def test_parse_filename_accepts_both_date_spellings(name, expected):
+def test_parse_filename_accepts_known_spellings(name, expected):
     assert parse_filename(name) == expected
 
 

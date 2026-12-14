@@ -25,6 +25,7 @@ from core.dfm_manager import DfmManager
 from core.resources import MSSQLResource
 from dagster import AssetKey
 from DSA.SQL.common.dato_dimension import dato_key, dato_tid
+from utils.sql.write_timestamp import WRITE_TIMESTAMP_UTC
 
 
 @dg.asset(
@@ -113,7 +114,7 @@ def dim_Finanskladde(
                 context.log.info("Temp table #Finanskladde_Attributes created")
 
                 cursor.execute(
-                    """
+                    f"""
                 MERGE [dim].[Finanskladde] AS tgt
                 USING #Finanskladde_Attributes AS src
                 ON tgt.dw_ek_Finanskladde = src.dw_ek_Finanskladde
@@ -131,7 +132,7 @@ def dim_Finanskladde(
                         tgt.dato_tid_oprettet = src.dato_tid_oprettet,
                         tgt.dw_ek_Dato_aendret = src.dw_ek_Dato_aendret,
                         tgt.dato_tid_aendret = src.dato_tid_aendret,
-                        tgt.dw_timestamp_update = CAST(SYSDATETIME() AS datetime2(0))
+                        tgt.dw_timestamp_update = {WRITE_TIMESTAMP_UTC}
 
                 WHEN NOT MATCHED BY TARGET THEN
                     INSERT (
@@ -163,8 +164,8 @@ def dim_Finanskladde(
                         src.dato_tid_oprettet,
                         src.dw_ek_Dato_aendret,
                         src.dato_tid_aendret,
-                        CAST(SYSDATETIME() AS datetime2(0)),
-                        CAST(SYSDATETIME() AS datetime2(0))
+                        {WRITE_TIMESTAMP_UTC},
+                        {WRITE_TIMESTAMP_UTC}
                     );
             """
                 )

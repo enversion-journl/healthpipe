@@ -30,7 +30,7 @@ BEGIN
         [checkpoint_value]  NVARCHAR(50)   NULL,
         [last_mode]         NVARCHAR(50)   NULL,
         [updated_at]        DATETIME2      NOT NULL
-            CONSTRAINT [DF_DFMState_updated_at] DEFAULT (CAST(SYSDATETIME() AS datetime2(0))),
+            CONSTRAINT [DF_DFMState_updated_at] DEFAULT (CAST(SYSUTCDATETIME() AS datetime2(0))),
         CONSTRAINT [PK_DFMState]
             PRIMARY KEY CLUSTERED ([scope], [target_type], [schema_name], [table_name])
     );

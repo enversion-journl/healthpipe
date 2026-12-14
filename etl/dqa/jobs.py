@@ -36,7 +36,7 @@ _WEEKLY_EXECUTOR = dg.multiprocess_executor.configured(
     {"max_concurrent": 3}  # referential / reconciliation, incl. cross-DB to Oracle + Aidbox
 )
 _ARC_EXECUTOR = dg.multiprocess_executor.configured(
-    {"max_concurrent": 2}  # each arc check stages a large Oracle source (e.g. 14.4M-row Location)
+    {"max_concurrent": 2}  # each arc check stages a large source (e.g. 14.4M-row IFDB Location)
 )
 
 
@@ -60,6 +60,15 @@ def _anchor_keys(
     ]
 
 
+def _job_segment(track: Track, source: str | None) -> str:
+    return f"{track.value}_{source}" if source else track.value
+
+
+def dqa_job_name(track: Track, source: str | None, cadence: Cadence) -> str:
+    """The job name for one (track, source, cadence), e.g. ``dqa_arc_mysupply_weekly_job``."""
+    return f"dqa_{_job_segment(track, source)}_{cadence.value}_job"
+
+
 def build_dqa_jobs(subjects: list[DqaSubject]) -> list[dg.UnresolvedAssetJobDefinition]:
     """One job per (track, source, cadence) that has >=1 enabled check.
 
@@ -75,14 +84,14 @@ def build_dqa_jobs(subjects: list[DqaSubject]) -> list[dg.UnresolvedAssetJobDefi
             key=lambda x: (x is not None, x or ""),
         )
         for source in sources:
-            seg = f"{track.value}_{source}" if source else track.value
+            seg = _job_segment(track, source)
             for cadence in _CADENCES:
                 keys = _anchor_keys(subjects, track, source, cadence)
                 if not keys:
                     continue
                 jobs.append(
                     dg.define_asset_job(
-                        name=f"dqa_{seg}_{cadence.value}_job",
+                        name=dqa_job_name(track, source, cadence),
                         selection=dg.AssetSelection.assets(*keys),
                         executor_def=_executor_for(track, cadence),
                         description=(

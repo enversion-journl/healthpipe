@@ -6,9 +6,10 @@
 
 """Register contribution to the builder: CPR archive (``arc.cpr_*``) as one Patient contribution.
 
-The contribution carries exactly the fields ``patient_ownership`` gives the register. ``active``,
-``deceased`` and address protection are also set when the answer is no, so a stale yes from EPJ
-does not win the field. Previous numbers come from the identity resolution, not raw 022 rows.
+The contribution carries exactly the fields ``patient_ownership`` gives the register. ``active``
+and ``deceased`` are also set when the answer is no, so a stale yes from EPJ does not win the
+field. Address protection is also set when the answer is no, but the builder lets a yes from EPJ
+win over it. Previous numbers come from the identity resolution, not raw 022 rows.
 A date the register marks as uncertain (``*_umrk``) is carried as delivered; the marker stays in
 the archive.
 ``open_register`` fetches under the publication lock; with no register in the environment there
@@ -37,6 +38,7 @@ from fhir.resources.R4B.humanname import HumanName
 from fhir.resources.R4B.identifier import Identifier
 from fhir.resources.R4B.patient import Patient
 from fhir.resources.R4B.period import Period
+from utils.business_time import DW_TIMEZONE
 from utils.fhir.cpr_status import is_active, is_deceased, normalize_cpr_status
 from utils.fhir.fhir_extensions import (
     EXTENSION_ADDRESS_KVHX,
@@ -199,7 +201,7 @@ def _words(value: object) -> list[str]:
     return [w for w in (_text(value) or "").split(" ") if w]
 
 
-def _address_extensions(
+def address_extensions(
     komkod: object, adresse_uuid: object, *, official: bool
 ) -> list[Extension] | None:
     extensions: list[Extension] = []
@@ -283,7 +285,7 @@ def _current_address(reg: RegisterPerson) -> Address | None:
     postal = _code(plain.get("postnr"))
     city = _text(plain.get("bynavn")) or _text(plain.get("postdisttxt"))
     start = _date(row.get("tilflydto"))
-    extensions = _address_extensions(row.get("komkod"), row.get("adresse_uuid"), official=True)
+    extensions = address_extensions(row.get("komkod"), row.get("adresse_uuid"), official=True)
     if not any([line, postal, city, start, extensions]):
         return None
     return Address(
@@ -318,7 +320,7 @@ def _historical_addresses(reg: RegisterPerson, current_start: str | None) -> lis
             use="old",
             country="DK",
             period=Period(start=start, end=end),
-            extension=_address_extensions(
+            extension=address_extensions(
                 row.get("komkod"), row.get("adresse_uuid"), official=False
             ),
         )
@@ -339,7 +341,7 @@ def _addresses(reg: RegisterPerson) -> list[Address]:
 
 def _address_protected(reg: RegisterPerson, idag: date | None = None) -> bool:
     """Name and address protection (type 0001, record type 004) valid today: start to deletion."""
-    i_dag = (idag or date.today()).isoformat()
+    i_dag = (idag or datetime.now(DW_TIMEZONE).date()).isoformat()
     return any(
         _text(row.get("beskyttype")) == NAME_ADDRESS_PROTECTION
         and (_date(row.get("start_dt_beskyttelse")) or i_dag) <= i_dag

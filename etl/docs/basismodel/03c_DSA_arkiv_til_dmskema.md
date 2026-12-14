@@ -92,9 +92,10 @@ SoR, lander faktarækken alligevel, blot med `-1` på den nøgle, mens den rå
 organisationskode fra leverancen står på `Egenskaber`-siden. Målingen er der, og man
 kan bagefter se, hvad der ikke kunne slås op — i stedet for at rækken forsvinder.
 
-Parringen er i øvrigt ikke forbeholdt dm-sporet. DRG bruger den samme konstruktion
-på den dimensionelle side: `fct.DRGKontakt` og `dim.DRGKontaktEgenskaber` deler
-`dw_ek_DRGKontakt` fra `map.DRGKontakt`, så facten holdes fri for tekstkolonner. Se
+Parringen er i øvrigt ikke forbeholdt dm-sporet. DRG og udredningsret bruger den
+samme konstruktion på den dimensionelle side, men dér hedder dimensionen det samme
+som facten: `fct.DRGKontakt` og `dim.DRGKontakt` deler `dw_ek_DRGKontakt` fra
+`map.DRGKontakt`, så facten holdes fri for beskrivende tekstkolonner. Se
 [transaktionsdimension vs. egenskabsdimension](../implementation/data_lineage_guide.md#transaktionsdimension-vs-egenskabsdimension).
 
 ## Regler for at hente en filleverance ind

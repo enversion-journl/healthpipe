@@ -12,6 +12,7 @@ from unittest.mock import MagicMock
 
 import dagster as dg
 import pytest
+from core.fhir.direct_upsert import UpsertResult
 from DSA.FHIR.Patient import patient_service
 from DSA.FHIR.Patient.cpr_stub_asset import TIER_STATEMENTS
 from DSA.FHIR.Patient.patient_builder import build
@@ -38,7 +39,12 @@ class _FakeFhirDatabase:
             if not r.id:
                 r.id = f"ny-{n}"
         self.posted = [r.identifier[0].value for r in resources]
-        return len(resources) - self._fejl, self._fejl, ["driver text with 0101011234"] * self._fejl
+        return UpsertResult(
+            len(resources) - self._fejl,
+            self._fejl,
+            ["driver text with 0101011234"] * self._fejl,
+            written_ids=frozenset(r.id for r in resources),
+        )
 
 
 def _kendt(monkeypatch, known: dict[str, str]):

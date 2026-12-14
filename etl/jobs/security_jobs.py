@@ -31,9 +31,9 @@ security_daily_job = dg.define_asset_job(
         "dso_sync_security",
     ),
     description=(
-        "Daily refresh of the DPA security model: deploys sec.* DDL, extracts HealthPipe "
-        "AD groups over LDAPS, reloads sec.RolleDomaene / sec.RBOrganisation and "
-        "historises sec.RolleDomaeneHistorik and sec.SORTildelingHistorik on staging, and "
-        "syncs the two reloaded tables to DSO."
+        "Daily refresh of the DPA security model: deploys the sec.* tables, extracts HealthPipe "
+        "AD groups over LDAPS, reloads sec.RolleDomaene / sec.RBOrganisation / sec.ADGruppe / "
+        "sec.ADGruppeMedlem and historises sec.RolleDomaeneHistorik and "
+        "sec.SORTildelingHistorik on staging, and syncs the four reloaded tables to DSO."
     ),
 )

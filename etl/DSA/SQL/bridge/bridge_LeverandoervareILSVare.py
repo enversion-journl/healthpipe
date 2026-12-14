@@ -28,6 +28,7 @@ from dagster import (
     RetryPolicy,
     asset,
 )
+from utils.sql.write_timestamp import WRITE_TIMESTAMP_UTC
 
 
 @asset(
@@ -123,13 +124,13 @@ def bridge_LeverandoervareILSVare(
                 context.log.info("Mark-then-merge (single transaction)...")
 
                 cursor.execute(
-                    """
+                    f"""
                     -- (1) MARK: soft-delete alle raekker for scope-entiteterne.
                     --     Kun entiteter vi har FULD historik for — modparter i
                     --     par-saettet maa ikke udvide scope (spec §5-eksemplet).
                     UPDATE b
                     SET b.dw_is_deleted = 1,
-                        b.dw_timestamp_update = CAST(SYSDATETIME() AS datetime2(0))
+                        b.dw_timestamp_update = {WRITE_TIMESTAMP_UTC}
                     FROM [bridge].[LeverandoervareILSVare] b
                     WHERE (
                             b.dw_ek_Leverandoervare IN (SELECT dw_ek_Leverandoervare FROM #scope_vare)
@@ -149,13 +150,13 @@ def bridge_LeverandoervareILSVare(
                     ) THEN UPDATE SET
                         tgt.dw_is_deleted = 0,
                         tgt.bridge_kilder = src.bridge_kilder,
-                        tgt.dw_timestamp_update = CAST(SYSDATETIME() AS datetime2(0))
+                        tgt.dw_timestamp_update = {WRITE_TIMESTAMP_UTC}
                     WHEN NOT MATCHED BY TARGET THEN INSERT (
                         dw_ek_Leverandoervare, dw_ek_ILSVare, bridge_kilder, dw_is_deleted,
                         dw_timestamp_insert, dw_timestamp_update
                     ) VALUES (
                         src.dw_ek_Leverandoervare, src.dw_ek_ILSVare, src.bridge_kilder, 0,
-                        CAST(SYSDATETIME() AS datetime2(0)), CAST(SYSDATETIME() AS datetime2(0))
+                        {WRITE_TIMESTAMP_UTC}, {WRITE_TIMESTAMP_UTC}
                     );
                 """
                 )

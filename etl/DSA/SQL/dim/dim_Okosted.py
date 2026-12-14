@@ -8,15 +8,29 @@
 Dimension table asset for Okosted (Omkostningssted).
 
 Populates dim.Okosted with Type 1 SCD.
-Resolves parent DW_EK from the self-referencing hierarchy.
+Resolves parent DW_EK from the self-referencing hierarchy, then unfolds the
+parent chain into kode_niveau / navn_niveau columns (niveau1 = root). kode_niveau
+holds the raw SydAX nummer, not the composite code_okosted.
 """
 
 import dagster as dg
 from core.dfm_config import RunModeConfig
 from core.dfm_manager import DfmManager
 from core.resources import MSSQLResource
+from DSA.CodeSystem.okosted.okosted import MAX_LEVELS
+from DSA.SQL.common.hierarchy_unfold import HierarchyColumns, unfold_hierarchy
 from DSA.SQL.map.map_Okosted import map_Okosted
 from DSA.SQL.staging.stg_Okosted import stg_Okosted
+from utils.sql.write_timestamp import WRITE_TIMESTAMP_UTC
+
+OKOSTED_HIERARCHY = HierarchyColumns(
+    table="[dim].[Okosted]",
+    key_column="dw_ek_Okosted",
+    parent_column="dw_ek_Okosted_parent",
+    code_column="nummer",
+    name_column="name",
+    depth=MAX_LEVELS,
+)
 
 
 @dg.asset(
@@ -138,7 +152,7 @@ def dim_Okosted(
                 context.log.info(f"Staged all {total_inserted} dimension rows in temp table")
 
                 cursor.execute(
-                    """
+                    f"""
                     MERGE INTO [dim].[Okosted] AS target
                     USING #staging_dim_okosted AS source
                     ON target.dw_ek_Okosted = source.dw_ek_Okosted
@@ -151,7 +165,7 @@ def dim_Okosted(
                             parent_code = source.parent_code,
                             active = source.active,
                             nummer = source.nummer,
-                            dw_timestamp_update = CAST(SYSDATETIME() AS datetime2(0))
+                            dw_timestamp_update = {WRITE_TIMESTAMP_UTC}
                     WHEN NOT MATCHED THEN
                         INSERT (dw_ek_Okosted, code_okosted, name, [level],
                                 dw_ek_Okosted_parent, parent_code, active, nummer,
@@ -160,7 +174,7 @@ def dim_Okosted(
                                 source.name, source.[level],
                                 source.dw_ek_Okosted_parent, source.parent_code,
                                 source.active, source.nummer,
-                                CAST(SYSDATETIME() AS datetime2(0)))
+                                {WRITE_TIMESTAMP_UTC})
                     OUTPUT $action;
                 """
                 )
@@ -169,6 +183,7 @@ def dim_Okosted(
                 inserted = sum(1 for r in merge_results if r[0] == "INSERT")
                 updated = sum(1 for r in merge_results if r[0] == "UPDATE")
                 merge_count = inserted + updated
+                hierarchy = unfold_hierarchy(cursor, OKOSTED_HIERARCHY, context.log)
 
                 conn.commit()
             finally:
@@ -190,6 +205,7 @@ def dim_Okosted(
             "inserted": inserted,
             "updated": updated,
             "total": len(dim_rows),
+            **hierarchy,
             "method": "bulk_insert_with_merge",
             "checkpoint_after": logged_cp,
             "mode": config.mode,

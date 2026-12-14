@@ -17,10 +17,8 @@ a single metadata-only ``content`` element (R4B requires content 1..*).
 
 from __future__ import annotations
 
-from collections import defaultdict
 from typing import Any
 
-from core.resources import MSSQLResource
 from DSA.FHIR.utils.ifdb.transforms import parse_clob_datetime_safe
 from fhir.resources.R4B.attachment import Attachment
 from fhir.resources.R4B.coding import Coding
@@ -98,44 +96,3 @@ def build_recipients_extension(
     if not wrappers:
         return None
     return Extension(url=EXTENSION_DOCUMENT_REFERENCE_RECIPIENTS, extension=wrappers)
-
-
-def fetch_child_rows_for_batch(
-    mssql: MSSQLResource,
-    table: str,
-    key_column: str,
-    parent_ids: list[str],
-    columns: list[str],
-) -> dict[str, list[dict[str, Any]]]:
-    """Fetch active child rows (dw_is_deleted=0) grouped by ``key_column`` value.
-
-    Generic version of Encounter's ``_fetch_location_data_for_batch`` — used to
-    pull recipient rows (epikrise_modtager / care_discharge_report_receiver) for
-    a batch of parent documents. Chunks IN-lists at 999 to stay within MSSQL
-    parameter limits.
-    """
-    grouped: dict[str, list[dict[str, Any]]] = defaultdict(list)
-    if not parent_ids:
-        return grouped
-
-    col_sql = ", ".join(f"[{c}]" for c in columns)
-    chunk_size = 999
-    with mssql.get_connection() as conn:
-        cursor = conn.cursor()
-        try:
-            for i in range(0, len(parent_ids), chunk_size):
-                chunk = parent_ids[i : i + chunk_size]
-                placeholders = ", ".join(f"'{pid}'" for pid in chunk)
-                query = (
-                    f"SELECT {col_sql} FROM [{table.split('.')[0]}].[{table.split('.')[1]}] "
-                    f"WHERE [dw_is_deleted] = 0 AND [{key_column}] IN ({placeholders})"
-                )
-                cursor.execute(query)
-                result_cols = [desc[0] for desc in cursor.description]
-                for row in cursor.fetchall():
-                    row_dict = dict(zip(result_cols, row, strict=False))
-                    grouped[str(row_dict[key_column])].append(row_dict)
-        finally:
-            cursor.close()
-
-    return grouped

@@ -6,7 +6,7 @@
 
 dso_lineage:
   Type: dimension
-  TableName: dim.ean
+  TableName: dim.EAN
   Domain: [ERP]
   Description: "ean-dimension med ean-numre og navne fra NemHandelsregisteret"
   Grain: "Én række pr. ean-nummer"

@@ -70,7 +70,7 @@ BEGIN
         [routing_confidence]    NVARCHAR(32)  NULL,
         [routing_reason]        NVARCHAR(MAX) NULL,
         [decided_at]            DATETIME2     NOT NULL
-            CONSTRAINT [DF_IFDBAktivitetsresultatRoutingDecision_decided_at] DEFAULT (CAST(SYSDATETIME() AS datetime2(0))),
+            CONSTRAINT [DF_IFDBAktivitetsresultatRoutingDecision_decided_at] DEFAULT (CAST(SYSUTCDATETIME() AS datetime2(0))),
         [dw_timestamp_insert]   DATETIME2     NOT NULL
             CONSTRAINT [DF_IFDBAktivitetsresultatRoutingDecision_dw_timestamp_insert] DEFAULT (CAST(SYSUTCDATETIME() AS datetime2(0))),
         [dw_timestamp_update]   DATETIME2     NOT NULL

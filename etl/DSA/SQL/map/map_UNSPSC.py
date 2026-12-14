@@ -14,8 +14,9 @@ import dagster as dg
 from core.dfm_config import RunModeConfig
 from core.dfm_manager import DfmManager
 from core.resources import MSSQLResource
+from utils.sql.write_timestamp import WRITE_TIMESTAMP_UTC
 
-MERGE_SQL = """
+MERGE_SQL = f"""
 MERGE INTO [map].[UNSPSC] AS m
 USING [stg].[dim_UNSPSC] AS s
 ON m.clean_code_UNSPSC = s.clean_code_UNSPSC
@@ -25,13 +26,13 @@ WHEN MATCHED AND (
 ) THEN UPDATE SET
     m.dw_source_kmd   = CASE WHEN m.dw_source_kmd   = 1 THEN 1 ELSE s.dw_source_kmd   END,
     m.dw_source_ils   = CASE WHEN m.dw_source_ils   = 1 THEN 1 ELSE s.dw_source_ils   END,
-    m.dw_timestamp_update = SYSDATETIME()
+    m.dw_timestamp_update = {WRITE_TIMESTAMP_UTC}
 WHEN NOT MATCHED BY TARGET THEN INSERT (
     clean_code_UNSPSC, dw_source_ils, dw_source_kmd,
     dw_timestamp_insert, dw_timestamp_update
 ) VALUES (
     s.clean_code_UNSPSC, s.dw_source_ils, s.dw_source_kmd,
-    SYSDATETIME(), SYSDATETIME()
+    {WRITE_TIMESTAMP_UTC}, {WRITE_TIMESTAMP_UTC}
 );
 """
 

@@ -126,7 +126,7 @@ MYSUPPLY_DFM_EXTRACT_CONFIGS = [
 # ---------------------------------------------------------------------------
 # Flow-start assets (one per MySupply source table)
 #
-# Each asset captures SYSDATETIME() from the MySupply source DB before its
+# Each asset captures the MySupply source DB clock before its
 # matching extract reads source, and writes it to meta.DFMState under
 # (dfm, <arc_target>_flow_start). The corresponding arc.*_mysupply asset
 # reads that row via ArchiveMergeConfig.flow_start_key, so the new archive
@@ -165,7 +165,7 @@ def _build_mysupply_flow_start_asset(target_table: str):
         deps=["staging_infra_dfm"],
         tags={"domain": "erp", "layer": "dfm", "source": "mysupply"},
         description=(
-            f"Capture SYSDATETIME() from MySupply source as the flow-start "
+            f"Capture the MySupply source clock as the flow-start "
             f"timestamp before ext.{target_table} extracts. "
             f"arc.{arc_target} uses this as its new checkpoint, ensuring "
             f"gap-free coverage."
@@ -188,7 +188,9 @@ def _build_mysupply_flow_start_asset(target_table: str):
             with mysupply_mssql.get_connection() as src:
                 cursor = src.cursor()
                 try:
-                    cursor.execute("SELECT CONVERT(NVARCHAR(50), SYSDATETIME(), 121)")
+                    cursor.execute(
+                        "SELECT CONVERT(NVARCHAR(50), SYSDATETIME(), 121)"  # source-clock: MySupply
+                    )
                     flow_ts = cursor.fetchone()[0]
                 finally:
                     cursor.close()

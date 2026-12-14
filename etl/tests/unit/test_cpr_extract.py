@@ -6,6 +6,7 @@
 
 """Tests of the CPR load; the personal numbers are synthetic and invalid (day 00, month 00)."""
 
+import re
 from collections import defaultdict
 from types import SimpleNamespace
 
@@ -377,7 +378,7 @@ def test_files_without_a_valid_name_are_skipped(tmp_path):
 
 
 def test_two_deliveries_with_the_same_date_are_rejected(tmp_path):
-    for navn in ("d260908.l208109", "d260908.l208110"):
+    for navn in ("d260908.l208109", "d260908.l208111"):
         _skriv(tmp_path, navn, [_start(), _slut(0)])
     with pytest.raises(ValueError, match="same production date"):
         naeste_leverance(str(tmp_path), "20260907")
@@ -391,9 +392,80 @@ def test_another_file_on_the_loaded_date_is_rejected(tmp_path):
     kontroller_ingen_anden_fil_paa_datoen(str(tmp_path), "20260908", "d260908.l208109")
     kontroller_ingen_anden_fil_paa_datoen(str(tmp_path), "20260908", None)
 
-    _skriv(tmp_path, "d260908.l208110", [_start(), _slut(0)])
-    with pytest.raises(ValueError, match="d260908.l208110"):
+    _skriv(tmp_path, "d260908.l208111", [_start(), _slut(0)])
+    with pytest.raises(ValueError, match="d260908.l208111"):
         kontroller_ingen_anden_fil_paa_datoen(str(tmp_path), "20260908", "d260908.l208109")
+
+
+@pytest.mark.parametrize(
+    ("sidst", "sidst_var_grundudtraek", "indlaest_fil", "forventet", "naeste_ventende"),
+    [
+        ("20261119", False, "d261119.l208109", "d261120.l208109", "20261120"),
+        ("20261120", False, "d261120.l208109", "d261120.l208110", "20261121"),
+        ("20261120", True, "d261120.l208110", "d261121.l208109", "ingen"),
+    ],
+)
+def test_a_base_extract_on_the_change_extracts_date_is_loaded_after_it(
+    monkeypatch, tmp_path, sidst, sidst_var_grundudtraek, indlaest_fil, forventet, naeste_ventende
+):
+    """The change extract keeps the day's events; the base extract on the same date follows it and
+    opens the date's archive stamp again."""
+    from unittest.mock import MagicMock
+
+    from DSI.csv_files import cpr as modul
+
+    _skriv(tmp_path, "d261119.l208109", [_start("20261119", "20261118"), _slut(0)])
+    _skriv(tmp_path, "d261120.l208109", [_start("20261120", "20261119"), _slut(0)])
+    _skriv(tmp_path, "d261120.l208110", [_start("20261120", "20261119", "208110"), _slut(0)])
+    _skriv(tmp_path, "d261121.l208109", [_start("20261121", "20261120"), _slut(0)])
+    monkeypatch.setattr(
+        modul, "sidst_indlaeste_leverance", lambda *_, **__: (sidst, sidst_var_grundudtraek)
+    )
+    monkeypatch.setattr(modul, "indlaest_filnavn", lambda *_: indlaest_fil)
+    monkeypatch.setattr(modul, "DfmManager", MagicMock())
+
+    mssql = _FalskMssql({"sp_getapplock": (0,), "sys.tables": (0,), **_REGISTRERET})
+    resultat = modul.ext_cpr(
+        context=dg.build_asset_context(),
+        mssql_target_staging=mssql,
+        cpr_share=FileShareResource(base_dir=str(tmp_path)),
+        config=modul.CprExtractConfig(),
+    )
+
+    assert resultat.metadata["leverance"] == forventet
+    assert resultat.metadata["naeste_ventende_leverance"] == naeste_ventende
+    registrering = max(
+        i for i, (sql, _) in enumerate(mssql.kald) if sql.startswith("MERGE [meta].[CPRLeverance]")
+    )
+    nulstillinger = [
+        parametre
+        for sql, parametre in mssql.kald[registrering:]
+        if re.search(r"set\s+arkiveret_tidspunkt\s*=\s*null", sql, re.IGNORECASE)
+    ]
+    assert nulstillinger == [("20" + forventet[1:7],)]
+
+
+def test_a_base_extract_before_its_change_extract_is_rejected(monkeypatch, tmp_path):
+    """Loaded first with fil=, the base extract would leave the change extract and its events."""
+    from unittest.mock import MagicMock
+
+    from DSI.csv_files import cpr as modul
+
+    _skriv(tmp_path, "d261120.l208109", [_start("20261120", "20261119"), _slut(0)])
+    _skriv(tmp_path, "d261120.l208110", [_start("20261120", "20261119", "208110"), _slut(0)])
+    monkeypatch.setattr(modul, "sidst_indlaeste_leverance", lambda *_, **__: ("20261119", False))
+    monkeypatch.setattr(modul, "indlaest_filnavn", lambda *_: "d261119.l208109")
+    monkeypatch.setattr(modul, "DfmManager", MagicMock())
+
+    with pytest.raises(ValueError, match="d261120.l208109"):
+        modul.ext_cpr(
+            context=dg.build_asset_context(),
+            mssql_target_staging=_FalskMssql(
+                {"sp_getapplock": (0,), "sys.tables": (0,), **_REGISTRERET}
+            ),
+            cpr_share=FileShareResource(base_dir=str(tmp_path)),
+            config=modul.CprExtractConfig(fil="d261120.l208110"),
+        )
 
 
 def test_next_delivery_and_backlog_see_the_same_files(tmp_path):
@@ -641,6 +713,10 @@ class _FalskMssql:
         return _FalskForbindelse(self.kald, self._svar, self.committet)
 
 
+# The delivery register has a row per archive table for the date.
+_REGISTRERET = {"FROM meta.CPRLeverance WHERE": (len(ARKIVTABELLER),)}
+
+
 def test_watermark_counts_only_archived_deliveries():
     """The watermark only moves past deliveries the archive has stamped."""
     mssql = _FalskMssql({"sys.tables": (1,), "CONVERT(CHAR(8)": ("20260908", "aendring")})
@@ -674,7 +750,7 @@ def test_backlog_check_warns_above_the_limit_and_shows_only_dates(monkeypatch, v
     monkeypatch.setattr(
         modul, "sidst_indlaeste_leverance", lambda mssql, kun_arkiverede=True: ("20260909", False)
     )
-    monkeypatch.setattr(modul, "efterslaeb", lambda rod, sidst: datoer)
+    monkeypatch.setattr(modul, "efterslaeb", lambda *_: datoer)
 
     resultat = modul.cpr_efterslaeb_er_lille.node_def.compute_fn.decorated_fn(
         object(), SimpleNamespace(root=lambda: "/findes/ikke")
@@ -733,7 +809,7 @@ def test_a_delivery_without_persons_is_stamped_archived(monkeypatch, tmp_path):
     monkeypatch.setattr(modul, "sidst_indlaeste_leverance", lambda *_: ("20260908", False))
     monkeypatch.setattr(modul, "DfmManager", MagicMock())
 
-    mssql = _FalskMssql({"sp_getapplock": (0,), "sys.tables": (0,)})
+    mssql = _FalskMssql({"sp_getapplock": (0,), "sys.tables": (0,), **_REGISTRERET})
     resultat = modul.ext_cpr(
         context=dg.build_asset_context(),
         mssql_target_staging=mssql,
@@ -755,7 +831,7 @@ def _indlaes(monkeypatch, tmp_path, linjer_):
     _skriv(tmp_path, "d260909.l208109", linjer_)
     monkeypatch.setattr(modul, "sidst_indlaeste_leverance", lambda *_, **__: ("20260908", False))
     monkeypatch.setattr(modul, "DfmManager", MagicMock())
-    mssql = _FalskMssql({"sp_getapplock": (0,), "sys.tables": (0,)})
+    mssql = _FalskMssql({"sp_getapplock": (0,), "sys.tables": (0,), **_REGISTRERET})
     resultat = modul.ext_cpr(
         context=dg.build_asset_context(),
         mssql_target_staging=mssql,
@@ -828,7 +904,7 @@ def test_archive_stamp_is_written_and_committed():
     opdateringer = [sql for sql, _ in mssql.kald if sql.startswith("UPDATE")]
     assert len(opdateringer) == 1, "not exactly one update was written"
     sql = opdateringer[0]
-    assert "[arkiveret_tidspunkt] = CAST(SYSDATETIME() AS datetime2(0))" in sql
+    assert "[arkiveret_tidspunkt] = CAST(SYSUTCDATETIME() AS datetime2(0))" in sql
     assert "WHERE [leverance_dato] = CONVERT(date, ?, 112)" in sql
 
     _, parametre = next((k for k in mssql.kald if k[0].strip().startswith("UPDATE")), (None, None))

@@ -1,0 +1,74 @@
+# SPDX-FileCopyrightText: 2026 Enversion Journl ApS
+# SPDX-License-Identifier: AGPL-3.0-or-later
+#
+# This file is part of Healthpipe. See the LICENSE file in the project
+# root for the full AGPL-3.0 license text.
+
+dso_lineage:
+  Type: fact
+  TableName: fct.Indkoeb
+  Domain: [ERP]
+  Description: "Bogførte indkøb fra ILS: én række pr. bogført fakturalinje med vare, lager, rekvirent, leverandør, aftale, ordre og de fakturerede beløb. Aftalen er den, der var knyttet til ordrelinjen, da varen blev bestilt."
+  Grain: "Én række pr. bogført fakturalinje (prrowid) fra ILS dbo.indkob"
+
+  SourceSystems:
+    - ils: [dbo.indkob, dbo.zz_oper]
+    - lager_codesystem: [codesystem.LagerConcept]
+
+  Columns:
+    dw_ek_Indkoeb:        { Type: PK, DataType: INT, Expr: "Entitetsnøgle fra map.Indkoeb pr. fakturalinje" }
+    clean_code_Indkoeb:   { DataType: NVARCHAR(100), Expr: "INDKOB_{prrowid}" }
+    bk_prrowid:           { DataType: NVARCHAR(100), Source: [ils.dbo.indkob.prrowid] }
+
+    dw_ek_ILSVare:        { Type: FK, DataType: INT, Source: [ils.dbo.indkob.vnr], Description: "Varen på fakturalinjen; -1 når varenummeret ikke findes i dim.ILSVare" }
+    dw_ek_Lager:
+      Type: FK
+      DataType: BIGINT
+      Source: [ils.dbo.indkob.sgh, ils.dbo.indkob.lgr]
+      Description: >
+        Lageret, der købte ind. Er lageret ikke oplyst, peger nøglen på sygehuset;
+        uden sygehus er den -1.
+    dw_ek_Rekvirent:
+      Type: FK
+      DataType: INT
+      Source: [ils.dbo.indkob.sgh, ils.dbo.indkob.rnr]
+      Description: >
+        Rekvirenten, slået op på lagerets sygehus og rekvirentnummeret.
+    dw_ek_ILSLeverandoer: { Type: FK, DataType: INT, Source: [ils.dbo.indkob.lnr], Description: "Leverandøren (ILS-leverandørnummer). CVR-niveauet nås via dim.ILSLeverandoer.dw_ek_Kreditor." }
+    dw_ek_Aftale:
+      Type: FK
+      DataType: INT
+      FK-Target: dim.Aftale
+      Source: [ils.dbo.indkob.lnr, ils.dbo.indkob.aftale]
+      Description: >
+        Aftalen, der var knyttet til ordrelinjen, da varen blev bestilt. -1 både når
+        linjen er købt uden aftale, når aftalen ikke findes for leverandøren, og når
+        aftalen først kom efter linjen — brug aftale_nummer til at skelne "købt uden
+        aftale" fra de to andre.
+    dw_ek_Ordre:          { Type: FK, DataType: INT, FK-Target: dim.Ordre, Source: [ils.dbo.indkob.sgh, ils.dbo.indkob.lgr, ils.dbo.indkob.ordre], Description: "Ordren, linjen hører til; -1 når linjen ikke har et ordrenummer (0) eller ordren ikke findes på samme sygehus og lager" }
+    dw_ek_ILSBruger_ajourfoert_af: { Type: FK, DataType: INT, FK-Target: dim.ILSBruger, Source: [ils.dbo.indkob.bruger, ils.dbo.zz_oper.bd_init, ils.dbo.zz_oper.bd_oprid], Description: "Brugeren, der senest ajourførte linjen; slås op på initialer og ellers bruger-id i zz_oper, og uden match peger den på en udledt bruger (er_udledt = 1). -1 når værdien er tom, over 6 tegn (herunder CPR-numre) eller en liste. En delta-kørsel opløser kun de rækker, den genindlæser." }
+    dw_ek_ILSBruger_godkendt_af: { Type: FK, DataType: INT, FK-Target: dim.ILSBruger, Source: [ils.dbo.indkob.godkbruger, ils.dbo.zz_oper.bd_init, ils.dbo.zz_oper.bd_oprid], Description: "Brugeren, der godkendte indkøbet; slås op på bruger-id og ellers initialer i zz_oper, og uden match peger den på en udledt bruger (er_udledt = 1). -1 når værdien er tom, over 6 tegn (herunder CPR-numre) eller en liste. En delta-kørsel opløser kun de rækker, den genindlæser." }
+
+    dw_ek_Dato_modtagelse:  { Type: FK, DataType: INT, Source: [ils.dbo.indkob.levdto], Description: "Modtagelsesdato. Datoer uden for datodimensionens interval peger på før-/efter-medlemmet." }
+    dato_tid_modtagelse:    { DataType: DATETIME2, Source: [ils.dbo.indkob.levdto], Description: "Modtagelsesdatoen som i kilden, også når den er urealistisk" }
+    dw_ek_Dato_faktura:     { Type: FK, DataType: INT, Source: [ils.dbo.indkob.fakdto], Description: "Fakturadato. Datoer uden for datodimensionens interval peger på før-/efter-medlemmet." }
+    dato_tid_faktura:       { DataType: DATETIME2, Source: [ils.dbo.indkob.fakdto], Description: "Fakturadatoen som i kilden, også når den er urealistisk" }
+    dw_ek_Dato_bogfoering:  { Type: FK, DataType: INT, Source: [ils.dbo.indkob.bgfdto], Description: "Bogføringsdato" }
+    dato_tid_bogfoering:    { DataType: DATETIME2, Source: [ils.dbo.indkob.bgfdto] }
+    dw_ek_Dato_godkendelse: { Type: FK, DataType: INT, Source: [ils.dbo.indkob.godkdato], Description: "Godkendelsesdato" }
+    dato_tid_godkendelse:   { DataType: DATETIME2, Source: [ils.dbo.indkob.godkdato, ils.dbo.indkob.godktid], Expr: "godkdato + godktid sekunder efter midnat", Description: "Godkendelsestidspunkt; klokkeslættet er 00:00, så længe ILS ikke udfylder det" }
+    dw_ek_Dato_ajourfoert:  { Type: FK, DataType: INT, Source: [ils.dbo.indkob.sysdato], Description: "Dato for seneste ajourføring af linjen i ILS" }
+    dato_tid_ajourfoert:    { DataType: DATETIME2, Source: [ils.dbo.indkob.sysdato] }
+
+    faktureret_antal:      { Type: Measure, DataType: DECIMAL(18,3), Source: [ils.dbo.indkob.fakant], Description: "Faktureret antal" }
+    faktureret_beloeb:     { Type: Measure, DataType: DECIMAL(17,2), Source: [ils.dbo.indkob.fakbel], Description: "Faktureret beløb (ILS 'Fakt.beløb')." }
+    faktureret_beloeb_modificeret: { Type: Measure, DataType: DECIMAL(17,2), Source: [ils.dbo.indkob.prismod], Description: "Faktureret beløb, modificeret (ILS 'Fakt.beløb, mod.'). Antag ikke, at forskellen til faktureret_beloeb er moms." }
+    varerabat:       { Type: Measure, DataType: DECIMAL(17,2), Source: [ils.dbo.indkob.varerabbel], Description: "Rabat som beløb, ikke procent" }
+
+    ordrenummer:        { DataType: NVARCHAR(20), Source: [ils.dbo.indkob.ordre], Description: "Ordrenummer som tekst" }
+    fakturanummer:      { DataType: NVARCHAR(30), Source: [ils.dbo.indkob.faknr] }
+    ordrelinje:         { DataType: INT, Source: [ils.dbo.indkob.linie], Description: "Ordrelinjens nummer på ordren" }
+    aftale_nummer:      { DataType: NVARCHAR(12), Source: [ils.dbo.indkob.aftale], Description: "Aftalenummeret på linjen. Tomt = købt uden aftale; udfyldt med dw_ek_Aftale = -1 = aftalen findes ikke (længere) for leverandøren, eller den kom først efter linjen." }
+    godkendelsesstatus: { DataType: NVARCHAR(6), Source: [ils.dbo.indkob.godkstatus] }
+
+    dw_haendelsestidspunkt: { DataType: DATETIME2, Source: [ils.dbo.indkob.bgfdto], Description: "Bogføringstidspunktet" }

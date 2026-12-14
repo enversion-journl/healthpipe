@@ -8,16 +8,22 @@
 
 from dqa.references.lineage import (
     dw_ek_columns,
+    dw_key_referential_specs,
     edges_for,
+    fhir_tables,
     load_dwh_edges,
+    load_fhir_dw_key_edges,
     load_fhir_edges,
     referential_specs,
 )
 
 __all__ = [
     "load_fhir_edges",
+    "load_fhir_dw_key_edges",
     "load_dwh_edges",
     "edges_for",
+    "fhir_tables",
     "dw_ek_columns",
     "referential_specs",
+    "dw_key_referential_specs",
 ]

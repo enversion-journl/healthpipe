@@ -16,6 +16,9 @@ Enriches with:
   + arc.ils_varetype2.navn (sgh+lgr+vnr; UPPER match for name)
 
 Grain: one row per clean_code_Vareudlevering (deduplicated by prrowid).
+
+The line's updating user is not staged here: it is a role of the delivery and sits
+on fct.Vareudlevering (stg_fct_Vareudlevering_ils).
 """
 
 from core.dfm_config import RunModeConfig
@@ -146,7 +149,6 @@ def stg_dim_Vareudlevering_ils(
                         CAST(p.projnr AS NVARCHAR(100)) AS projektnummer,
                         CAST(proj.navn AS NVARCHAR(80)) AS projektnavn,
                         CAST(p.kto AS NVARCHAR(100)) AS kontonummer_kode,
-                        CAST(p.bruger AS NVARCHAR(100)) AS bruger,
                         CAST(p.id AS NVARCHAR(100)) AS bk_prrowid,
                         CAST(p.refnr AS NVARCHAR(100)) AS referencenummer,
                         CAST(p.reflinie AS NVARCHAR(100)) AS referencelinje,

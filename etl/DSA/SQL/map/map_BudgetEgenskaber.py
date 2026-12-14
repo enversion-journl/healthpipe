@@ -13,6 +13,7 @@ Natural key: clean_code_BudgetEgenskaber (= BUDGETEGENSKABER_{ref_budgetmodel_id
 
 from core.resources import MSSQLResource
 from dagster import AssetExecutionContext, AssetKey, MaterializeResult, asset
+from utils.sql.write_timestamp import WRITE_TIMESTAMP_UTC
 
 
 @asset(
@@ -44,7 +45,7 @@ def map_BudgetEgenskaber(
             )
 
             cursor.execute(
-                """
+                f"""
             INSERT INTO [map].[BudgetEgenskaber] (
                 clean_code_BudgetEgenskaber,
                 bk_ref_budgetmodel_id,
@@ -53,7 +54,7 @@ def map_BudgetEgenskaber(
             SELECT
                 d.clean_code_BudgetEgenskaber,
                 d.bk_ref_budgetmodel_id,
-                CAST(SYSDATETIME() AS datetime2(0))
+                {WRITE_TIMESTAMP_UTC}
             FROM [stg].[dim_BudgetEgenskaber_sydax] d
             WHERE NOT EXISTS (
                   SELECT 1

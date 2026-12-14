@@ -20,7 +20,7 @@ rows, so a delta run picks the same winner as a full load.
 """
 
 from core.dfm_config import RunModeConfig
-from core.dfm_manager import DfmManager
+from core.dfm_manager import DfmManager, resolve_min_checkpoint
 from core.resources import MSSQLResource
 from dagster import (
     AssetExecutionContext,
@@ -31,8 +31,7 @@ from dagster import (
 )
 from DSA.SQL.common.ils_clean_code_shared import sql_clean_code_lager
 from DSA.SQL.common.ils_leverandoer_clean_code import sql_clean_code_ils_leverandoer
-from DSA.SQL.common.ils_ordre_clean_code import sql_clean_code_ordre
-from DSA.SQL.staging.pre_stg_Fakturalinje_mysupply import resolve_min_checkpoint
+from DSA.SQL.common.ils_ordre_clean_code import ORDH_WINNER_ORDER_BY, sql_clean_code_ordre
 
 ORDRE_CLEAN_CODE_SQL = sql_clean_code_ordre("o.sgh", "o.lgr", "o.ordre")
 
@@ -61,7 +60,7 @@ def build_sql(delta: bool) -> str:
             src.*,
             ROW_NUMBER() OVER (
                 PARTITION BY clean_code_Ordre
-                ORDER BY sysdato DESC, pro2modified DESC, dw_timestamp_update DESC, prrowid ASC
+                ORDER BY {ORDH_WINNER_ORDER_BY}
             ) AS rn
         FROM src
         WHERE clean_code_Ordre IS NOT NULL{touched}
@@ -133,9 +132,10 @@ def pre_stg_Ordre_ils(
     dfm = DfmManager(mssql_target_staging, context)
 
     # Delta filter from the downstream checkpoints (MIN of the dim/fct owners).
-    min_checkpoint = resolve_min_checkpoint(
-        [dfm.get_checkpoint("dim", "Ordre"), dfm.get_checkpoint("fct", "Ordre")]
-    )
+    dim_checkpoint = dfm.get_checkpoint("dim", "Ordre")
+    fct_checkpoint = dfm.get_checkpoint("fct", "Ordre")
+    context.log.info("DFM-checkpoints: dim.Ordre=%s, fct.Ordre=%s", dim_checkpoint, fct_checkpoint)
+    min_checkpoint = resolve_min_checkpoint([dim_checkpoint, fct_checkpoint])
     if config.mode == "full_load":
         min_checkpoint = None
 

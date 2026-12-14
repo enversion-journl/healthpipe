@@ -21,6 +21,7 @@ from core.dfm_config import RunModeConfig
 from core.dfm_manager import DfmManager
 from core.resources import MSSQLResource
 from dagster import AssetExecutionContext, AssetKey, MaterializeResult, asset
+from utils.sql.write_timestamp import WRITE_TIMESTAMP_UTC
 
 
 @asset(
@@ -154,7 +155,7 @@ def fct_Budget(
                 )
 
                 cursor.execute(
-                    """
+                    f"""
                 MERGE [fct].[Budget] AS tgt
                 USING #Budget_Facts AS src
                 ON tgt.dw_ek_Budget = src.dw_ek_Budget
@@ -176,7 +177,7 @@ def fct_Budget(
                         tgt.budgetbeloeb = src.budgetbeloeb,
                         tgt.budgetbeloeb_valuta = src.budgetbeloeb_valuta,
                         tgt.dw_haendelsestidspunkt = src.dw_haendelsestidspunkt,
-                        tgt.dw_timestamp_update = CAST(SYSDATETIME() AS datetime2(0))
+                        tgt.dw_timestamp_update = {WRITE_TIMESTAMP_UTC}
 
                 WHEN NOT MATCHED BY TARGET THEN
                     INSERT (
@@ -197,7 +198,7 @@ def fct_Budget(
                         src.dw_ek_Dato_budget_oprettet, src.dato_tid_budget_oprettet,
                         src.dw_ek_Dato_budget_aendret, src.dato_tid_budget_aendret,
                         src.budgetbeloeb, src.budgetbeloeb_valuta,
-                        src.dw_haendelsestidspunkt, CAST(SYSDATETIME() AS datetime2(0))
+                        src.dw_haendelsestidspunkt, {WRITE_TIMESTAMP_UTC}
                     );
             """
                 )

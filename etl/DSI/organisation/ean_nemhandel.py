@@ -48,12 +48,7 @@ def fetch_nemhandel_participants(
         response.raise_for_status()
         data = response.json()
     except Exception as e:
-        msg = f"NemHandel API fetch failed: {e}"
-        if log:
-            log.warning(msg)
-        else:
-            print(f"Warning: {msg}")
-        return []
+        raise RuntimeError(f"NemHandel API fetch failed: {e}") from e
 
     participants: list[dict[str, str]] = []
     gln_block = data.get("GLN") if isinstance(data, dict) else None
@@ -114,8 +109,8 @@ def _write_to_ext_table(
             [participantID]       NVARCHAR(100) NOT NULL,
             [participantName]     NVARCHAR(512)   NULL,
             [participantOwnerId]  NVARCHAR(100)   NULL,
-            [dw_timestamp_insert] DATETIME2(0) NOT NULL DEFAULT GETDATE(),
-            [dw_timestamp_update] DATETIME2(0) NOT NULL DEFAULT GETDATE()
+            [dw_timestamp_insert] DATETIME2(0) NOT NULL DEFAULT SYSUTCDATETIME(),
+            [dw_timestamp_update] DATETIME2(0) NOT NULL DEFAULT SYSUTCDATETIME()
         );
         """
         cursor.execute(ddl)

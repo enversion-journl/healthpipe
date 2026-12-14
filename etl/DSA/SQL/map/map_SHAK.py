@@ -13,6 +13,7 @@ Populates map.SHAK with clean_code_SHAK -> dw_ek_SHAK mappings (IDENTITY-assigne
 import dagster as dg
 from core.resources import MSSQLResource
 from DSA.SQL.staging.stg_SHAK import stg_SHAK
+from utils.sql.write_timestamp import WRITE_TIMESTAMP_UTC
 
 
 @dg.asset(
@@ -59,14 +60,14 @@ def map_SHAK(
                 cursor.executemany(insert_sql, entries[i : i + batch_size])
 
             cursor.execute(
-                """
+                f"""
                 INSERT INTO [map].[SHAK] (
                     clean_code_SHAK, bk_code, dw_timestamp_insert
                 )
                 SELECT
                     source.clean_code_SHAK,
                     source.bk_code,
-                    CAST(SYSDATETIME() AS datetime2(0))
+                    {WRITE_TIMESTAMP_UTC}
                 FROM #staging_shak_map source
                 WHERE NOT EXISTS (
                     SELECT 1 FROM [map].[SHAK] m

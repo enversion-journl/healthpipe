@@ -27,6 +27,7 @@ from core.archive_merge import (
     execute_archive_merge,
 )
 from core.dfm_config import ArchiveMergeConfig, RunModeConfig
+from utils.sql.write_timestamp import WRITE_TIMESTAMP_UTC
 
 pytestmark = pytest.mark.unit
 
@@ -163,7 +164,7 @@ class TestFastloadSqlBuilder:
         sql = _build_empty_target_fastload_sql(FASTLOAD_CONFIG)
 
         assert "[dw_timestamp_insert], [dw_timestamp_update]" in sql
-        assert sql.count("CAST(SYSDATETIME() AS datetime2(0))") == 2
+        assert sql.count(WRITE_TIMESTAMP_UTC) == 2
 
     def test_no_merge_or_change_detection(self):
         sql = _build_empty_target_fastload_sql(FASTLOAD_CONFIG)

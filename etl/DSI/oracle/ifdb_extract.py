@@ -78,6 +78,16 @@ def _validate_table_ref(qualified_name: str) -> str:
     return ".".join(parts)
 
 
+def _validate_column_ref(column: str) -> str:
+    """Validate a column, bare or alias-qualified (``l.OBJECT_ID``, which a join extract needs)."""
+    parts = column.replace("[", "").replace("]", "").split(".")
+    if len(parts) not in (1, 2):
+        raise ValueError(
+            f"Invalid column reference: {column!r}. Expected 'COLUMN' or 'ALIAS.COLUMN'."
+        )
+    return ".".join(_validate_identifier(part) for part in parts)
+
+
 # ---------------------------------------------------------------------------
 # IFDB JOB_STATUS active job types — used to derive the flow-start upper
 # bound.  Only job types that are actively scheduled should be listed here;
@@ -1178,10 +1188,10 @@ DIAGNOSE_EXTRACT_CONFIG = DfmExtractConfig(
 # hvor børnene blev slået op pr. nøgle for nattens ændrede forældre i stedet
 # for at blive hentet i deres helhed.
 #
-# Prisen: delete-detektion er ikke mulig (et delvist extract må ikke drive
-# NOT MATCHED BY SOURCE), så en child-række, der fjernes i kilden uden at
-# forælderen røres, bliver liggende i arkivet. Ryd op med en full_load via
-# period_orchestrator, når det er nødvendigt.
+# Prisen: delete-detektion er ikke mulig i et delta (et delvist extract må ikke
+# drive NOT MATCHED BY SOURCE), så en child-række, der fjernes i kilden uden at
+# forælderen røres, bliver liggende i arkivet, indtil dqa_arc_remediation
+# soft-sletter den.
 # ---------------------------------------------------------------------------
 
 # ENCOUNTER_ID er nullable i Oracle, men NOT NULL i baade ext og arc (den er
@@ -1559,13 +1569,35 @@ BOM_IFDB_PATIENTINFO_COLUMN_TYPES: dict[str, str] = {
     "LASTMODIFIED": "NVARCHAR(100) NULL",
 }
 
+BOM_IFDB_RESSOURCE_COLUMN_TYPES: dict[str, str] = {
+    "RESSOURCEOID": "NVARCHAR(50) NOT NULL",
+    "KORTNAVN": "NVARCHAR(50) NULL",
+    "NAVN": "NVARCHAR(50) NULL",
+    "START_KLOKKEN_MSM": "NVARCHAR(100) NULL",
+    "SLUT_KLOKKEN_MSM": "NVARCHAR(100) NULL",
+    "UPDATEID": "NVARCHAR(50) NULL",
+    "LASTMODIFIED": "NVARCHAR(100) NULL",
+    "LASTMODIFIEDBY": "NVARCHAR(50) NULL",
+    "RESSOURCEGRUPPEOID": "NVARCHAR(50) NULL",
+    "OPRETTETDATOTID": "NVARCHAR(100) NULL",
+    "CLOSEDATE": "NVARCHAR(100) NULL",
+    "PERSONALE_COLUMNA_BRUGER_DN": "NVARCHAR(512) NULL",
+    "LOKATION_STUETEKST": "NVARCHAR(50) NULL",
+    "GUID": "NVARCHAR(50) NULL",
+    "LOKATION_MOEDESTED_STEDOID": "NVARCHAR(50) NULL",
+    "LOKATION_PATIENTVEJLEDNING": "NVARCHAR(122) NULL",
+    "LOKATION_KALDELOKALITETOID": "NVARCHAR(50) NULL",
+    "RESSOURCEGRUPPE_TYPE": "NVARCHAR(50) NULL",
+    "LOKATION_GLN_VAERDI": "NVARCHAR(50) NULL",
+}
+
 BOM_IFDB_ORGENHED_SOR_COLUMNS: tuple[str, ...] = tuple(BOM_IFDB_ORGENHED_SOR_COLUMN_TYPES.keys())
 BOM_IFDB_AFTALE_COLUMNS: tuple[str, ...] = tuple(BOM_IFDB_AFTALE_COLUMN_TYPES.keys())
 BOM_IFDB_AFTALERESSOURCEDELTAGER_COLUMNS: tuple[str, ...] = tuple(
     BOM_IFDB_AFTALERESSOURCEDELTAGER_COLUMN_TYPES.keys()
 )
 BOM_IFDB_PATIENTINFO_COLUMNS: tuple[str, ...] = tuple(BOM_IFDB_PATIENTINFO_COLUMN_TYPES.keys())
-
+BOM_IFDB_RESSOURCE_COLUMNS: tuple[str, ...] = tuple(BOM_IFDB_RESSOURCE_COLUMN_TYPES.keys())
 
 # ---------------------------------------------------------------------------
 # BOM_IFDB: Appointment + Location_SOR extract configs
@@ -1646,13 +1678,25 @@ BOM_IFDB_AFTALE_EXTRACT_CONFIG = DfmExtractConfig(
     description="BOM_IFDB AFTALE (delta on a.LASTMODIFIED, flattened 8-way join).",
 )
 
-# Full load + archive detect_deletes (decision 2026-08-11): participant links
+BOM_IFDB_RESSOURCE_EXTRACT_CONFIG = DfmExtractConfig(
+    source_schema="BOM_IFDB",
+    source_table="RESSOURCE",
+    target_table="bom_ifdb_ressource",
+    is_full_load=True,
+    checkpoint_type="datetime",
+    checkpoint_from=("arc", "bom_ifdb_ressource"),
+    columns=BOM_IFDB_RESSOURCE_COLUMNS,
+    column_types=BOM_IFDB_RESSOURCE_COLUMN_TYPES,
+    index_keys=("RESSOURCEOID",),
+    description="BOM_IFDB RESSOURCE (full load).",
+)
+
+# Delta through AFTALE.LASTMODIFIED (decision 2026-08-11): participant links
 # are routinely REMOVED in the source (rebooking, resource changes) and the
 # transform reads the archive per AFTALEOID, so a stale row is re-attached on
 # every future re-transform — it never heals by itself. At ~30M rows a nightly
-# full load is still not worth it (measured; threshold ~1M), so the table
-# windows through AFTALE.LASTMODIFIED and stale participants are cleaned up
-# out-of-band (vanished-cleanup / periodic full_load).
+# full load is not worth it (measured; threshold ~1M), so stale participants
+# stay in the archive until dqa_arc_remediation soft-deletes them.
 BOM_IFDB_AFTALERESSOURCEDELTAGER_EXTRACT_CONFIG = DfmExtractConfig(
     source_schema="BOM_IFDB",
     source_table="AFTALERESSOURCEDELTAGER",
@@ -1665,13 +1709,14 @@ BOM_IFDB_AFTALERESSOURCEDELTAGER_EXTRACT_CONFIG = DfmExtractConfig(
     select_from_expr=_BOM_IFDB_AFTALERESSOURCEDELTAGER_SELECT_FROM,
     index_keys=("OID",),
     flow_start_from=IFDB_EPJ_CEILING,
-    description="BOM_IFDB AFTALERESSOURCEDELTAGER (full load; deletes detected in the archive).",
+    description="BOM_IFDB AFTALERESSOURCEDELTAGER (delta on AFTALE.LASTMODIFIED).",
 )
 
 # Delta on LASTMODIFIED (decision 2026-08-11, data minimisation): no nightly
 # full copy of the person register — only changed rows are pulled. Accepted
-# trade-off: a hard-deleted source row lingers in arc (the CPR fallback is
-# key-based, so the exposure is marginal). Checkpoint advances to SYSDATETIME
+# trade-off: a hard-deleted source row lingers in arc until
+# dqa_arc_remediation soft-deletes it (the CPR fallback is key-based, so the
+# exposure is marginal). Checkpoint advances to SYSDATETIME
 # after each run (no flow_start/checkpoint_query — the AFTALE pattern).
 BOM_IFDB_PATIENTINFO_EXTRACT_CONFIG = DfmExtractConfig(
     source_schema="BOM_IFDB",
@@ -1775,13 +1820,13 @@ def build_oracle_where(
         return f"{col} >= TO_DATE('{safe_from}', 'YYYY-MM-DD')"
 
     if run_config.mode == "ids":
-        id_col = _validate_identifier(run_config.id_filter_column or "OBJECT_ID")
+        id_col = _validate_column_ref(run_config.id_filter_column or "OBJECT_ID")
         if run_config.id_filter_table:
             safe_tbl = _validate_table_ref(run_config.id_filter_table)
             # Alias + qualify the subquery column: if id_filter_column doesn't exist
             # in the filter table, Oracle fails loudly instead of silently
             # correlating to the outer table (always-true → full extract).
-            return f"{id_col} IN (SELECT flt.{id_col} FROM {safe_tbl} flt)"
+            return f"{id_col} IN (SELECT flt.{id_col.split('.')[-1]} FROM {safe_tbl} flt)"
         escaped = ", ".join(
             f"'{v.replace(chr(39), chr(39) * 2)}'"
             for v in cast(list[str], run_config.id_filter_values)
@@ -1853,7 +1898,7 @@ def _read_ifdb_cycle_rows(
         ora_cursor = ora_conn.cursor()
         try:
             # SYSDATE before the job read: a job still writing rows stamped before it shows IGANG.
-            ora_cursor.execute("SELECT SYSDATE FROM DUAL")
+            ora_cursor.execute("SELECT SYSDATE FROM DUAL")  # source-clock: IFDB
             now = ora_cursor.fetchone()[0]
             ora_cursor.execute(sql, list(IFDB_ACTIVE_JOB_TYPES))
             return ora_cursor.fetchall(), now
@@ -1898,8 +1943,7 @@ def wait_for_complete_ifdb_cycle(
         else:
             candidate = None
             blocked_by = (
-                f"lagging={list(state.lagging_job_types)}, "
-                f"running={list(state.running_job_types)}"
+                f"lagging={list(state.lagging_job_types)}, running={list(state.running_job_types)}"
             )
             if time.monotonic() >= deadline:
                 raise dg.Failure(
@@ -2019,7 +2063,7 @@ def dfm_ifdb_flow_start(
             else:
                 context.log.warning(
                     "IFDB.JOB_LOG/JOB_STATUS returned no rows or NULL — "
-                    "falling back to MSSQL SYSDATETIME(). "
+                    "falling back to the DWH server clock (checkpoint default). "
                     "This is expected in local dev but should not happen in production."
                 )
                 dfm.set_checkpoint(*IFDB_EPJ_CEILING, mode="flow_start")
@@ -2185,6 +2229,7 @@ IFDB_EXTRACT_CONFIGS = [
     # BOM_IFDB: Appointment + Location_SOR
     BOM_IFDB_ORGENHED_SOR_EXTRACT_CONFIG,
     BOM_IFDB_AFTALE_EXTRACT_CONFIG,
+    BOM_IFDB_RESSOURCE_EXTRACT_CONFIG,
     BOM_IFDB_AFTALERESSOURCEDELTAGER_EXTRACT_CONFIG,
     BOM_IFDB_PATIENTINFO_EXTRACT_CONFIG,
     # Condition (Diagnose + PasDiagnose)

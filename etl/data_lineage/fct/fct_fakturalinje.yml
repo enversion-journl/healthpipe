@@ -50,7 +50,7 @@ dso_lineage:
     gebyr_beloeb: { Type: Measure, DataType: DECIMAL(18,4), Source: [mysupply.dbo.statistic_invoice_line_allowance_charge.FakturaUdstederGebyrKategoriTotal], Expr: "SUM af gebyrer pr. linje (FakturaUdstederGebyrKategoriIndikering <> 'false'); 0 hvis linjen ingen gebyr-rækker har; detaljer ligger '#'-konkateneret på dim.Fakturalinje. FORTEGN: gemt verbatim fra kilden, ingen fortegnsnormalisering (i praksis positiv magnitude) — LÆGGES TIL i totaler." }
     rabatbeloeb: { Type: Measure, DataType: DECIMAL(18,4), Source: [mysupply.dbo.statistic_invoice_line_allowance_charge.FakturaUdstederGebyrKategoriTotal], Expr: "SUM af rabatter pr. linje (FakturaUdstederGebyrKategoriIndikering = 'false'); 0 hvis linjen ingen gebyr-rækker har; detaljer ligger '#'-konkateneret på dim.Fakturalinje. FORTEGN: gemt verbatim fra kilden, ingen fortegnsnormalisering (i praksis positiv magnitude) — TRÆKKES FRA i totaler. Rapport-total = grundbeløb + gebyr_beloeb − rabatbeloeb." }
 
-    dw_timestamp_insert: { Type: Audit, DataType: DATETIME2(0), Expr: "SYSDATETIME() ved første INSERT" }
-    dw_timestamp_update: { Type: Audit, DataType: DATETIME2(0), Expr: "SYSDATETIME() ved UPDATE (NULL indtil første opdatering)" }
+    dw_timestamp_insert: { Type: Audit, DataType: DATETIME2(0), Expr: "SYSUTCDATETIME() ved første INSERT" }
+    dw_timestamp_update: { Type: Audit, DataType: DATETIME2(0), Expr: "SYSUTCDATETIME() ved UPDATE (NULL indtil første opdatering)" }
   Notes:
     - "Transaktionsdimension: dw_ek_fakturalinje er en delt nøgle med dim.Fakturalinje (begge sourced fra map.Fakturalinje via clean_code_Fakturalinje)."

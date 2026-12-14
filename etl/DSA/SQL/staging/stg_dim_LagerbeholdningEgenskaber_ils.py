@@ -50,7 +50,6 @@ def stg_dim_LagerbeholdningEgenskaber_ils(
                         NULLIF(LTRIM(RTRIM(udlevenh)), '') AS udlevenh,
                         sw_erstat AS sw_erstat,
                         lgrbeh_prio AS lgrbeh_prio,
-                        MAX(CASE WHEN LTRIM(RTRIM(lnr)) <> '' THEN UPPER(LTRIM(RTRIM(lnr))) END) AS lnr,
                         CONCAT_WS('_',
                             ISNULL(NULLIF(LTRIM(RTRIM(lgrlok)), ''), ''),
                             ISNULL(NULLIF(LTRIM(RTRIM(udlevenh)), ''), ''),

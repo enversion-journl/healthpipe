@@ -10,7 +10,7 @@ Shared helpers for DQA check implementations.
 SQL identifiers (schema/table/column names) come from trusted config
 (``DqaSubject`` / lineage) and are bracket-quoted and inlined -- identifiers
 cannot be bound as parameters. Scalar values assembled into those statements are
-inlined via ``sql_literal`` / ``sql_nliteral`` (single-quote escaped), mirroring
+inlined via ``sql_literal`` or ``utils.sql_safety.sql_nliteral`` (single-quote escaped), mirroring
 the existing checks in ``DSA/SQL/checks/``. Where a value is data-driven and a
 plain bind fits (the DSO delete-column probe, the ``executemany`` staging
 fallbacks), qmark (``?``) parameters are used instead -- every DQA resource
@@ -29,7 +29,7 @@ _ENVIRONMENT_MAX_LEN = 128
 
 # Pin char columns to the *current database's* collation. Two DQA uses, same token:
 #
-# * ##temp DDL on mssql_target_staging (fhir_server / oracle_source /
+# * ##temp DDL on mssql_target_staging (fhir_server /
 #   source_archive_reconciliation): tempdb inherits the instance collation (SQL_Latin1
 #   on QA/Prod) while healthpipe_staging is Danish_Norwegian_CI_AS. Without this,
 #   joining the staged keys to fhir.* / arc.* -- or MERGEing them into
@@ -68,17 +68,6 @@ def split_table(qualified: str) -> tuple[str, str]:
 def sql_literal(value: Any) -> str:
     """Quote a value as a SQL string literal (single-quote escaped)."""
     return "'" + str(value).replace("'", "''") + "'"
-
-
-def sql_nliteral(value: Any) -> str:
-    """Quote a value as a Unicode (N-prefixed) SQL string literal.
-
-    Same single-quote escaping as ``sql_literal`` but emits ``N'...'`` so any
-    character outside the target database's (var)char code page survives instead of
-    being folded to ``?``. Use it for values that may carry non-ASCII text and land
-    in an NVARCHAR column (e.g. JSON blobs / free-text notes written to dqa.Results).
-    """
-    return "N'" + str(value).replace("'", "''") + "'"
 
 
 def get_conn(resources: Any, resource_key: str):

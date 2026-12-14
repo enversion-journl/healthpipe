@@ -461,7 +461,7 @@ class HaibaExtractConfig(dg.Config):
             "SDS fixes a broken delivery — the type's archive history will be "
             "soft-deleted, exactly what the guard normally prevents. A type SDS "
             "has genuinely retired needs no entry here: it has no files at all "
-            "and passes the guard by itself."
+            "and passes the guard by itself. Matched case-insensitively."
         ),
     )
     force_reload: bool = Field(
@@ -503,7 +503,8 @@ def parse_filename(name: str) -> tuple[str, str, date] | None:
         delivery = date.fromisoformat(match.group("delivery").replace("_", "-"))
     except ValueError:
         return None
-    return match.group("hai_type"), match.group("kind"), delivery
+    # SDS has delivered HAIBA_uti_cases_… beside HAIBA_UTI_cases_…; the archive key ignores case.
+    return match.group("hai_type").upper(), match.group("kind"), delivery
 
 
 def parse_sas_datetime(value: str) -> str:
@@ -697,8 +698,8 @@ def _write_to_ext_table(
                 col_defs.append(f"[{col}] NVARCHAR(500) NOT NULL")
             else:
                 col_defs.append(f"[{col}] NVARCHAR(500) NULL")
-        col_defs.append("[dw_timestamp_insert] DATETIME2(0) NOT NULL DEFAULT GETDATE()")
-        col_defs.append("[dw_timestamp_update] DATETIME2(0) NOT NULL DEFAULT GETDATE()")
+        col_defs.append("[dw_timestamp_insert] DATETIME2(0) NOT NULL DEFAULT SYSUTCDATETIME()")
+        col_defs.append("[dw_timestamp_update] DATETIME2(0) NOT NULL DEFAULT SYSUTCDATETIME()")
         cursor.execute(f"CREATE TABLE {table} (\n    {','.join(col_defs)}\n)")
 
         if hasattr(cursor, "fast_executemany"):
@@ -848,7 +849,7 @@ def _manifest_create_sql(schema: HaibaSchema) -> str:
         f"    [filnavn] NVARCHAR(200) NOT NULL,\n"
         f"    [{DELIVERY_COLUMN}] DATE NOT NULL,\n"
         f"    [fil_mtime] DATETIME2(0) NOT NULL,\n"
-        f"    [dw_timestamp_insert] DATETIME2(0) NOT NULL DEFAULT GETDATE()\n"
+        f"    [dw_timestamp_insert] DATETIME2(0) NOT NULL DEFAULT SYSUTCDATETIME()\n"
         f");"
     )
 
@@ -961,10 +962,11 @@ def _extract_schema(
     # Invariant 1: a type that HAS deliveries but no usable file must fail the
     # run — proceeding would soft-delete its entire archive history. A type
     # with no files at all is a genuine retirement and passes by design.
+    allowed_missing = {hai_type.upper() for hai_type in config.allow_missing_hai_types}
     blocked = [
         hai_type
         for hai_type in unusable_types_for_schema(cutoff_files, unusable, schema, share.encoding)
-        if hai_type not in config.allow_missing_hai_types
+        if hai_type not in allowed_missing
     ]
     if blocked:
         raise ValueError(

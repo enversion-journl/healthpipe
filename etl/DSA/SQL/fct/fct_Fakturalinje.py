@@ -26,6 +26,7 @@ from core.dfm_manager import DfmManager
 from core.resources import MSSQLResource
 from dagster import AssetExecutionContext, AssetKey, MaterializeResult, asset
 from DSA.SQL.common.dato_dimension import dato_key, dato_tid
+from utils.sql.write_timestamp import WRITE_TIMESTAMP_UTC
 
 UNMAPPED_CHECK_SQL = """
 SELECT COUNT(*)
@@ -108,7 +109,7 @@ LEFT JOIN [map].[Leverandoervare] vare_map
    AND src.clean_code_Leverandoervare IS NOT NULL
    AND src.clean_code_Leverandoervare <> ''
 
-LEFT JOIN [map].[ean] ean_map
+LEFT JOIN [map].[EAN] ean_map
     ON ean_map.clean_code_EAN = src.clean_code_EAN_regningsmodtager
    AND src.clean_code_EAN_regningsmodtager IS NOT NULL
    AND src.clean_code_EAN_regningsmodtager <> ''
@@ -126,7 +127,7 @@ CREATE UNIQUE CLUSTERED INDEX IX_tmp_Fakturalinje_Facts
     ON #Fakturalinje_Facts (dw_ek_Fakturalinje);
 """
 
-MERGE_SQL = """
+MERGE_SQL = f"""
 MERGE [fct].[Fakturalinje] AS tgt
 USING #Fakturalinje_Facts AS src
 ON tgt.dw_ek_Fakturalinje = src.dw_ek_Fakturalinje
@@ -181,7 +182,7 @@ WHEN MATCHED AND EXISTS (
         tgt.valutakode_faktura = src.valutakode_faktura,
         tgt.gebyr_beloeb = src.gebyr_beloeb,
         tgt.rabatbeloeb = src.rabatbeloeb,
-        tgt.dw_timestamp_update = CAST(SYSDATETIME() AS datetime2(0))
+        tgt.dw_timestamp_update = {WRITE_TIMESTAMP_UTC}
 
 WHEN NOT MATCHED BY TARGET THEN
     INSERT (
@@ -210,11 +211,11 @@ WHEN NOT MATCHED BY TARGET THEN
         src.faktura_nr, src.antal_enheder_faktureret, src.linje_beloeb, src.enheds_pris,
         src.valutakode_linje, src.valutakode_enhedspris, src.valutakode_faktura,
         src.gebyr_beloeb, src.rabatbeloeb,
-        CAST(SYSDATETIME() AS datetime2(0)), CAST(SYSDATETIME() AS datetime2(0))
+        {WRITE_TIMESTAMP_UTC}, {WRITE_TIMESTAMP_UTC}
     );
 """
 
-INSERT_SQL = """
+INSERT_SQL = f"""
 INSERT INTO [fct].[Fakturalinje] WITH (TABLOCK) (
     dw_ek_Fakturalinje,
     bk_faktura_lines, bk_faktura_header, bk_faktura_metadata, clean_code_Fakturalinje,
@@ -241,7 +242,7 @@ SELECT
     src.faktura_nr, src.antal_enheder_faktureret, src.linje_beloeb, src.enheds_pris,
     src.valutakode_linje, src.valutakode_enhedspris, src.valutakode_faktura,
     src.gebyr_beloeb, src.rabatbeloeb,
-    CAST(SYSDATETIME() AS datetime2(0)), CAST(SYSDATETIME() AS datetime2(0))
+    {WRITE_TIMESTAMP_UTC}, {WRITE_TIMESTAMP_UTC}
 FROM #Fakturalinje_Facts src;
 """
 
@@ -416,7 +417,7 @@ def fct_Fakturalinje(
                         ("missing_kreditor_fk", "Kreditor"),
                         ("missing_vare_fk", "Leverandoervare"),
                         ("missing_faktura_fk", "Faktura"),
-                        ("missing_ean_fk", "ean"),
+                        ("missing_ean_fk", "EAN"),
                         ("missing_unspsc_fk", "UNSPSC"),
                     ]:
                         if diag[key] and diag[key] > 0:

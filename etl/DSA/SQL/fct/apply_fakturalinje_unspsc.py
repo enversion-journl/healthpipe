@@ -29,6 +29,7 @@ from core.dfm_manager import DfmManager
 from core.resources import MSSQLResource
 from dagster import AssetExecutionContext, AssetKey, MaterializeResult, asset
 from DSA.SQL.common.unspsc_match_shared import sql_match_currency
+from utils.sql.write_timestamp import WRITE_TIMESTAMP_UTC
 
 # Apply-pass scope: earliest faktura_dato (invoice date) to consider for UNSPSC resolution.
 # KMD UdData spend/posting coverage starts around 2024; MySupply fakturalinjer can go
@@ -40,19 +41,19 @@ APPLY_PASS_MIN_FAKTURA_DATE = "2023-01-01"
 #
 # Both watermark columns this pass compares against — ref.FakturalinjeMatchKeys and
 # ref.KMDFakturalinjeUNSPSCMatch — are datetime2(0), written as
-# CAST(SYSDATETIME() AS datetime2(0)), which ROUNDS: a write at 17:20:18.4 is stored
+# WRITE_TIMESTAMP_UTC, which ROUNDS: a write at 17:20:18.4 is stored
 # as 17:20:18. A full-precision checkpoint would sit above such a value and skip it
 # permanently, and there is no longer a fact-side watermark or demote pass to catch it
 # on a later run. Floor to the second and keep one second of margin; the cost is one
 # second of re-processed delta per run.
 RUN_STARTED_AT_SQL = (
-    "SELECT CONVERT(NVARCHAR(50), CAST(DATEADD(SECOND, -1, SYSDATETIME()) AS datetime2(0)), 121)"
+    "SELECT CONVERT(NVARCHAR(50), CAST(DATEADD(SECOND, -1, SYSUTCDATETIME()) AS datetime2(0)), 121)"
 )
 
-REFRESH_SQL = """
+REFRESH_SQL = f"""
 UPDATE f
 SET f.[dw_ek_UNSPSC] = r.[dw_ek_UNSPSC],
-    f.[dw_timestamp_update] = CAST(SYSDATETIME() AS datetime2(0))
+    f.[dw_timestamp_update] = {WRITE_TIMESTAMP_UTC}
 FROM [fct].[Fakturalinje] f
 INNER JOIN #UnspscResolved r
     ON r.[dw_ek_Fakturalinje] = f.[dw_ek_Fakturalinje]

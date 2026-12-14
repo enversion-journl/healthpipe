@@ -21,6 +21,8 @@ import dagster as dg
 from core.dfm_config import ArchiveMergeConfig, RunModeConfig
 from core.dfm_manager import DfmManager
 from core.resources import MSSQLResource
+from utils.sql.write_timestamp import WRITE_TIMESTAMP_UTC
+from utils.sql_safety import sql_nliteral
 
 
 class ArchiveMergeResult(NamedTuple):
@@ -156,29 +158,43 @@ def _build_upsert_sql(config: ArchiveMergeConfig, *, track_actions: bool = False
     insert_columns = ", ".join(f"[{c}]" for c in all_cols)
     insert_values = ", ".join(f"src.[{c}]" for c in all_cols)
 
+    sdc = config.soft_delete_column
+    source_delete_flag = None
+    if config.source_delete_column and config.source_delete_values:
+        sc = config.source_delete_column
+        deleted_values = ", ".join(sql_nliteral(v) for v in config.source_delete_values)
+        source_delete_flag = (
+            f"CASE WHEN CAST(src.[{sc}] AS nvarchar(4000)) IN ({deleted_values}) "
+            f"THEN 1 ELSE 0 END"
+        )
+    elif config.source_delete_column:
+        sc = config.source_delete_column
+        # Cast to text first: TRY_CONVERT raises on date types and reads datetime as days.
+        source_delete_flag = (
+            f"CASE WHEN src.[{sc}] IS NULL THEN 0 "
+            f"WHEN TRY_CONVERT(float, CAST(src.[{sc}] AS nvarchar(4000))) = 0 THEN 0 "
+            f"ELSE 1 END"
+        )
+
     change_guard = ""
     if config.update_only_on_change:
         change_check = _build_change_check(config)
-        if config.detect_deletes and not config.source_delete_column:
-            change_check += f"\n            OR tgt.[{config.soft_delete_column}] <> 0"
+        if source_delete_flag:
+            change_check += f"\n            OR tgt.[{sdc}] <> {source_delete_flag}"
+        elif config.detect_deletes or config.revive_soft_deleted:
+            change_check += f"\n            OR tgt.[{sdc}] <> 0"
         change_guard = f" AND (\n            {change_check}\n        )"
 
     delete_insert_col = ""
     delete_insert_val = ""
     update_lines = [f"tgt.[{c}] = src.[{c}]" for c in config.non_key_columns]
-    if config.source_delete_column:
-        sc = config.source_delete_column
-        sdc = config.soft_delete_column
-        case_expr = (
-            f"CASE WHEN src.[{sc}] IS NOT NULL "
-            f"AND src.[{sc}] NOT IN ('0', '0.0') THEN 1 ELSE 0 END"
-        )
-        update_lines.append(f"tgt.[{sdc}] = {case_expr}")
+    if source_delete_flag:
+        update_lines.append(f"tgt.[{sdc}] = {source_delete_flag}")
         delete_insert_col = f", [{sdc}]"
-        delete_insert_val = f",\n        {case_expr}"
-    elif config.detect_deletes:
-        update_lines.append(f"tgt.[{config.soft_delete_column}] = 0")
-    update_lines.append("tgt.[dw_timestamp_update] = CAST(SYSDATETIME() AS datetime2(0))")
+        delete_insert_val = f",\n        {source_delete_flag}"
+    elif config.detect_deletes or config.revive_soft_deleted:
+        update_lines.append(f"tgt.[{sdc}] = 0")
+    update_lines.append(f"tgt.[dw_timestamp_update] = {WRITE_TIMESTAMP_UTC}")
     update_assignments = ",\n        ".join(update_lines)
 
     merge_body = f"""MERGE {tgt} AS tgt
@@ -192,7 +208,7 @@ WHEN NOT MATCHED BY TARGET THEN INSERT (
     )
     VALUES (
         {insert_values},
-        CAST(SYSDATETIME() AS datetime2(0)), CAST(SYSDATETIME() AS datetime2(0)){delete_insert_val}
+        {WRITE_TIMESTAMP_UTC}, {WRITE_TIMESTAMP_UTC}{delete_insert_val}
     )"""
 
     if config.detect_deletes:
@@ -202,12 +218,11 @@ WHEN NOT MATCHED BY TARGET THEN INSERT (
         merge_body += f"""
 WHEN NOT MATCHED BY SOURCE AND tgt.[{config.soft_delete_column}] = 0{delete_scope} THEN UPDATE SET
         tgt.[{config.soft_delete_column}] = 1,
-        tgt.[dw_timestamp_update] = CAST(SYSDATETIME() AS datetime2(0))"""
+        tgt.[dw_timestamp_update] = {WRITE_TIMESTAMP_UTC}"""
 
     if not track_actions:
         return merge_body + ";\n"
 
-    sdc = config.soft_delete_column
     has_soft_delete = config.detect_deletes or config.source_delete_column is not None
     if has_soft_delete:
         return (
@@ -252,7 +267,7 @@ def _build_insert_only_sql(config: ArchiveMergeConfig) -> str:
     )
 SELECT
         {select_columns},
-        CAST(SYSDATETIME() AS datetime2(0)), CAST(SYSDATETIME() AS datetime2(0))
+        {WRITE_TIMESTAMP_UTC}, {WRITE_TIMESTAMP_UTC}
 FROM {src};
 """
     return sql
@@ -290,7 +305,7 @@ def _build_empty_target_fastload_sql(config: ArchiveMergeConfig) -> str:
     all_cols = list(config.merge_keys) + list(config.non_key_columns)
     insert_cols = ",\n        ".join(f"[{c}]" for c in all_cols)
     select_cols = ",\n        ".join(f"[{c}]" for c in all_cols)
-    ts = "CAST(SYSDATETIME() AS datetime2(0))"
+    ts = WRITE_TIMESTAMP_UTC
 
     return f"""INSERT INTO {tgt} WITH (TABLOCK) (
         {insert_cols},
@@ -397,7 +412,7 @@ def _derive_new_checkpoint(
     """
     if run_config.mode == "period" and run_config.date_to:
         # In period mode the extract's real upper bound is date_to — NOT the
-        # flow-start ceiling (which tracks "now") nor SYSDATETIME(). Pinning the
+        # flow-start ceiling (which tracks "now") nor SYSUTCDATETIME(). Pinning the
         # checkpoint to the end of the processed period keeps a chunked
         # historical reload resumable: if chunk N fails, the checkpoint reflects
         # chunk N-1's boundary, and even a *missed* manual resume self-heals
@@ -444,7 +459,7 @@ def execute_archive_merge(
          preceding extract, ensuring gap-free delta windows.
       2. checkpoint_query — executes a SQL query after MERGE to derive
          the new checkpoint (e.g. MAX of a delta column).
-      3. Fallback — uses SYSDATETIME() as the new checkpoint.
+      3. Fallback — uses SYSUTCDATETIME() as the new checkpoint.
 
     Returns an ArchiveMergeResult with row counts, checkpoint, and effective
     config flags.

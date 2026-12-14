@@ -42,7 +42,7 @@ Without the ``connection()`` context manager the old per-call pattern still work
 """
 
 import json
-from collections.abc import Mapping
+from collections.abc import Mapping, Sequence
 from contextlib import contextmanager
 from typing import NamedTuple
 
@@ -109,6 +109,13 @@ def _resolve_target_type(schema: str, override: str | None) -> str:
     return override
 
 
+def resolve_min_checkpoint(owner_checkpoints: Sequence[str | None]) -> str | None:
+    """MIN of the owner checkpoints, or None (full load) when any owner has none."""
+    if not owner_checkpoints or any(cp is None for cp in owner_checkpoints):
+        return None
+    return min(cp for cp in owner_checkpoints if cp is not None)
+
+
 class DfmRunContext(NamedTuple):
     """Returned by DfmManager.start_dfm_run()."""
 
@@ -124,7 +131,7 @@ class DfmManager:
     """Manages DFM (Data Flow Management) state and run logging.
 
     Reads and writes to [meta].[DFMState] and [meta].[DFMRunLog].
-    All timestamps are set server-side via SYSDATETIME() to avoid clock skew.
+    All timestamps are set server-side via SYSUTCDATETIME(), in UTC whatever the server time zone.
 
     Use the :meth:`connection` context manager to reuse a single DB connection
     across all DFM calls within one asset run (reduces 3-5 round-trips to one)::
@@ -202,7 +209,9 @@ class DfmManager:
         """Read-only checkpoint peek. Does NOT create a log entry.
 
         Useful for multi-target upstream assets that need the MIN checkpoint
-        across several downstream owners, or for debugging.
+        across several downstream owners, or for debugging. Combine owner
+        checkpoints with ``resolve_min_checkpoint`` — a plain ``min()`` over the
+        non-None ones silently skips a reset owner.
 
         Returns None if the row does not exist (first run). Raises on DB errors
         to prevent accidental full-load fallback from transient failures.
@@ -394,12 +403,12 @@ class DfmManager:
         sql = f"""
             SELECT CONVERT(NVARCHAR(50), (
                 SELECT MIN(t) FROM (VALUES
-                    (COALESCE(TRY_CONVERT(datetime2, ?), SYSDATETIME())),
+                    (COALESCE(TRY_CONVERT(datetime2, ?), SYSUTCDATETIME())),
                     ((SELECT MIN([run_started_at]) FROM {self.LOG_TABLE}
                       WHERE [status] = 'running'
                         AND [target_type] = ?
                         {writer_filter}
-                        AND [run_started_at] > DATEADD(hour, -24, SYSDATETIME())))
+                        AND [run_started_at] > DATEADD(hour, -24, SYSUTCDATETIME())))
                 ) AS v(t)
             ), 121);
         """
@@ -425,7 +434,7 @@ class DfmManager:
         """Set the checkpoint to an explicit value via MERGE upsert.
 
         Only called by checkpoint owners after successful processing.
-        When value is None, SYSDATETIME() is used.
+        When value is None, SYSUTCDATETIME() is used.
 
         Value and mode are passed as bound parameters to prevent SQL injection.
         Table/column names remain dynamic (they are internal constants, not
@@ -450,14 +459,14 @@ class DfmManager:
             AND tgt.[table_name]  = src.[table_name]
             WHEN MATCHED THEN
                 UPDATE SET
-                    [checkpoint_value] = COALESCE(?, CONVERT(NVARCHAR(50), SYSDATETIME(), 121)),
+                    [checkpoint_value] = COALESCE(?, CONVERT(NVARCHAR(50), SYSUTCDATETIME(), 121)),
                     [last_mode]        = ?,
-                    [updated_at]       = CAST(SYSDATETIME() AS datetime2(0))
+                    [updated_at]       = CAST(SYSUTCDATETIME() AS datetime2(0))
             WHEN NOT MATCHED THEN
                 INSERT ([scope], [target_type], [schema_name], [table_name],
                         [checkpoint_value], [last_mode])
                 VALUES (?, ?, ?, ?,
-                        COALESCE(?, CONVERT(NVARCHAR(50), SYSDATETIME(), 121)),
+                        COALESCE(?, CONVERT(NVARCHAR(50), SYSUTCDATETIME(), 121)),
                         ?);
         """
         params = (
@@ -496,7 +505,7 @@ class DfmManager:
                 [status]           = 'success',
                 [checkpoint_after] = ?,
                 [rows_affected]    = ?,
-                [run_completed_at] = CAST(SYSDATETIME() AS datetime2(0))
+                [run_completed_at] = CAST(SYSUTCDATETIME() AS datetime2(0))
             WHERE [id] = ?;
         """
         with self._get_conn() as conn:
@@ -535,7 +544,7 @@ class DfmManager:
             SET
                 [status]           = 'failed',
                 [error_message]    = ?,
-                [run_completed_at] = CAST(SYSDATETIME() AS datetime2(0))
+                [run_completed_at] = CAST(SYSUTCDATETIME() AS datetime2(0))
             WHERE [id] = ?;
         """
         params = (error_message, log_id)
@@ -584,9 +593,9 @@ class DfmManager:
             SET
                 [status]           = 'abandoned',
                 [error_message]    = 'Swept by sweep_stale_runs: still ''running'' past the staleness threshold (process likely killed before complete/fail)',
-                [run_completed_at] = CAST(SYSDATETIME() AS datetime2(0))
+                [run_completed_at] = CAST(SYSUTCDATETIME() AS datetime2(0))
             WHERE [status] = 'running'
-              AND [run_started_at] < DATEADD(hour, -?, SYSDATETIME());
+              AND [run_started_at] < DATEADD(hour, -?, SYSUTCDATETIME());
         """
         with self._get_conn() as conn:
             cursor = conn.cursor()
@@ -672,7 +681,7 @@ class DfmManager:
                  [dagster_run_id], [run_started_at]{source_columns})
             OUTPUT INSERTED.[id], CONVERT(NVARCHAR(50), INSERTED.[run_started_at], 121)
             VALUES (?, ?, ?, ?, ?, 'running', ?, ?,
-                    CAST(SYSDATETIME() AS datetime2(0)){source_values});
+                    CAST(SYSUTCDATETIME() AS datetime2(0)){source_values});
         """
         with self._get_conn() as conn:
             cursor = conn.cursor()

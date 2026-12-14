@@ -132,7 +132,7 @@ class FlowStartConfig(dg.Config):
         "When left empty (default), the timestamp is read from the source "
         "(IFDB: Oracle SYSDATE at a complete cycle and MIN(MAX(SLUTTID)) in "
         "JOB_LOG/JOB_STATUS); if JOB_LOG returns no rows (e.g. local dev), it falls "
-        "back to MSSQL SYSDATETIME(). "
+        "back to the current UTC time on the MSSQL server. "
         'Format: "YYYY-MM-DD HH:MM:SS". Example: "2025-06-01 12:00:00".',
     )
 
@@ -207,8 +207,16 @@ class ArchiveMergeConfig:
     strategy: str = "upsert"
     update_only_on_change: bool = False
     detect_deletes: bool = False
+    # Clear soft_delete_column on every matched row, also on delta runs where
+    # detect_deletes is off: a row the extract delivers exists in the source.
+    revive_soft_deleted: bool = False
     soft_delete_column: str = "dw_is_deleted"
     source_delete_column: str | None = None
+    # Values of source_delete_column that mean "deleted", compared as text after a cast to
+    # nvarchar. When set, they replace the default rule (NULL or numeric 0 = not deleted):
+    # any other value, NULL included, means not deleted. Use for a text flag ("Y",), an
+    # active column ("N",) or a status code ("D",).
+    source_delete_values: tuple[str, ...] | None = None
     upstream_is_full_load: bool = False
     enable_bulk_insert_on_first_load: bool = False
     dedup_source_on_keys: bool = False
@@ -250,6 +258,30 @@ class ArchiveMergeConfig:
                 f"ArchiveMergeConfig for {self.target_schema}.{self.target_table}: "
                 f"strategy={self.strategy!r} requires non-empty merge_keys for the "
                 f"MERGE ON clause."
+            )
+        if self.source_delete_values is not None:
+            if isinstance(self.source_delete_values, str):
+                raise TypeError(
+                    f"ArchiveMergeConfig for {self.target_schema}.{self.target_table}: "
+                    f"source_delete_values must be a tuple, not a string. "
+                    f"Did you forget the trailing comma? Use ('{self.source_delete_values}',)"
+                )
+            if not self.source_delete_column:
+                raise ValueError(
+                    f"ArchiveMergeConfig for {self.target_schema}.{self.target_table}: "
+                    "source_delete_values requires source_delete_column."
+                )
+            if not self.source_delete_values:
+                raise ValueError(
+                    f"ArchiveMergeConfig for {self.target_schema}.{self.target_table}: "
+                    "source_delete_values must not be empty; leave it unset for the "
+                    "default rule."
+                )
+        if self.revive_soft_deleted and self.source_delete_column:
+            raise ValueError(
+                f"ArchiveMergeConfig for {self.target_schema}.{self.target_table}: "
+                "revive_soft_deleted is meaningless with source_delete_column, which "
+                "already sets the flag on every matched row."
             )
         # insert_only never emits an ON clause, so there is no grain to dedup on.
         if self.dedup_source_on_keys and self.strategy == "insert_only":

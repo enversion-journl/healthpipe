@@ -13,8 +13,9 @@ codesystem.EANConcept, EANProperties, EANHierarchy.
 
 The merge only upserts: nothing is deleted, so a partial NemHandel response
 cannot remove the properties of the GLNs it is missing. Rows are only touched
-when they change, so dw_timestamp_update is a real change signal — the OS2mo
-EAN delivery reads participantName's as a renamed GLN's "last changed".
+when they change, so dw_timestamp_update is a real change signal —
+export.CodesystemToOs2mo reads participantName's as a renamed GLN's "last
+changed".
 """
 
 import dagster as dg

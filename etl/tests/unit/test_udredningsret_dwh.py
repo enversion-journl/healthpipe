@@ -28,11 +28,11 @@ from DSA.SQL.dim.dim_Forloebsmarkoer import INSERT_SQL as FORLOEBSMARKOER_INSERT
 from DSA.SQL.dim.dim_Forloebsmarkoer import MERGE_SQL as FORLOEBSMARKOER_MERGE_SQL
 from DSA.SQL.dim.dim_Forloebsmarkoer import RESOLVE_SQL as FORLOEBSMARKOER_RESOLVE_SQL
 from DSA.SQL.dim.dim_Forloebsmarkoer import UNMAPPED_SQL as FORLOEBSMARKOER_UNMAPPED_SQL
-from DSA.SQL.dim.dim_UdredningsretEgenskaber import ATTRIBUTTER as EGENSKABER_DIM_ATTRIBUTTER
-from DSA.SQL.dim.dim_UdredningsretEgenskaber import INSERT_SQL as EGENSKABER_INSERT_SQL
-from DSA.SQL.dim.dim_UdredningsretEgenskaber import MERGE_SQL as EGENSKABER_MERGE_SQL
-from DSA.SQL.dim.dim_UdredningsretEgenskaber import RESOLVE_SQL as EGENSKABER_RESOLVE_SQL
-from DSA.SQL.dim.dim_UdredningsretEgenskaber import UNMAPPED_SQL as EGENSKABER_UNMAPPED_SQL
+from DSA.SQL.dim.dim_Udredningsforloeb import ATTRIBUTTER as EGENSKABER_DIM_ATTRIBUTTER
+from DSA.SQL.dim.dim_Udredningsforloeb import INSERT_SQL as EGENSKABER_INSERT_SQL
+from DSA.SQL.dim.dim_Udredningsforloeb import MERGE_SQL as EGENSKABER_MERGE_SQL
+from DSA.SQL.dim.dim_Udredningsforloeb import RESOLVE_SQL as EGENSKABER_RESOLVE_SQL
+from DSA.SQL.dim.dim_Udredningsforloeb import UNMAPPED_SQL as EGENSKABER_UNMAPPED_SQL
 from DSA.SQL.dim.dim_UdredningsretKlassifikation import (
     ATTRIBUTTER as KLASSIFIKATION_DIM_ATTRIBUTTER,
 )
@@ -66,8 +66,8 @@ from DSA.SQL.map.map_Helbredsforloeb import INSERT_SQL as MAP_HF_SQL
 from DSA.SQL.map.map_Udredningsforloeb import INSERT_SQL as MAP_FORLOEB_SQL
 from DSA.SQL.map.map_UdredningsretKlassifikation import INSERT_SQL as MAP_KLASSIFIKATION_SQL
 from DSA.SQL.staging.udredningsret_kolonner import (
-    DIM_EGENSKABER_TABLE,
     DIM_FORLOEBSMARKOER_TABLE,
+    DIM_UDREDNINGSFORLOEB_TABLE,
     DOWNSTREAM_CHECKPOINT_EJERE,
     EGENSKABER_ATTRIBUTTER,
     FCT_FORLOEB_DWH_TABLE,
@@ -138,14 +138,14 @@ MAPS = (
         "Udredningsforloeb",
         MAP_FORLOEB_SQL,
         MAP_FORLOEB_TABLE,
-        DIM_EGENSKABER_TABLE,
+        DIM_UDREDNINGSFORLOEB_TABLE,
         FORLOEB_CLEAN_CODE_TYPE,
     ),
     (
         "UdredningsretKlassifikation",
         MAP_KLASSIFIKATION_SQL,
         MAP_KLASSIFIKATION_TABLE,
-        DIM_EGENSKABER_TABLE,
+        DIM_UDREDNINGSFORLOEB_TABLE,
         KLASSIFIKATION_CLEAN_CODE_TYPE,
     ),
     (
@@ -161,7 +161,7 @@ MAP_IDS = [m[0] for m in MAPS]
 # (dimension, PK, clean_code, attributkolonner, UNMAPPED, RESOLVE, MERGE, INSERT, map, kilde)
 DIMS = (
     (
-        "UdredningsretEgenskaber",
+        "Udredningsforloeb",
         "dw_ek_Udredningsforloeb",
         "clean_code_Udredningsforloeb",
         EGENSKABER_DIM_ATTRIBUTTER,
@@ -170,7 +170,7 @@ DIMS = (
         EGENSKABER_MERGE_SQL,
         EGENSKABER_INSERT_SQL,
         MAP_FORLOEB_TABLE,
-        DIM_EGENSKABER_TABLE,
+        DIM_UDREDNINGSFORLOEB_TABLE,
     ),
     (
         "UdredningsretKlassifikation",
@@ -182,7 +182,7 @@ DIMS = (
         KLASSIFIKATION_MERGE_SQL,
         KLASSIFIKATION_INSERT_SQL,
         MAP_KLASSIFIKATION_TABLE,
-        DIM_EGENSKABER_TABLE,
+        DIM_UDREDNINGSFORLOEB_TABLE,
     ),
     (
         "Forloebsmarkoer",
@@ -224,9 +224,9 @@ def test_map_ddl_er_dw_ek_clean_code_og_audit(entitet, _sql, _tabel, _kilde, cle
     assert f"[IX_Map_{entitet}_DW_EK]" in tekst
 
 
-def test_dim_egenskaber_ddl_matcher_attributtuplen():
+def test_dim_udredningsforloeb_ddl_matcher_attributtuplen():
     assert EGENSKABER_DIM_ATTRIBUTTER == EGENSKABER_ATTRIBUTTER
-    assert _ddl_kolonner("03_dims.sql", "UdredningsretEgenskaber") == [
+    assert _ddl_kolonner("03_dims.sql", "Udredningsforloeb") == [
         "dw_ek_Udredningsforloeb",
         "clean_code_Udredningsforloeb",
         *EGENSKABER_ATTRIBUTTER,
@@ -234,7 +234,7 @@ def test_dim_egenskaber_ddl_matcher_attributtuplen():
     ]
 
 
-def test_dim_egenskaber_ddl_typer_matcher_stagingens_casts():
+def test_dim_udredningsforloeb_ddl_typer_matcher_stagingens_casts():
     tekst = _ddl_tekst("03_dims.sql")
     assert f"[clean_code_Udredningsforloeb] {FORLOEB_CLEAN_CODE_TYPE} NULL" in tekst
     for navn in EGENSKABER_ATTRIBUTTER:
@@ -315,9 +315,6 @@ def test_fct_kolonner_er_stagede_plus_de_tre_map_noegler():
         "dw_ek_Helbredsforloeb",
         "dw_ek_UdredningsretKlassifikation",
     }
-    # delt PK med transaktionsdimensionen: facten har INGEN egenskabsnoegle
-    assert "dw_ek_UdredningsretEgenskaber" not in FACT_COLUMNS
-    assert "dw_ek_UdredningsretEgenskaber" not in _ddl_kolonner("04_facts.sql", "Udredningsforloeb")
     # staging-bogholderi hoerer ikke hjemme i facten
     for forbudt in ("borger_opslag", "forloeb_enhed_sor", "kontakt_enhed_sor"):
         assert forbudt not in FACT_COLUMNS
@@ -473,10 +470,10 @@ def test_dim_resolve_giver_temp_tabellen_clustered_noegle_foer_merge(
 
 
 def test_klassifikation_grupperer_paa_staged_noegle_og_laeser_attributter_fra_pre():
-    """U12: kun forloebslabel og speciale findes paa stg.dim_UdredningsretEgenskaber,
+    """U12: kun forloebslabel og speciale findes paa stg.dim_Udredningsforloeb,
     saa de seks oevrige attributter hentes fra stg.pre_Udredningsforloeb joinet paa
     den forloebs-clean_code, de to tabeller deler (samme grain, én raekke hver)."""
-    assert f"FROM {DIM_EGENSKABER_TABLE} ds" in KLASSIFIKATION_RESOLVE_SQL
+    assert f"FROM {DIM_UDREDNINGSFORLOEB_TABLE} ds" in KLASSIFIKATION_RESOLVE_SQL
     assert f"INNER JOIN {PRE_FORLOEB_TABLE} p" in KLASSIFIKATION_RESOLVE_SQL
     assert (
         "ON p.[clean_code_Udredningsforloeb] = ds.[clean_code_Udredningsforloeb]"
@@ -711,9 +708,9 @@ ALLE_DWH_SQL = {
     "map_Udredningsforloeb.INSERT_SQL": MAP_FORLOEB_SQL,
     "map_UdredningsretKlassifikation.INSERT_SQL": MAP_KLASSIFIKATION_SQL,
     "map_Forloebsmarkoer.INSERT_SQL": MAP_FORLOEBSMARKOER_SQL,
-    "dim_UdredningsretEgenskaber.RESOLVE_SQL": EGENSKABER_RESOLVE_SQL,
-    "dim_UdredningsretEgenskaber.MERGE_SQL": EGENSKABER_MERGE_SQL,
-    "dim_UdredningsretEgenskaber.INSERT_SQL": EGENSKABER_INSERT_SQL,
+    "dim_Udredningsforloeb.RESOLVE_SQL": EGENSKABER_RESOLVE_SQL,
+    "dim_Udredningsforloeb.MERGE_SQL": EGENSKABER_MERGE_SQL,
+    "dim_Udredningsforloeb.INSERT_SQL": EGENSKABER_INSERT_SQL,
     "dim_UdredningsretKlassifikation.RESOLVE_SQL": KLASSIFIKATION_RESOLVE_SQL,
     "dim_UdredningsretKlassifikation.MERGE_SQL": KLASSIFIKATION_MERGE_SQL,
     "dim_UdredningsretKlassifikation.INSERT_SQL": KLASSIFIKATION_INSERT_SQL,
@@ -780,7 +777,7 @@ FORVENTEDE_GRUPPER = {
     "map_Udredningsforloeb": "udredningsret_map",
     "map_UdredningsretKlassifikation": "udredningsret_map",
     "map_Forloebsmarkoer": "udredningsret_map",
-    "dim_UdredningsretEgenskaber": "udredningsret_dimension",
+    "dim_Udredningsforloeb": "udredningsret_dimension",
     "dim_UdredningsretKlassifikation": "udredningsret_dimension",
     "dim_Forloebsmarkoer": "udredningsret_dimension",
     "fct_Udredningsforloeb": "udredningsret_fact",
@@ -788,16 +785,16 @@ FORVENTEDE_GRUPPER = {
 
 FORVENTEDE_DEPS = {
     "map_Helbredsforloeb": {"udredningsret/pre_stg_Helbredsforloeb"},
-    "map_Udredningsforloeb": {"udredningsret/stg_dim_UdredningsretEgenskaber"},
-    "map_UdredningsretKlassifikation": {"udredningsret/stg_dim_UdredningsretEgenskaber"},
+    "map_Udredningsforloeb": {"udredningsret/stg_dim_Udredningsforloeb"},
+    "map_UdredningsretKlassifikation": {"udredningsret/stg_dim_Udredningsforloeb"},
     "map_Forloebsmarkoer": {"udredningsret/stg_dim_Forloebsmarkoer"},
-    "dim_UdredningsretEgenskaber": {
+    "dim_Udredningsforloeb": {
         "map_Udredningsforloeb",
-        "udredningsret/stg_dim_UdredningsretEgenskaber",
+        "udredningsret/stg_dim_Udredningsforloeb",
     },
     "dim_UdredningsretKlassifikation": {
         "map_UdredningsretKlassifikation",
-        "udredningsret/stg_dim_UdredningsretEgenskaber",
+        "udredningsret/stg_dim_Udredningsforloeb",
         "udredningsret/pre_stg_Udredningsforloeb",
         "cs_sks",
     },
@@ -847,7 +844,7 @@ def test_asset_deps_foelger_laesningerne():
 
 # (schema, tabel) -> modulet, der ejer checkpointet. US-5 leverer det femte par.
 CHECKPOINT_EJERE = {
-    ("dim", "UdredningsretEgenskaber"): "DSA.SQL.dim.dim_UdredningsretEgenskaber",
+    ("dim", "Udredningsforloeb"): "DSA.SQL.dim.dim_Udredningsforloeb",
     ("dim", "UdredningsretKlassifikation"): "DSA.SQL.dim.dim_UdredningsretKlassifikation",
     ("dim", "Forloebsmarkoer"): "DSA.SQL.dim.dim_Forloebsmarkoer",
     ("fct", "Udredningsforloeb"): "DSA.SQL.fct.fct_Udredningsforloeb",

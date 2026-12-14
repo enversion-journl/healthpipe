@@ -17,8 +17,9 @@ from core.dfm_config import RunModeConfig
 from core.dfm_manager import DfmManager
 from core.resources import MSSQLResource
 from dagster import AssetExecutionContext, AssetKey, MaterializeResult, asset
+from utils.sql.write_timestamp import WRITE_TIMESTAMP_UTC
 
-INSERT_SQL = """
+INSERT_SQL = f"""
 INSERT INTO [dim].[DRGProcedure] (
     [dw_ek_DRGProcedure], [clean_code_DRGProcedure],
     [procedure_kode], [sideangivelse], [handlingsspec], [kontrast], [tillaegskoder],
@@ -27,7 +28,7 @@ INSERT INTO [dim].[DRGProcedure] (
 SELECT
     m.[dw_ek_DRGProcedure], s.[clean_code_DRGProcedure],
     s.[procedure_kode], s.[sideangivelse], s.[handlingsspec], s.[kontrast], s.[tillaegskoder],
-    CAST(SYSDATETIME() AS datetime2(0)), CAST(SYSDATETIME() AS datetime2(0))
+    {WRITE_TIMESTAMP_UTC}, {WRITE_TIMESTAMP_UTC}
 FROM (
     SELECT [clean_code_DRGProcedure], [procedure_kode], [sideangivelse],
            [handlingsspec], [kontrast], [tillaegskoder],

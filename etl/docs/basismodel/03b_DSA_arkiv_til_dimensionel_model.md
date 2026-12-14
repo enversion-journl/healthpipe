@@ -71,10 +71,10 @@ den vej, ellers i `stg` — med CASE/CONCAT-udtryk. De hører normalt ikke hjemm
 
 ```sql
 CASE
-    WHEN kred.juridisk_enhed IS NOT NULL AND LTRIM(RTRIM(kred.juridisk_enhed)) <> ''
-    THEN 'CVR_' + LTRIM(RTRIM(kred.juridisk_enhed))
+    WHEN trans.Fakturanummer IS NOT NULL AND LTRIM(RTRIM(trans.Fakturanummer)) <> ''
+    THEN 'FAKTURA_' + UPPER(LTRIM(RTRIM(REPLACE(trans.Fakturanummer, ' ', ''))))
     ELSE NULL
-END AS clean_code_Kreditor
+END AS clean_code_Faktura
 ```
 
 De kanoniske forretningsregler for hver CleanCode er dokumenteret i
@@ -216,8 +216,8 @@ map-/fact-opdateringen.
 ```sql
 INSERT INTO [map].[Entitet] (clean_code_Entitet, dw_timestamp_insert, dw_timestamp_update)
 SELECT source.clean_code_Entitet,
-       CAST(SYSDATETIME() AS datetime2(0)),
-       CAST(SYSDATETIME() AS datetime2(0))
+       CAST(SYSUTCDATETIME() AS datetime2(0)),
+       CAST(SYSUTCDATETIME() AS datetime2(0))
 FROM [stg].[dim_entitet] source
 WHERE NOT EXISTS (
     SELECT 1 FROM [map].[Entitet] m

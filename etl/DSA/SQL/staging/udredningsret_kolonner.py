@@ -36,7 +36,7 @@ from DSI.csv_files.udredningsret_datasets import HENVIST_MARKOERER
 PRE_HF_TABLE = "[stg].[pre_Helbredsforloeb]"
 PRE_FORLOEB_TABLE = "[stg].[pre_Udredningsforloeb]"
 FCT_FORLOEB_TABLE = "[stg].[fct_Udredningsforloeb]"
-DIM_EGENSKABER_TABLE = "[stg].[dim_UdredningsretEgenskaber]"
+DIM_UDREDNINGSFORLOEB_TABLE = "[stg].[dim_Udredningsforloeb]"
 FCT_MARKOER_TABLE = "[stg].[fct_UdredningsretMarkoer]"
 DIM_FORLOEBSMARKOER_TABLE = "[stg].[dim_Forloebsmarkoer]"
 
@@ -54,7 +54,7 @@ MAP_FORLOEBSMARKOER_TABLE = "[map].[Forloebsmarkoer]"
 MAP_MARKOER_TABLE = "[map].[UdredningsretMarkoer]"
 
 DIM_KLASSIFIKATION_DWH_TABLE = "[dim].[UdredningsretKlassifikation]"
-DIM_EGENSKABER_DWH_TABLE = "[dim].[UdredningsretEgenskaber]"
+DIM_UDREDNINGSFORLOEB_DWH_TABLE = "[dim].[Udredningsforloeb]"
 DIM_FORLOEBSMARKOER_DWH_TABLE = "[dim].[Forloebsmarkoer]"
 FCT_FORLOEB_DWH_TABLE = "[fct].[Udredningsforloeb]"
 FCT_MARKOER_DWH_TABLE = "[fct].[UdredningsretMarkoer]"
@@ -234,7 +234,7 @@ FORLOEB_ATTRIBUTTER: tuple[tuple[str, str, str], ...] = (
 FORLOEB_ATTRIBUT_NAVNE: tuple[str, ...] = tuple(n for n, _, _ in FORLOEB_ATTRIBUTTER)
 
 # ---------------------------------------------------------------------------
-# Transaction dimension stg.dim_UdredningsretEgenskaber (spec section 3.6):
+# Transaction dimension stg.dim_Udredningsforloeb (spec section 3.6):
 # the dim SQL and the DDL test derive their column list from this ONE tuple.
 # ---------------------------------------------------------------------------
 
@@ -443,7 +443,7 @@ def opgoerelse_dato_sql(col_sql: str) -> str:
 # ---------------------------------------------------------------------------
 
 DOWNSTREAM_CHECKPOINT_EJERE: tuple[tuple[str, str], ...] = (
-    ("dim", "UdredningsretEgenskaber"),
+    ("dim", "Udredningsforloeb"),
     ("dim", "UdredningsretKlassifikation"),
     ("dim", "Forloebsmarkoer"),
     ("fct", "Udredningsforloeb"),

@@ -14,6 +14,7 @@ that were previously scattered in the Connections/ folder.
 import json
 import os
 import shutil
+import ssl
 import time
 from collections.abc import Iterator, Mapping, Sequence
 from contextlib import contextmanager
@@ -117,12 +118,15 @@ def build_mssql_conn_str(host, port, database, user, password) -> str:
     """
     if hasattr(password, "get_value"):
         password = password.get_value()
+    trust_server_certificate = (
+        "yes" if env_bool("MSSQL_TRUST_SERVER_CERTIFICATE", True, strict=True) else "no"
+    )
     return (
         f"SERVER={host},{port};"
         f"DATABASE={database};"
         f"UID={user};"
         f"PWD={password};"
-        f"Encrypt=yes;TrustServerCertificate=yes;"
+        f"Encrypt=yes;TrustServerCertificate={trust_server_certificate};"
     )
 
 
@@ -439,6 +443,17 @@ class ActiveDirectoryLDAPResource(dg.ConfigurableResource):
     auth: str = dg.EnvVar("LDAP_AUTH")
 
 
+def build_ldap_tls(use_ssl: bool):
+    """ldap3 TLS settings: validate the server certificate only when LDAP_TLS_VALIDATE is true."""
+    from ldap3 import Tls
+
+    if not env_bool("LDAP_TLS_VALIDATE", strict=True):
+        return Tls(validate=ssl.CERT_NONE)
+    if not use_ssl:
+        raise ValueError("LDAP_TLS_VALIDATE=true requires LDAP_USE_SSL=true")
+    return Tls(validate=ssl.CERT_REQUIRED, ca_certs_file=os.environ.get("LDAP_TLS_CA_FILE") or None)
+
+
 # ============================================================================
 # FHIR Server Resource
 # ============================================================================
@@ -465,11 +480,13 @@ def save_failing_bundle_to_disk(
 
     from datetime import datetime
 
+    from DSA.FHIR.utils.sql_on_fhir.period_keys import DW_TIMEZONE
+
     logger = dg.get_dagster_logger()
     failures_dir = os.environ.get("FHIR_FAILURES_DIR", "/tmp/fhir_failures")
     os.makedirs(failures_dir, exist_ok=True)
 
-    timestamp = datetime.now().strftime("%Y%m%d_%H%M%S")
+    timestamp = datetime.now(DW_TIMEZONE).strftime("%Y%m%d_%H%M%S")
     base_name = f"{timestamp}_chunk{chunk_idx + 1}"
 
     bundle_path = os.path.join(failures_dir, f"{base_name}_bundle.json")
@@ -2518,6 +2535,7 @@ class OS2moResource(dg.ConfigurableResource):
     realm_url: str = "NOT SET"
     client_id: str = "NOT SET"
     client_secret: str | None = None
+    file_store: str = _OS2MO_DEFAULT_FILE_STORE
     enabled: bool = False
     timeout_sec: int = 120
     max_retries: int = 3
@@ -2537,6 +2555,7 @@ class OS2moResource(dg.ConfigurableResource):
                 realm_url=self.realm_url,
                 client_id=self.client_id,
                 client_secret=self.client_secret,
+                file_store=self.file_store,
                 timeout_sec=self.timeout_sec,
                 max_retries=self.max_retries,
             )
@@ -2546,6 +2565,11 @@ class OS2moResource(dg.ConfigurableResource):
     def graphql_url(self) -> str:
         """The pinned ``/graphql/vNN`` endpoint this resource talks to."""
         return self.client.graphql_url
+
+    @property
+    def upload_file_store(self) -> str:
+        """The validated OS2mo file store uploads land in."""
+        return self.client.file_store
 
     def ensure_enabled(self) -> None:
         """Fail loudly when an asset tries to reach OS2mo in a disabled deployment.
@@ -2566,12 +2590,11 @@ class OS2moResource(dg.ConfigurableResource):
         self,
         filename: str,
         content: bytes,
-        file_store: str = _OS2MO_DEFAULT_FILE_STORE,
         force: bool = True,
     ) -> dict[str, Any]:
         """Upload a file to OS2mo's file store — the only write we make there."""
         self.ensure_enabled()
-        return self.client.upload_file(filename, content, file_store=file_store, force=force)
+        return self.client.upload_file(filename, content, force=force)
 
     def paginate(
         self,
@@ -2602,6 +2625,7 @@ def os2mo_defs() -> dg.Definitions:
                 graphql_version=(
                     os.getenv("OS2MO_GRAPHQL_VERSION") or _OS2MO_DEFAULT_GRAPHQL_VERSION
                 ),
+                file_store=os.getenv("OS2MO_FILE_STORE") or _OS2MO_DEFAULT_FILE_STORE,
                 realm_url=os.getenv("OS2MO_KEYCLOAK_REALM_URL", "NOT SET"),
                 client_id=os.getenv("OS2MO_CLIENT_ID", "NOT SET"),
                 # Optional: dg.EnvVar raises on an unset variable, and a deployment

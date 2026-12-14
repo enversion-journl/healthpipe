@@ -24,6 +24,7 @@ from core.dfm_config import RunModeConfig
 from core.dfm_manager import DfmManager
 from core.resources import MSSQLResource
 from dagster import AssetExecutionContext, AssetKey, MaterializeResult, asset
+from utils.sql.write_timestamp import WRITE_TIMESTAMP_UTC
 
 
 @asset(
@@ -105,7 +106,6 @@ def dim_Vareudlevering(
                     ds.projektnummer,
                     ds.projektnavn,
                     ds.kontonummer_kode,
-                    ds.bruger,
                     ds.bk_prrowid,
                     ds.referencenummer,
                     ds.referencelinje,
@@ -134,7 +134,7 @@ def dim_Vareudlevering(
                 context.log.info("Temp table #Vareudlevering_Attributes created")
 
                 # MERGE into dimension (Type 1 SCD)
-                merge_sql = """
+                merge_sql = f"""
                 MERGE [dim].[Vareudlevering] AS tgt
                 USING #Vareudlevering_Attributes AS src
                 ON tgt.dw_ek_Vareudlevering = src.dw_ek_Vareudlevering
@@ -146,7 +146,7 @@ def dim_Vareudlevering(
                         src.leverandoernummer, src.ordrenummer, src.ordrelinje,
                         src.sw_direkte_udlevering, src.sw_pakkeseddel, src.sw_foelgeseddel,
                         src.sw_fly, src.sw_haster, src.sw_erstat,
-                        src.projektnummer, src.projektnavn, src.kontonummer_kode, src.bruger,
+                        src.projektnummer, src.projektnavn, src.kontonummer_kode,
                         src.bk_prrowid, src.referencenummer, src.referencelinje,
                         src.salgsordre, src.salgsordre_id, src.salgsfakturanummer,
                         src.rekvisitionsvare_id, src.plukvarer_id, src.afleveringsoperatoer,
@@ -160,7 +160,7 @@ def dim_Vareudlevering(
                         tgt.leverandoernummer, tgt.ordrenummer, tgt.ordrelinje,
                         tgt.sw_direkte_udlevering, tgt.sw_pakkeseddel, tgt.sw_foelgeseddel,
                         tgt.sw_fly, tgt.sw_haster, tgt.sw_erstat,
-                        tgt.projektnummer, tgt.projektnavn, tgt.kontonummer_kode, tgt.bruger,
+                        tgt.projektnummer, tgt.projektnavn, tgt.kontonummer_kode,
                         tgt.bk_prrowid, tgt.referencenummer, tgt.referencelinje,
                         tgt.salgsordre, tgt.salgsordre_id, tgt.salgsfakturanummer,
                         tgt.rekvisitionsvare_id, tgt.plukvarer_id, tgt.afleveringsoperatoer,
@@ -185,7 +185,6 @@ def dim_Vareudlevering(
                         tgt.projektnummer = src.projektnummer,
                         tgt.projektnavn = src.projektnavn,
                         tgt.kontonummer_kode = src.kontonummer_kode,
-                        tgt.bruger = src.bruger,
                         tgt.bk_prrowid = src.bk_prrowid,
                         tgt.referencenummer = src.referencenummer,
                         tgt.referencelinje = src.referencelinje,
@@ -202,7 +201,7 @@ def dim_Vareudlevering(
                         tgt.ekspeditionsnummer = src.ekspeditionsnummer,
                         tgt.lager_varetype = src.lager_varetype,
                         tgt.lager_varetype_navn = src.lager_varetype_navn,
-                        tgt.dw_timestamp_update = CAST(SYSDATETIME() AS datetime2(0))
+                        tgt.dw_timestamp_update = {WRITE_TIMESTAMP_UTC}
 
                 WHEN NOT MATCHED BY TARGET THEN
                     INSERT (
@@ -223,7 +222,6 @@ def dim_Vareudlevering(
                         projektnummer,
                         projektnavn,
                         kontonummer_kode,
-                        bruger,
                         bk_prrowid,
                         referencenummer,
                         referencelinje,
@@ -261,7 +259,6 @@ def dim_Vareudlevering(
                         src.projektnummer,
                         src.projektnavn,
                         src.kontonummer_kode,
-                        src.bruger,
                         src.bk_prrowid,
                         src.referencenummer,
                         src.referencelinje,
@@ -278,19 +275,19 @@ def dim_Vareudlevering(
                         src.ekspeditionsnummer,
                         src.lager_varetype,
                         src.lager_varetype_navn,
-                        CAST(SYSDATETIME() AS datetime2(0)),
-                        CAST(SYSDATETIME() AS datetime2(0))
+                        {WRITE_TIMESTAMP_UTC},
+                        {WRITE_TIMESTAMP_UTC}
                     );
             """
 
-                insert_sql = """
+                insert_sql = f"""
             INSERT INTO [dim].[Vareudlevering] WITH (TABLOCK) (
                     dw_ek_Vareudlevering, clean_code_Vareudlevering, rekvisitionsnummer,
                     foelgeseddelnummer, brik, leverandoernummer,
                     ordrenummer, ordrelinje, sw_direkte_udlevering,
                     sw_pakkeseddel, sw_foelgeseddel, sw_fly,
                     sw_haster, sw_erstat, projektnummer, projektnavn,
-                    kontonummer_kode, bruger, bk_prrowid,
+                    kontonummer_kode, bk_prrowid,
                     referencenummer, referencelinje, salgsordre,
                     salgsordre_id, salgsfakturanummer, rekvisitionsvare_id,
                     plukvarer_id, afleveringsoperatoer, afleveringstekst,
@@ -304,13 +301,13 @@ def dim_Vareudlevering(
                     src.ordrenummer, src.ordrelinje, src.sw_direkte_udlevering,
                     src.sw_pakkeseddel, src.sw_foelgeseddel, src.sw_fly,
                     src.sw_haster, src.sw_erstat, src.projektnummer, src.projektnavn,
-                    src.kontonummer_kode, src.bruger, src.bk_prrowid,
+                    src.kontonummer_kode, src.bk_prrowid,
                     src.referencenummer, src.referencelinje, src.salgsordre,
                     src.salgsordre_id, src.salgsfakturanummer, src.rekvisitionsvare_id,
                     src.plukvarer_id, src.afleveringsoperatoer, src.afleveringstekst,
                     src.afleveringsstregkode, src.vognnummer, src.lgrlok, src.ekspeditionsnummer,
-                    src.lager_varetype, src.lager_varetype_navn, CAST(SYSDATETIME() AS datetime2(0)),
-                    CAST(SYSDATETIME() AS datetime2(0))
+                    src.lager_varetype, src.lager_varetype_navn, {WRITE_TIMESTAMP_UTC},
+                    {WRITE_TIMESTAMP_UTC}
             FROM #Vareudlevering_Attributes src;
             """
 
@@ -363,7 +360,6 @@ def dim_Vareudlevering(
                     COUNT(projektnummer) AS has_projektnummer,
                     COUNT(projektnavn) AS has_projektnavn,
                     COUNT(kontonummer_kode) AS has_kontonummer_kode,
-                    COUNT(bruger) AS has_bruger,
                     COUNT(bk_prrowid) AS has_bk_prrowid,
                     COUNT(referencenummer) AS has_referencenummer,
                     COUNT(referencelinje) AS has_referencelinje,
@@ -403,23 +399,22 @@ def dim_Vareudlevering(
                 has_projektnummer = stats[15]
                 has_projektnavn = stats[16]
                 has_kontonummer_kode = stats[17]
-                has_bruger = stats[18]
-                has_bk_prrowid = stats[19]
-                has_referencenummer = stats[20]
-                has_referencelinje = stats[21]
-                has_salgsordre = stats[22]
-                has_salgsordre_id = stats[23]
-                has_salgsfakturanummer = stats[24]
-                has_rekvisitionsvareid = stats[25]
-                has_plukvareid = stats[26]
-                has_afleveringsoperatoer = stats[27]
-                has_afleveringstekst = stats[28]
-                has_afleveringsstregkode = stats[29]
-                has_vognnummer = stats[30]
-                has_lgrlok = stats[31]
-                has_ekspeditionsnummer = stats[32]
-                has_lager_varetype = stats[33]
-                has_lager_varetype_navn = stats[34]
+                has_bk_prrowid = stats[18]
+                has_referencenummer = stats[19]
+                has_referencelinje = stats[20]
+                has_salgsordre = stats[21]
+                has_salgsordre_id = stats[22]
+                has_salgsfakturanummer = stats[23]
+                has_rekvisitionsvareid = stats[24]
+                has_plukvareid = stats[25]
+                has_afleveringsoperatoer = stats[26]
+                has_afleveringstekst = stats[27]
+                has_afleveringsstregkode = stats[28]
+                has_vognnummer = stats[29]
+                has_lgrlok = stats[30]
+                has_ekspeditionsnummer = stats[31]
+                has_lager_varetype = stats[32]
+                has_lager_varetype_navn = stats[33]
 
                 context.log.info(
                     f"Dimension sync complete: {total_dim_rows} total rows "
@@ -441,7 +436,6 @@ def dim_Vareudlevering(
                     f"{has_projektnummer}/{total_dim_rows} with projektnummer, "
                     f"{has_projektnavn}/{total_dim_rows} with projektnavn, "
                     f"{has_kontonummer_kode}/{total_dim_rows} with kontonummer_kode, "
-                    f"{has_bruger}/{total_dim_rows} with bruger, "
                     f"{has_bk_prrowid}/{total_dim_rows} with bk_prrowid, "
                     f"{has_referencenummer}/{total_dim_rows} with referencenummer, "
                     f"{has_referencelinje}/{total_dim_rows} with referencelinje, "
@@ -494,7 +488,6 @@ def dim_Vareudlevering(
             "has_projektnummer": has_projektnummer,
             "has_projektnavn": has_projektnavn,
             "has_kontonummer_kode": has_kontonummer_kode,
-            "has_bruger": has_bruger,
             "has_bk_prrowid": has_bk_prrowid,
             "has_referencenummer": has_referencenummer,
             "has_referencelinje": has_referencelinje,

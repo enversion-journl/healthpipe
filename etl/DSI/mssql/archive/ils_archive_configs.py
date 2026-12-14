@@ -6,9 +6,9 @@
 
 """ILS DFM archive configs and factory-generated assets.
 
-25 UPSERT archives from ext.ils_* into arc.ils_* (source-prefixed naming).
+UPSERT archives from ext.ils_* into arc.ils_* (source-prefixed naming).
 
-A config-driven factory generates the 23 Progress Pro2 archives, mirroring the
+A config-driven factory generates the Progress Pro2 archives, mirroring the
 convention on the extract side (DSI/mssql/extract/ils_extract_configs.py), plus
 one manual-list archive (ils_rekvundtagne) keyed on (sgh, rnr) and the
 append-only changelog archive (ils_changelog) checkpointed on Dato.
@@ -20,14 +20,15 @@ explicitly at the bottom of this module.
 
 Two patterns (same membership as _ILS_FULL_LOAD_TABLES / _ILS_SYSDATO_TABLES
 in extract_configs.py):
-  A) Full load (15): vareart, varegrp, varetype, varetype2, projekt, moms, lev,
+  A) Full load: vareart, varegrp, varetype, varetype2, projekt, moms, lev,
      sgh, lgr, rekv, rekvgrp, postdi, lafth, lafthsgh, zz_oper — upstream DFM
      extract truncates and reloads each run.
-  B) Delta on [sysdato] (8): laftdpris, laftdstam, laftd, udlev, lgrvare,
-     pmdm, indkfak, ordh — checkpoint is MAX(sysdato) from the arc table; the
-     extract subtracts its lookback from it, so the last days are re-read.
-  C) Manual full load (1): rekvundtagne — grain (sgh, rnr), no prrowid.
-  D) Delta on [Dato] (1): changelog — append-only, no sysdato; checkpoint is
+  B) Delta on [sysdato]: laftdpris, laftdstam, laftd, udlev, lgrvare,
+     pmdm, indkfak, ordh, ordvare, indkob, ordvlev — checkpoint is MAX(sysdato)
+     from the arc table; the extract subtracts its lookback from it, so the last
+     days are re-read.
+  C) Manual full load: rekvundtagne — grain (sgh, rnr), no prrowid.
+  D) Delta on [Dato]: changelog — append-only, no sysdato; checkpoint is
      MAX(Dato) from the arc table.
 
 The factory archives re-read rows they already hold (A every run, B and D
@@ -1017,6 +1018,83 @@ _NON_KEY_COLUMNS: dict[str, tuple[str, ...]] = {
         "pro2created",
         "pro2modified",
     ),
+    "indkob": (
+        "sgh",
+        "lgr",
+        "vnr",
+        "sgh_rnr",
+        "rnr",
+        "fakant",
+        "fakbel",
+        "prismod",
+        "varerabbel",
+        "varerabpct",
+        "ordre",
+        "faknr",
+        "batchnr",
+        "lnr",
+        "aftale",
+        "levdto",
+        "fakdto",
+        "bgfdto",
+        "klkslet",
+        "lagerantal",
+        "bilag",
+        "edi_status",
+        "linie",
+        "projnr",
+        "rekvbem",
+        "godkbruger",
+        "godkdato",
+        "godktid",
+        "godkstatus",
+        "kto",
+        "fakturaenh",
+        "sysdato",
+        "seqnr",
+        "bruger",
+        "formaal",
+        "Pro2SrcPDB",
+        "pro2created",
+        "pro2modified",
+        "kundeid",
+        "kundesortimentid",
+    ),
+    "ordvlev": (
+        "sgh",
+        "lgr",
+        "ordre",
+        "linie",
+        "levdto",
+        "levklk",
+        "modtant",
+        "lgrlok",
+        "batchnr",
+        "faknr",
+        "udlobdto",
+        "lagerantal",
+        "sysdato",
+        "bruger",
+        "seqnr",
+        "vnr",
+        "varemodenh",
+        "lotnr",
+        "beholder",
+        "beholdertype",
+        "wmssendt",
+        "pladslagt",
+        "delleverancenr",
+        "udlevenh",
+        "bem",
+        "lvnr##1",
+        "lvnr##2",
+        "lvnr##3",
+        "lvnr##4",
+        "sw_erstat",
+        "Pro2SrcPDB",
+        "pro2created",
+        "pro2modified",
+    ),
     "ordh": (
         "sgh",
         "lgr",
@@ -1072,6 +1150,87 @@ _NON_KEY_COLUMNS: dict[str, tuple[str, ...]] = {
         "pro2modified",
         "sendt_wms",
     ),
+    "ordvare": (
+        "sgh",
+        "lgr",
+        "ordre",
+        "linie",
+        "vnr",
+        "aftale",
+        "sgh_rnr",
+        "rnr",
+        "tlflok",
+        "kontakt",
+        "levdto",
+        "levplan",
+        "bestant",
+        "levant",
+        "ankomstant",
+        "fakant",
+        "enhpris",
+        "branche",
+        "bvnr",
+        "lvnr",
+        "pakstr",
+        "varerabbel",
+        "varerabpct",
+        "slutlev",
+        "slutankomst",
+        "slutfakt",
+        "haster",
+        "er_bestilt",
+        "priskontrol",
+        "edi_status",
+        "sw_levplan",
+        "reflinie",
+        "sysdato",
+        "bruger",
+        "seqnr",
+        "type",
+        "oprdto",
+        "oprtid",
+        "oprini",
+        "kto",
+        "projnr",
+        "doi",
+        "disp1",
+        "brik",
+        "levklk",
+        "ordreenh",
+        "varemodenh",
+        "fakturaenh",
+        "sw_fly",
+        "ansvarlig",
+        "formaal",
+        "lotnr",
+        "tracknr",
+        "ankomstoper",
+        "ankomstdto",
+        "ankomstklk",
+        "ankomsttxt",
+        "aflevoper",
+        "aflevdto",
+        "aflevklk",
+        "aflevtxt",
+        "aflevstreg",
+        "id",
+        "kurvnr",
+        "maerke",
+        "lvnrstrip",
+        "gtin",
+        "eksrefnr",
+        "eksreflinie",
+        "sw_erstat",
+        "Pro2SrcPDB",
+        "pro2created",
+        "pro2modified",
+        "bookingid",
+        "kundeid",
+        "kundesortimentid",
+        "wmsstart",
+        "sw_punchout",
+        "kurvid",
+    ),
 }
 
 # ---------------------------------------------------------------------------
@@ -1106,6 +1265,9 @@ _SYSDATO_TABLES = (
     "pmdm",
     "indkfak",
     "ordh",
+    "ordvare",
+    "indkob",
+    "ordvlev",
 )
 
 
@@ -1182,8 +1344,7 @@ def _sysdato_config(table: str) -> ArchiveMergeConfig:
 
 
 # ---------------------------------------------------------------------------
-# Aggregated config list (15 full-load + 8 sysdato + 1 rekvundtagne
-# + 1 changelog = 25)
+# Aggregated config list (full-load + sysdato + rekvundtagne + changelog)
 # ---------------------------------------------------------------------------
 
 REKVUNDTAGNE_ARCHIVE_CONFIG = ArchiveMergeConfig(
@@ -1313,7 +1474,7 @@ ils_dfm_archive_assets: list[AssetsDefinition] = [
 # ---------------------------------------------------------------------------
 # Standalone ILS archives: unspsc, vare
 #
-# These two are NOT part of the 25-table factory above. Their upstream extract
+# These two are NOT part of the factory above. Their upstream extract
 # is DSI/mssql/extract/ils_extract_configs.ILS_EXTRACT_CONFIGS, which writes
 # ext.ils_unspsc / ext.ils_vare. They archive into arc.ils_unspsc /
 # arc.ils_vare with their own column lists, so they are defined explicitly

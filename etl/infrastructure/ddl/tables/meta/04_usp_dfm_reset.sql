@@ -62,7 +62,7 @@ BEGIN
         UPDATE SET
             [checkpoint_value] = @new_value,
             [last_mode]        = 'reset',
-            [updated_at]       = CAST(SYSDATETIME() AS datetime2(0))
+            [updated_at]       = CAST(SYSUTCDATETIME() AS datetime2(0))
     WHEN NOT MATCHED THEN
         INSERT ([scope], [target_type], [schema_name], [table_name],
                 [checkpoint_value], [last_mode])
@@ -80,7 +80,7 @@ BEGIN
          'reset', 'success',
          @old_value, @new_value,
          @reason,
-         CAST(SYSDATETIME() AS datetime2(0)), CAST(SYSDATETIME() AS datetime2(0)));
+         CAST(SYSUTCDATETIME() AS datetime2(0)), CAST(SYSUTCDATETIME() AS datetime2(0)));
 
     COMMIT;
 END

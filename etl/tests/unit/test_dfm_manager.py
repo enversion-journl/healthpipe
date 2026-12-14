@@ -10,7 +10,7 @@ Unit tests for DfmManager.
 Tests with a mocked DB connection covering:
   - get_checkpoint: returns value, returns None for missing row, raises on DB error
   - start_dfm_run: checkpoint resolution (own, checkpoint_from, non-owner)
-  - set_checkpoint: parameterized MERGE with explicit value and SYSDATETIME fallback
+  - set_checkpoint: parameterized MERGE with explicit value and SYSUTCDATETIME fallback
   - complete_dfm_run / fail_dfm_run: status updates
   - fail_dfm_run resilience: never raises, retries on a fresh connection
   - sweep_stale_runs: stale 'running' rows → 'abandoned'; runs at start_dfm_run
@@ -232,7 +232,7 @@ class TestSetCheckpoint:
         assert len(cursor.executed) == 1
         sql = cursor.executed[0]
         assert "COALESCE(?" in sql
-        assert "SYSDATETIME()" in sql
+        assert "SYSUTCDATETIME()" in sql
         params = cursor.executed_params[0]
         assert "2025-06-01 12:00:00" in params
         assert "delta" in params

@@ -15,6 +15,7 @@ from core.dfm_config import RunModeConfig
 from core.dfm_manager import DfmManager
 from core.resources import MSSQLResource
 from dagster import AssetExecutionContext, AssetKey, MaterializeResult, asset
+from utils.sql.write_timestamp import WRITE_TIMESTAMP_UTC
 
 
 @asset(
@@ -49,7 +50,7 @@ def map_Lager(
                 context.log.info(f"Staging has {stg_count} Lager entries")
 
                 cursor.execute(
-                    """
+                    f"""
                 INSERT INTO [map].[Lager] (
                     clean_code_Lager,
                     bk_code,
@@ -59,8 +60,8 @@ def map_Lager(
                 SELECT
                     source.clean_code_Lager,
                     source.code,
-                    CAST(SYSDATETIME() AS datetime2(0)),
-                    CAST(SYSDATETIME() AS datetime2(0))
+                    {WRITE_TIMESTAMP_UTC},
+                    {WRITE_TIMESTAMP_UTC}
                 FROM [stg].[dim_Lager] source
                 WHERE NOT EXISTS (
                     SELECT 1

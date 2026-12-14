@@ -17,6 +17,10 @@ from core.dfm_manager import DfmManager
 from core.resources import FHIRDatabaseResource, MSSQLResource
 from DSA.FHIR.Patient.patient_cpr_contribution import PERSON_TABLE, REGISTER_TABLES
 from DSA.FHIR.Patient.patient_identity import HISTORY_TABLE
+from DSA.FHIR.Patient.patient_protected_municipality import (
+    count_unstored_protected,
+    unstored_protected_predicate,
+)
 from DSA.FHIR.Patient.patient_service import SCOPE_KNOWN, SCOPES, write_register_persons
 from DSA.FHIR.utils.dfm_query import build_fhir_archive_query
 from DSA.FHIR.utils.fhir_checkpoint import advance_fhir_checkpoint
@@ -43,19 +47,29 @@ class PatientRegisterConfig(RunModeConfig):
     )
 
 
-def _changed_persons_query(checkpoint: str | None, config: RunModeConfig) -> str:
+def _changed_persons_query(
+    checkpoint: str | None, config: RunModeConfig, protected_pending_rebuild: int
+) -> str:
     """Numbers the archive tables touched since the checkpoint, deleted too; full_load: all live."""
     if config.mode == "full_load":
         schema, table = PERSON_TABLE.split(".")
         return f"SELECT [pnr] FROM [{schema}].[{table}] WHERE [dw_is_deleted] = 0"
     parts = []
     for index, (table, column) in enumerate(CHANGE_TABLES):
+        # Delta also takes the protected persons not yet stored in ref.BeskyttetPatientKommune,
+        # while any are waiting.
+        protected = (
+            unstored_protected_predicate("pnr", "patient_ssn")
+            if config.mode == "delta" and table == PERSON_TABLE and protected_pending_rebuild
+            else None
+        )
         query = build_fhir_archive_query(
             table,
             checkpoint,
             config,
             include_deleted=True,
             select_clause=f"SELECT DISTINCT [{column}] AS [pnr]",
+            extra_or_predicate=protected,
         )
         parts.append(f"SELECT [pnr] FROM ({query}) AS [t{index}]")
     return " UNION ".join(parts)
@@ -88,8 +102,6 @@ def fhir_server_patient_cpr_dfm(
         "fhir_server", "Patient_CPR", dagster_run_id=context.run_id, mode=config.mode
     )
     try:
-        query = _changed_persons_query(run_ctx.checkpoint, config)
-        context.log.info(f"Finding changed persons in the register (mode={config.mode})")
         totals = {
             "fetched": 0,
             "written": 0,
@@ -102,10 +114,16 @@ def fhir_server_patient_cpr_dfm(
             "withheld": 0,
             "uninterpreted": 0,
             "batches": 0,
+            "protected_pending_rebuild": 0,
         }
         with mssql_target_staging.get_connection() as conn:
             cursor = conn.cursor()
             try:
+                totals["protected_pending_rebuild"] = count_unstored_protected(cursor)
+                query = _changed_persons_query(
+                    run_ctx.checkpoint, config, totals["protected_pending_rebuild"]
+                )
+                context.log.info(f"Finding changed persons in the register (mode={config.mode})")
                 cursor.execute(query)
                 while True:
                     rows = cursor.fetchmany(BATCH_SIZE)

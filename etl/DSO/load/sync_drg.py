@@ -21,21 +21,21 @@ What deliberately does NOT sync:
   with raw CPR on the contact tables.
 
 The dim/fct/bridge layer is CPR-free by construction: the fact carries
-dw_ek_Borger (never raw CPR), the egenskaber-dimension the delivery's own
+dw_ek_Borger (never raw CPR), dim.DRGKontakt the delivery's own
 demografi, and the code dims / bridges only SKS codes and surrogate keys. No
 CPR leaves staging. Access is restricted at the VIEW layer, not the sync: the
-person-referable fct.DRGKontakt and the demographic dim.DRGKontaktEgenskaber
+person-referable fct.DRGKontakt and the demographic dim.DRGKontakt
 are read through the DPA_DRG-secured views, which are owned by the separate
 security-views repo; the code dims and group bridges are CPR-free and exposed
 here as plain pass-through views (views/drg).
 
 Dependency shape: every sync waits for the DSA asset that fills its table, and
 for the syncs of the tables its FKs point at (RI ordering on DSO). The code
-dims sync first (the group bridges reference them), then the bridges and the
-klassifikation/egenskaber dims, then the fact last — it references the
-klassifikation, both egenskaber (shared PK) and group bridges, plus the shared
-dim.Borger / dim.Organisation. dim.Dato is seeded on DSO by its shared-dimensions
-DDL and needs no sync.
+dims sync first (the group bridges reference them), then the bridges,
+dim.DRGKontaktKlassifikation and dim.DRGKontakt, then the fact last — it
+references the klassifikation dim, dim.DRGKontakt (shared PK), both group
+bridges and the shared dim.Borger / dim.Organisation. dim.Dato is seeded on DSO
+by its shared-dimensions DDL and needs no sync.
 
 The safe read for consumers is the view layer (``dso_infra_views_drg`` +
 views/security), which filters dw_is_deleted = 0; the sync moves all rows,
@@ -120,14 +120,14 @@ def _build_sync_asset(config_key: str, dim_syncs: tuple[str, ...] = ()):
 
 
 # Built at the call site (no index indirection). Ordered so a table's FK
-# targets are on DSO first: code dims -> group bridges + klassifikation/
-# egenskaber -> fact. Consumers use the list; the individual assets are reached
+# targets are on DSO first: code dims -> group bridges + klassifikation dim +
+# dim.DRGKontakt -> fact. Consumers use the list; the individual assets are reached
 # by their Dagster names (the dep strings), never as module attributes.
 all_drg_dso_sync_assets = [
     _build_sync_asset("dim_DRGDiagnose"),
     _build_sync_asset("dim_DRGProcedure"),
     _build_sync_asset("dim_DRGKontaktKlassifikation"),
-    _build_sync_asset("dim_DRGKontaktEgenskaber"),
+    _build_sync_asset("dim_DRGKontakt"),
     _build_sync_asset("bridge_DRGDiagnoseGruppe", ("dso_sync_dim_drgdiagnose",)),
     _build_sync_asset(
         "bridge_DRGProcedureGruppe",
@@ -137,7 +137,7 @@ all_drg_dso_sync_assets = [
         "fct_DRGKontakt",
         (
             "dso_sync_dim_drgkontaktklassifikation",
-            "dso_sync_dim_drgkontaktegenskaber",
+            "dso_sync_dim_drgkontakt",
             "dso_sync_bridge_drgdiagnosegruppe",
             "dso_sync_bridge_drgproceduregruppe",
             "dso_sync_dim_borger",

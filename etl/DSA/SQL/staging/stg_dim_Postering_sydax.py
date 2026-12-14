@@ -56,7 +56,6 @@ def stg_dim_Postering_sydax(
                 """
                 SELECT
                     clean_code_Postering,
-                    ref_ledgertrans_id,
                     bk_ref_ledgertrans_id,
                     ref_vend_trans_id,
                     dokument_id,

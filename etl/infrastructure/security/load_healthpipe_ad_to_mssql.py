@@ -7,8 +7,9 @@
 # root for the full AGPL-3.0 license text.
 
 """
-Indlæs HealthPipe AD-gruppedata fra JSONL til sec.RolleDomaene, sec.RBOrganisation og
-de historiserede tabeller sec.RolleDomaeneHistorik og sec.SORTildelingHistorik.
+Indlæs HealthPipe AD-gruppedata fra JSONL til sec.RolleDomaene, sec.RBOrganisation,
+sec.ADGruppe, sec.ADGruppeMedlem og de historiserede tabeller sec.RolleDomaeneHistorik og
+sec.SORTildelingHistorik.
 
 Formål
 ------
@@ -22,6 +23,8 @@ ikke længere har en (stale) række):
   udpakkes til sig selv + alle underliggende koder via
   ``codesystem.SORHierarchy`` inden joinet til ``dim.Organisation``.
   Indlæses via SWAP (se nedenfor) — den levende tabel trunkeres ALDRIG.
+- ``sec.ADGruppe`` og ``sec.ADGruppeMedlem`` — alle grupper under HealthPipe-OU'en og
+  deres opløste brugere. TRUNCATE+INSERT af begge i én transaktion.
 - ``sec.RolleDomaeneHistorik`` — historikken for ``sec.RolleDomaene``.
 - ``sec.SORTildelingHistorik`` — bruger → direkte tildelt SOR-kode, før
   hierarki-udpakningen.
@@ -44,8 +47,8 @@ identiske tabeller (metadata-only ``ALTER TABLE ... SWITCH`` i én transaktion):
 
 1. ``sec.RBOrganisation_New`` trunkeres og fyldes (udpakning + dim-join + dedup).
 2. Rækkeantal + distinkte brugere for gammel (levende) og ny tabel logges til
-   ``sec.RBOrganisationLoadLog`` — også når guarden blokerer — som grundlag
-   for en senere manuel acceptgate på de daglige kørsler.
+   ``sec.RBOrganisationLoadLog`` — også når guarden blokerer, så en operatør
+   kan godkende loadet med dets ``LoadLogId``.
 3. ``sec.RBOrganisation_Old`` trunkeres; levende → _Old; _New → levende.
 
 Forrige generation står altid i ``sec.RBOrganisation_Old``.
@@ -79,6 +82,7 @@ Input-filer:
 - ``LDAP_HP_OUTPUT_ROLE_JSONL``   → ``healthpipe_roller.jsonl``
 - ``LDAP_HP_OUTPUT_JSONL``        → ``healthpipe_grupper.jsonl``
 - ``LDAP_HP_OUTPUT_FEJLEDE_OPSLAG_JSONL`` → ``healthpipe_fejlede_opslag.jsonl`` (skal findes)
+- ``LDAP_HP_OUTPUT_GRUPPER_JSONL`` → ``healthpipe_ad_grupper.jsonl`` (skal findes)
 
 Størrelses-guard
 -----------------------------
@@ -107,6 +111,11 @@ For ``sec.RBOrganisation`` valideres det FAKTISK indsatte antal i
 ``sec.RBOrganisation_New`` (efter hierarki-udpakning, dim.Organisation-join og
 dedup), så et kollapset dim-join også fanges. Blokerer guarden, forbliver den
 levende tabel urørt (swap springes over, exit 3).
+
+Fejlbeskeden forklarer, hvordan en operatør godkender loadet: en ny kørsel af hele
+``security_daily_job`` med run config ``godkend_load_log_id`` (``sec.RBOrganisation``)
+eller ``godkend_rolledomaene_raekker`` (``sec.RolleDomaene``) på ``populate_security``.
+CLI'en har ingen godkendelse.
 
 The size guard does NOT cover the hierarchy: at bootstrap the table is empty so the
 guard is skipped, and a stale hierarchy hardly moves the row count enough to
@@ -153,6 +162,7 @@ from dotenv import load_dotenv
 # Shared with the other SOR modules — one implementation of the expansion.
 from DSA.ConceptMap.utils import find_all_descendants, rows_to_hierarchy_dict
 from infrastructure.security import security_seed
+from utils.sql.write_timestamp import WRITE_TIMESTAMP_UTC
 
 
 def _load_dotenv_repo_root() -> None:
@@ -219,21 +229,41 @@ def _validate_no_failed_lookups(failed_lookups: list) -> None:
         )
 
 
+def _approval_hint(field: str, value: int) -> str:
+    """How an operator approves a blocked load through the run config of populate_security."""
+    return (
+        f"Godkend: start en ny kørsel af hele security_daily_job fra Launchpad med run config "
+        f"ops.populate_security.config.{field}: {value}. Start ikke kun populate_security "
+        f"(den genbruger et gemt AD-udtræk og synkroniserer ikke til DSO), og brug ikke "
+        f"Re-execute (den genbruger den gamle run config)."
+    )
+
+
 def _validate_extract_size(
-    table: str, existing_count: int, incoming_count: int, min_ratio: float
-) -> None:
+    table: str,
+    existing_count: int,
+    incoming_count: int,
+    min_ratio: float,
+    approved_rows: int | None = None,
+) -> bool:
     """Guard mod at et for lille/ufuldstændigt udtræk tømmer måltabellen.
 
-    Springes over når tabellen er tom (bootstrap). Skal kaldes FØR TRUNCATE.
+    Springes over når tabellen er tom (bootstrap), og når ``approved_rows`` er sat og
+    udtrækket har mindst så mange rækker. Returnerer True, når godkendelsen sprang en
+    blokering over. Skal kaldes FØR TRUNCATE.
     """
     if existing_count <= 0:
-        return
+        return False
     if incoming_count < existing_count * min_ratio:
+        if approved_rows is not None and incoming_count >= approved_rows:
+            return True
         raise ExtractTooSmallError(
             f"{table}: udtræk er væsentligt mindre end sidste load "
             f"({incoming_count} nye vs {existing_count} eksisterende, "
-            f"kræver mindst {min_ratio:.0%}, AD_LOAD_MIN_COUNT_RATIO). Tabellen er IKKE ændret."
+            f"kræver mindst {min_ratio:.0%}, AD_LOAD_MIN_COUNT_RATIO). Tabellen er IKKE ændret. "
+            + _approval_hint("godkend_rolledomaene_raekker", incoming_count)
         )
+    return False
 
 
 def _validate_rb_organisation_load(
@@ -266,6 +296,32 @@ def _validate_rb_organisation_load(
         raise ExtractTooSmallError(
             f"sec.RBOrganisation: {'; '.join(breaches)}. Tabellen er IKKE ændret."
         )
+
+
+def _approval_rejection(newest: tuple | None, approved_id: int, metrics: dict) -> str | None:
+    """Why ``approved_id`` cannot approve this load, or None when it can.
+
+    ``newest`` is the newest LoadLog row: (LoadLogId, SwapUdfoert, RaekkerNy,
+    TildelingerFjernet, BrugereMistet).
+    """
+    if newest is None or newest[0] != approved_id:
+        nyeste = f" (nyeste er {newest[0]})" if newest else ""
+        return f"den er ikke den nyeste load i sec.RBOrganisationLoadLog{nyeste}"
+    _, swapped, rows_new, removed_grants, lost_users = newest
+    if swapped:
+        return "den load er allerede swappet ind"
+    if removed_grants is None or lost_users is None:
+        return "rækken mangler TildelingerFjernet og BrugereMistet"
+    worse = []
+    if metrics["rows_new"] < rows_new:
+        worse.append(f"{metrics['rows_new']} rækker mod {rows_new}")
+    if metrics["removed_grants"] > removed_grants:
+        worse.append(f"{metrics['removed_grants']} forsvundne RB-tildelinger mod {removed_grants}")
+    if metrics["lost_users"] > lost_users:
+        worse.append(f"{metrics['lost_users']} brugere uden RB-tildelinger mod {lost_users}")
+    if worse:
+        return "det nye udtræk er værre end den godkendte load: " + ", ".join(worse)
+    return None
 
 
 _DEFAULT_MIN_COUNT_RATIO = 0.8
@@ -309,12 +365,12 @@ def _max_lost_users_ratio() -> float:
 
 _TRUNCATE_ROLLE_DOMAENE_SQL = "TRUNCATE TABLE [sec].[RolleDomaene];"
 
-_INSERT_ROLLE_DOMAENE_SQL = """
+_INSERT_ROLLE_DOMAENE_SQL = f"""
     INSERT INTO [sec].[RolleDomaene]
         ([bruger], [Sikkerhedsdomaene], [Rolle],
          [Populationsansvar], [dw_timestamp_update], [dw_is_deleted])
     SELECT [bruger], [Sikkerhedsdomaene], [Rolle],
-           [Populationsansvar], GETDATE(), 0
+           [Populationsansvar], {WRITE_TIMESTAMP_UTC}, 0
     FROM #SrcRolleDomaene;
 """
 
@@ -365,13 +421,17 @@ def _load_rolle_domaene(
     rows: list[tuple[str, str, str, str]],
     dry_run: bool,
     min_ratio: float,
-) -> int:
-    """TRUNCATE+INSERT rows into sec.RolleDomaene (+ testbrugere when seeding). Returns row count."""
+    approved_rows: int | None = None,
+) -> tuple[int, bool]:
+    """TRUNCATE+INSERT rows into sec.RolleDomaene (+ testbrugere when seeding).
+
+    Returns the row count and whether ``approved_rows`` skipped a block of the size guard.
+    """
     if not rows:
         # Fail-safe med vilje: et tomt udtræk må IKKE truncate'e tabellen —
         # forældede rækker overlever hellere end at sikkerhedsdata tømmes.
         print("  sec.RolleDomaene: ingen rækker at indlæse.")
-        return 0
+        return 0, False
 
     if security_seed.seed_enabled():
         security_seed.assert_no_collision(bruger for bruger, _, _, _ in rows)
@@ -391,7 +451,7 @@ def _load_rolle_domaene(
         print(_TRUNCATE_ROLLE_DOMAENE_SQL)
         print("  INSERT SQL:")
         print(_INSERT_ROLLE_DOMAENE_SQL)
-        return 0
+        return 0, False
 
     cur = conn.cursor()
 
@@ -418,7 +478,9 @@ def _load_rolle_domaene(
     # transaktion, så det validerede count ikke kan drifte fra det der slettes.
     cur.execute("SELECT COUNT(*) FROM [sec].[RolleDomaene]")
     existing_count = cur.fetchone()[0]
-    _validate_extract_size("sec.RolleDomaene", existing_count, len(rows), min_ratio)
+    approved = _validate_extract_size(
+        "sec.RolleDomaene", existing_count, len(rows), min_ratio, approved_rows
+    )
 
     cur.execute(_TRUNCATE_ROLLE_DOMAENE_SQL)
     cur.execute(_INSERT_ROLLE_DOMAENE_SQL)
@@ -428,7 +490,7 @@ def _load_rolle_domaene(
     conn.commit()
 
     print(f"  sec.RolleDomaene: {inserted} rækker indsat (truncate+insert)")
-    return inserted
+    return inserted, approved
 
 
 # ---------------------------------------------------------------------------
@@ -510,10 +572,10 @@ def _stage_rb_organisation_rows(cur, rows: list[tuple[str, str]]) -> None:
 
 _TRUNCATE_RB_ORGANISATION_NEW_SQL = "TRUNCATE TABLE [sec].[RBOrganisation_New];"
 
-_INSERT_RB_ORGANISATION_NEW_SQL = """
+_INSERT_RB_ORGANISATION_NEW_SQL = f"""
     INSERT INTO [sec].[RBOrganisation_New]
         ([bruger], [DW_EK_RBOrganisation], [SOR_kode], [dw_timestamp_update])
-    SELECT [bruger], [DW_EK_RBOrganisation], [SOR_kode], GETDATE()
+    SELECT [bruger], [DW_EK_RBOrganisation], [SOR_kode], {WRITE_TIMESTAMP_UTC}
     FROM (
         SELECT
             src.[bruger],
@@ -565,8 +627,15 @@ _COUNT_RB_ORGANISATION_CHURN_SQL = """
 
 _INSERT_RB_ORGANISATION_LOAD_LOG_SQL = (
     "INSERT INTO [sec].[RBOrganisationLoadLog] "
-    "([RaekkerGammel], [RaekkerNy], [BrugereGammel], [BrugereNy], [SwapUdfoert]) "
-    "VALUES (%d, %d, %d, %d, %d)"
+    "([RaekkerGammel], [RaekkerNy], [BrugereGammel], [BrugereNy], [SwapUdfoert], "
+    "[TildelingerFjernet], [BrugereMistet], [DagsterRunId], [GodkendtLoadLogId]) "
+    "OUTPUT INSERTED.[LoadLogId] "
+    "VALUES (%d, %d, %d, %d, %d, %d, %d, %s, %s)"
+)
+
+_SELECT_NEWEST_RB_ORGANISATION_LOAD_LOG_SQL = (
+    "SELECT TOP (1) [LoadLogId], [SwapUdfoert], [RaekkerNy], [TildelingerFjernet], "
+    "[BrugereMistet] FROM [sec].[RBOrganisationLoadLog] ORDER BY [LoadLogId] DESC;"
 )
 
 
@@ -577,6 +646,8 @@ def _load_rb_organisation(
     min_ratio: float,
     max_removed_grants_ratio: float,
     max_lost_users_ratio: float,
+    run_id: str | None = None,
+    approved_load_log_id: int | None = None,
 ) -> dict:
     """Swap-load af sec.RBOrganisation. Returnerer load-metrikker.
 
@@ -591,6 +662,9 @@ def _load_rb_organisation(
     Rækker indsættes i ``sec.RBOrganisation_New``; gammel/ny-metrikker logges
     til ``sec.RBOrganisationLoadLog`` (også når guarden blokerer), og indholdet
     roteres derefter atomisk. Den levende tabel trunkeres aldrig.
+
+    ``approved_load_log_id`` godkender en blokeret load: guarden swapper alligevel, når
+    id'et er den nyeste, ikke-swappede række i loggen, og det nye udtræk ikke er værre.
     """
     metrics = {
         "inserted": 0,
@@ -601,6 +675,7 @@ def _load_rb_organisation(
         "removed_grants": 0,
         "lost_users": 0,
         "swapped": False,
+        "approved_load_log_id": None,
     }
 
     if not org_rows:
@@ -657,7 +732,7 @@ def _load_rb_organisation(
     cur.execute(_COUNT_RB_ORGANISATION_CHURN_SQL)
     metrics["removed_grants"], metrics["lost_users"] = cur.fetchone()
 
-    def _log(swapped: bool) -> None:
+    def _log(swapped: bool) -> int:
         cur.execute(
             _INSERT_RB_ORGANISATION_LOAD_LOG_SQL,
             (
@@ -666,19 +741,35 @@ def _load_rb_organisation(
                 metrics["users_old"],
                 metrics["users_new"],
                 1 if swapped else 0,
+                metrics["removed_grants"],
+                metrics["lost_users"],
+                run_id,
+                metrics["approved_load_log_id"],
             ),
         )
+        return cur.fetchone()[0]
 
     try:
         _validate_rb_organisation_load(
             metrics, min_ratio, max_removed_grants_ratio, max_lost_users_ratio
         )
-    except ExtractTooSmallError:
-        # Log også blokerede loads (grundlag for acceptgate-regler), commit
-        # loggen og lad den levende tabel stå urørt.
-        _log(swapped=False)
-        conn.commit()
-        raise
+    except ExtractTooSmallError as e:
+        rejection = None
+        if approved_load_log_id is not None:
+            cur.execute(_SELECT_NEWEST_RB_ORGANISATION_LOAD_LOG_SQL)
+            rejection = _approval_rejection(cur.fetchone(), approved_load_log_id, metrics)
+        if approved_load_log_id is None or rejection:
+            load_log_id = _log(swapped=False)
+            conn.commit()
+            afvist = (
+                f" Godkendelsen af LoadLogId {approved_load_log_id} gælder ikke: {rejection}."
+                if rejection
+                else ""
+            )
+            raise ExtractTooSmallError(
+                f"{e}{afvist} {_approval_hint('godkend_load_log_id', load_log_id)}"
+            ) from None
+        metrics["approved_load_log_id"] = approved_load_log_id
 
     cur.execute(_SWAP_RB_ORGANISATION_SQL)
     metrics["swapped"] = True
@@ -846,7 +937,7 @@ def _load_historik(
 
     # One timestamp for both statements, so a closed row and its successor meet
     # without a gap.
-    cur.execute("SELECT CAST(SYSDATETIME() AS DATETIME2(0));")
+    cur.execute("SELECT CAST(SYSUTCDATETIME() AS DATETIME2(0));")
     params = {"nu": cur.fetchone()[0], "run_id": run_id}
     cur.execute(sql["close"], params)
     metrics["closed"] = cur.rowcount
@@ -864,6 +955,117 @@ def _load_historik(
 
 
 # ---------------------------------------------------------------------------
+# sec.ADGruppe / sec.ADGruppeMedlem — TRUNCATE+INSERT from grupper
+# ---------------------------------------------------------------------------
+
+_AD_GRUPPE_COLUMNS = (
+    ("gruppe", "NVARCHAR(256) COLLATE DATABASE_DEFAULT NOT NULL"),
+    ("gruppe_dn", "NVARCHAR(1024) COLLATE DATABASE_DEFAULT NOT NULL"),
+    ("gruppetype", "NVARCHAR(20) COLLATE DATABASE_DEFAULT NOT NULL"),
+    ("Sikkerhedsdomaene", "NVARCHAR(50) COLLATE DATABASE_DEFAULT NULL"),
+    ("Rolle", "CHAR(1) COLLATE DATABASE_DEFAULT NULL"),
+    ("Populationsansvar", "NVARCHAR(50) COLLATE DATABASE_DEFAULT NULL"),
+    ("SOR_kode", "NVARCHAR(25) COLLATE DATABASE_DEFAULT NULL"),
+    ("antal_brugere", "INT NOT NULL"),
+)
+_AD_GRUPPE_MEDLEM_COLUMNS = (
+    ("gruppe", "NVARCHAR(256) COLLATE DATABASE_DEFAULT NOT NULL"),
+    ("bruger", "NVARCHAR(50) COLLATE DATABASE_DEFAULT NOT NULL"),
+    ("medlem_via", "NVARCHAR(256) COLLATE DATABASE_DEFAULT NOT NULL"),
+)
+_AD_GRUPPE_TABLES = (
+    ("ADGruppe", _AD_GRUPPE_COLUMNS),
+    ("ADGruppeMedlem", _AD_GRUPPE_MEDLEM_COLUMNS),
+)
+
+_STAGE_AD_GRUPPE_BATCH_SIZE = 500
+
+
+def _build_ad_gruppe_rows(grupper: list[dict]) -> tuple[list[tuple], list[tuple[str, str, str]]]:
+    """Rows for sec.ADGruppe and sec.ADGruppeMedlem; one path per user: direct, then alphabetical."""
+    gruppe_rows: list[tuple] = []
+    medlem_rows: list[tuple[str, str, str]] = []
+    for g in grupper:
+        kandidater: dict[str, list[tuple[str, str]]] = {}
+        for m in g["medlemmer"]:
+            bruger = _strip_bruger_domain(m["bruger"])
+            kandidater.setdefault(bruger.lower(), []).append((bruger, m["medlem_via"]))
+        for veje in kandidater.values():
+            bruger, via = min(veje, key=lambda v: (v[1] != "", v[1].lower(), v[1], v[0]))
+            medlem_rows.append((g["gruppe"], bruger, via))
+        gruppe_rows.append(
+            (
+                g["gruppe"],
+                g["gruppe_dn"],
+                g["gruppetype"],
+                g["Sikkerhedsdomaene"],
+                g["Rolle"],
+                g["Populationsansvar"],
+                g["SOR_kode"],
+                len(kandidater),
+            )
+        )
+    return gruppe_rows, medlem_rows
+
+
+def _load_ad_grupper(
+    conn,
+    gruppe_rows: list[tuple],
+    medlem_rows: list[tuple[str, str, str]],
+    dry_run: bool,
+) -> dict[str, int]:
+    """TRUNCATE+INSERT sec.ADGruppe and sec.ADGruppeMedlem in one transaction; inserted counts."""
+    rows_by_table = {"ADGruppe": gruppe_rows, "ADGruppeMedlem": medlem_rows}
+    inserted = {table: 0 for table in rows_by_table}
+
+    if dry_run:
+        for table, rows in rows_by_table.items():
+            print(f"  [DRY-RUN] sec.{table}")
+            print(f"  Rækker: {len(rows)}")
+            for row in rows[:10]:
+                print(f"    {row}")
+            if len(rows) > 10:
+                print(f"    ... og {len(rows) - 10} flere")
+        return inserted
+
+    if not gruppe_rows:
+        raise RuntimeError("AD-udtrækket har ingen grupper under OU'en. Ingen sec-tabel er ændret.")
+
+    cur = conn.cursor()
+    for table, columns in _AD_GRUPPE_TABLES:
+        column_list = ", ".join(f"[{c}]" for c, _ in columns)
+        cur.execute(
+            f"CREATE TABLE #Src{table} (" + ", ".join(f"[{c}] {t}" for c, t in columns) + ");"
+        )
+        rows = rows_by_table[table]
+        row_placeholder = "(" + ", ".join(["%s"] * len(columns)) + ")"
+        for i in range(0, len(rows), _STAGE_AD_GRUPPE_BATCH_SIZE):
+            chunk = rows[i : i + _STAGE_AD_GRUPPE_BATCH_SIZE]
+            cur.execute(
+                f"INSERT INTO #Src{table} ({column_list}) VALUES "
+                + ", ".join([row_placeholder] * len(chunk)),
+                tuple(v for row in chunk for v in row),
+            )
+
+    for table, columns in _AD_GRUPPE_TABLES:
+        column_list = ", ".join(f"[{c}]" for c, _ in columns)
+        cur.execute(f"TRUNCATE TABLE [sec].[{table}];")
+        cur.execute(
+            f"INSERT INTO [sec].[{table}] ({column_list}, [dw_timestamp_update]) "
+            f"SELECT {column_list}, {WRITE_TIMESTAMP_UTC} FROM #Src{table};"
+        )
+        inserted[table] = cur.rowcount
+        cur.execute(f"DROP TABLE #Src{table}")
+    conn.commit()
+
+    print(
+        f"  sec.ADGruppe: {inserted['ADGruppe']} rækker, sec.ADGruppeMedlem: "
+        f"{inserted['ADGruppeMedlem']} rækker indsat (truncate+insert)"
+    )
+    return inserted
+
+
+# ---------------------------------------------------------------------------
 # Main
 # ---------------------------------------------------------------------------
 
@@ -872,6 +1074,7 @@ def main() -> int:
     parser = argparse.ArgumentParser(
         description=(
             "Indlæs HealthPipe AD JSONL-data i sec.RolleDomaene, sec.RBOrganisation, "
+            "sec.ADGruppe, sec.ADGruppeMedlem, "
             "sec.RolleDomaeneHistorik og sec.SORTildelingHistorik"
         )
     )
@@ -921,6 +1124,10 @@ def main() -> int:
         os.environ.get("LDAP_HP_OUTPUT_FEJLEDE_OPSLAG_JSONL")
         or str(default_output_dir / "healthpipe_fejlede_opslag.jsonl")
     )
+    grupper_jsonl = Path(
+        os.environ.get("LDAP_HP_OUTPUT_GRUPPER_JSONL")
+        or str(default_output_dir / "healthpipe_ad_grupper.jsonl")
+    )
 
     print(f"MSSQL: {host}:{port}/{db}")
     print(f"Input Rolle JSONL:  {rolle_jsonl}")
@@ -935,10 +1142,15 @@ def main() -> int:
         print(f"FEJL: {fejlede_jsonl} mangler — kør eksporten igen.")
         return 2
     fejlede_opslag = _read_jsonl(fejlede_jsonl)
+    if not grupper_jsonl.is_file():
+        print(f"FEJL: {grupper_jsonl} mangler — kør eksporten igen.")
+        return 2
+    grupper = _read_jsonl(grupper_jsonl)
 
     print(f"Læst {len(rolle_rows)} rolle-rækker fra {rolle_jsonl.name}")
     print(f"Læst {len(org_rows)} org-rækker fra {org_jsonl.name}")
     print(f"Læst {len(fejlede_opslag)} fejlede medlemsopslag fra {fejlede_jsonl.name}")
+    print(f"Læst {len(grupper)} grupper fra {grupper_jsonl.name}")
     try:
         _validate_no_failed_lookups(fejlede_opslag)
     except FailedMemberLookupsError as e:
@@ -956,6 +1168,7 @@ def main() -> int:
         (_ROLLE_DOMAENE_HISTORIK, rolle_domaene_rows),
         (_SOR_TILDELING_HISTORIK, _build_sor_tildeling_rows(org_rows)),
     ]
+    gruppe_rows, medlem_rows = _build_ad_gruppe_rows(grupper)
 
     if args.dry_run:
         # Guard'en kræver en åben forbindelse (COUNT(*) mod måltabellen) og
@@ -971,6 +1184,7 @@ def main() -> int:
         )
         for tabel, rows in historik:
             _load_historik(None, tabel, rows, run_id="", dry_run=True)
+        _load_ad_grupper(None, gruppe_rows, medlem_rows, dry_run=True)
         print("-" * 60)
         print("DRY-RUN færdig — ingen ændringer foretaget.")
         return 0
@@ -982,7 +1196,9 @@ def main() -> int:
         return 1
 
     try:
-        rd_ins = _load_rolle_domaene(conn, rolle_domaene_rows, dry_run=False, min_ratio=min_ratio)
+        rd_ins, _ = _load_rolle_domaene(
+            conn, rolle_domaene_rows, dry_run=False, min_ratio=min_ratio
+        )
         rb_metrics = _load_rb_organisation(
             conn,
             org_rows,
@@ -1002,6 +1218,7 @@ def main() -> int:
             )
             for tabel, rows in historik
         }
+        ad_gruppe_ins = _load_ad_grupper(conn, gruppe_rows, medlem_rows, dry_run=False)
     except ExtractTooSmallError as e:
         print(f"FEJL: {e}")
         try:
@@ -1032,6 +1249,8 @@ def main() -> int:
     )
     for name, metrics in historik_metrics.items():
         print(f"{name}: {metrics['closed']} lukket, {metrics['inserted']} indsat")
+    for name, count in ad_gruppe_ins.items():
+        print(f"{name}: {count} rækker indsat")
 
     try:
         conn.close()

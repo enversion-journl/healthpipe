@@ -106,6 +106,7 @@ from DSI.csv_files.udredningsret_datasets import (
     UdredningsretDataset,
 )
 from pydantic import Field
+from utils.sql.write_timestamp import WRITE_TIMESTAMP_UTC
 
 LEVERANCE_TABLE = "UdredningsretLeverance"
 
@@ -345,7 +346,7 @@ def build_regroup_detection_sql(dataset: UdredningsretDataset = UDREDNINGSRET_MO
     may have been staged since: a regrouping whose evidence lies in exactly those
     rows would be pruned away and never bumped — the same silent, chain-stopping
     outcome this detector exists to prevent. The merge stamps
-    CAST(SYSDATETIME() AS datetime2(0)) like the bump does, so every row this run
+    WRITE_TIMESTAMP_UTC like the bump does, so every row this run
     wrote is >= the threshold and none of them survives the prune. Hence the
     metric means "helbredsforloeb needing a bump", not "helbredsforloeb
     regrouped".
@@ -396,7 +397,7 @@ def build_regroup_bump_sql(dataset: UdredningsretDataset = UDREDNINGSRET_MONT) -
     the work table, so the connection is left as it was found.
     """
     return (
-        f"UPDATE tgt SET tgt.[dw_timestamp_update] = CAST(SYSDATETIME() AS datetime2(0))\n"
+        f"UPDATE tgt SET tgt.[dw_timestamp_update] = {WRITE_TIMESTAMP_UTC}\n"
         f"FROM [arc].[{dataset.ext_table}] AS tgt\n"
         f"JOIN {REGROUP_TABLE} AS o ON o.[hf] = tgt.[helbredsforloeb_noegle]\n"
         f"WHERE tgt.[dw_is_deleted] = 0;\n"
@@ -405,10 +406,10 @@ def build_regroup_bump_sql(dataset: UdredningsretDataset = UDREDNINGSRET_MONT) -
 
 
 def read_merge_start(conn) -> str:
-    """The server's own clock, truncated to the second, read BEFORE the merge.
+    """The server's UTC clock, truncated to the second, read BEFORE the merge.
 
     It is the regrouping detector's prune threshold: every row the merge writes
-    carries CAST(SYSDATETIME() AS datetime2(0)) from a moment at or after this
+    carries WRITE_TIMESTAMP_UTC from a moment at or after this
     one (core/archive_merge.py), so "dw_timestamp_update < threshold" is exactly
     "this run did not change the row" — while a row an older run changed stays
     in the comparison, whatever date it was delivered on (see
@@ -418,7 +419,7 @@ def read_merge_start(conn) -> str:
     """
     cursor = conn.cursor()
     try:
-        cursor.execute("SELECT CONVERT(NVARCHAR(19), CAST(SYSDATETIME() AS datetime2(0)), 126)")
+        cursor.execute(f"SELECT CONVERT(NVARCHAR(19), {WRITE_TIMESTAMP_UTC}, 126)")
         return str(cursor.fetchone()[0])
     finally:
         cursor.close()

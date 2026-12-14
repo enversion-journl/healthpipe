@@ -95,6 +95,7 @@ from dataclasses import dataclass
 import dagster as dg
 from core.dfm_manager import DfmManager
 from core.resources import MSSQLResource
+from utils.sql.business_time import DW_TIMEZONE_SQL
 
 # Sentinel written by the dm rebuild when no citizen could be resolved.
 UNKNOWN_BORGER = -1
@@ -134,16 +135,15 @@ def _live(alias: str) -> str:
 # shift the day at midnight, so the offset form is converted properly.
 #
 # The NULLIF is load-bearing, not defensive noise. TRY_CONVERT(datetime2, '')
-# does not return NULL — it returns 1900-01-01. fhir.Encounter_Location holds
-# 3,558,776 rows (17.8%) with a blank location_period_start and a NULL end,
-# which without this became an interval from 1900 to forever and matched every
-# case that was tested against it. It inflated kun_periode on the location role
-# in every year, and looked entirely plausible in the output.
+# does not return NULL — it returns 1900-01-01. A blank location_period_start is
+# the null sentinel, so without this a row with one and a NULL end would become
+# an interval from 1900 to forever, match every case tested against it and
+# inflate kun_periode on the location role in every year.
 def _ts(column: str) -> str:
     clean = f"NULLIF(LTRIM(RTRIM({column})), '')"
     return (
         f"CASE WHEN LEN({clean}) = 25 THEN CAST(TRY_CONVERT(datetimeoffset, {clean}) "
-        f"AT TIME ZONE 'Romance Standard Time' AS datetime2(0)) "
+        f"AT TIME ZONE '{DW_TIMEZONE_SQL}' AS datetime2(0)) "
         f"ELSE TRY_CONVERT(datetime2(0), LEFT({clean}, 19)) END"
     )
 
@@ -281,8 +281,7 @@ INNER JOIN #pat AS pp ON pp.[patient_id] = e.[patient_id]
 INNER JOIN [fhir].[Encounter_Location] AS el
         ON el.[encounter_id] = e.[encounter_id]
        AND {_live("el")}
-       -- A row with a blank location_id is not a location assignment; 3,558,776
-       -- of them carry a blank period too and would otherwise match everything.
+       -- A blank location_id is not a ward stay.
        AND NULLIF(LTRIM(RTRIM(el.[location_id])), '') IS NOT NULL
 -- Filtered in the ON clause, not the WHERE: a retracted Location must leave the
 -- occupancy row in place with a NULL sor, so the case still reaches kun_periode

@@ -15,8 +15,8 @@ updates the same row instead of re-keying it.
 Reads stg.fct_Udredningsforloeb (typed measures, resolved Borger/Organisation/
 Dato keys, materialised clean_codes) and resolves the three remaining keys from
 map.Udredningsforloeb, map.Helbredsforloeb and map.UdredningsretKlassifikation.
-dim.UdredningsretEgenskaber shares this PK, so the fact carries no
-dw_ek_UdredningsretEgenskaber column.
+dim.Udredningsforloeb shares this PK, so the fact carries no separate
+dimension key.
 
 Retirement (spec section 6): a forloeb that vanishes from a delivery — every
 marker soft-deleted, or the markers regrouped under another start — keeps its
@@ -60,6 +60,7 @@ from DSA.SQL.staging.udredningsret_kolonner import (
     henvist_predicate_sql,
 )
 from DSA.SQL.staging.udredningsret_staging_sql import ARC_TABLE
+from utils.sql.write_timestamp import WRITE_TIMESTAMP_UTC
 
 TEMP_TABLE = "#Udredningsforloeb_Facts"
 GRAIN_COLUMN = "clean_code_Udredningsforloeb"
@@ -196,7 +197,7 @@ WHEN MATCHED AND EXISTS (
 ) THEN
     UPDATE SET
         {_updates},
-        tgt.[dw_timestamp_update] = CAST(SYSDATETIME() AS datetime2(0))
+        tgt.[dw_timestamp_update] = {WRITE_TIMESTAMP_UTC}
 
 WHEN NOT MATCHED BY TARGET THEN
     INSERT (
@@ -208,8 +209,8 @@ WHEN NOT MATCHED BY TARGET THEN
     VALUES (
         src.[dw_ek_Udredningsforloeb],
         {_src_cols},
-        CAST(SYSDATETIME() AS datetime2(0)),
-        CAST(SYSDATETIME() AS datetime2(0))
+        {WRITE_TIMESTAMP_UTC},
+        {WRITE_TIMESTAMP_UTC}
     );
 """
 
@@ -223,8 +224,8 @@ INSERT INTO {FCT_FORLOEB_DWH_TABLE} WITH (TABLOCK) (
 SELECT
     src.[dw_ek_Udredningsforloeb],
     {_src_cols},
-    CAST(SYSDATETIME() AS datetime2(0)),
-    CAST(SYSDATETIME() AS datetime2(0))
+    {WRITE_TIMESTAMP_UTC},
+    {WRITE_TIMESTAMP_UTC}
 FROM {TEMP_TABLE} src;
 """
 
@@ -236,7 +237,7 @@ FROM {TEMP_TABLE} src;
 RETIRE_SQL = f"""
 UPDATE f
 SET f.[dw_is_deleted] = 1,
-    f.[dw_timestamp_update] = CAST(SYSDATETIME() AS datetime2(0))
+    f.[dw_timestamp_update] = {WRITE_TIMESTAMP_UTC}
 FROM {FCT_FORLOEB_DWH_TABLE} AS f
 INNER JOIN {MAP_HF_TABLE} AS m
     ON m.[dw_ek_Helbredsforloeb] = f.[dw_ek_Helbredsforloeb]

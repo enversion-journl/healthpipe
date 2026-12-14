@@ -19,6 +19,7 @@ Uses staging table:
 
 from core.resources import MSSQLResource
 from dagster import AssetExecutionContext, AssetKey, MaterializeResult, asset
+from utils.sql.write_timestamp import WRITE_TIMESTAMP_UTC
 
 
 @asset(
@@ -50,7 +51,7 @@ def map_Postering(
             context.log.info(f"Staging count: {unique_count} unique clean_code_Postering")
 
             cursor.execute(
-                """
+                f"""
             INSERT INTO [map].[Postering] (
                 clean_code_Postering,
                 dw_timestamp_insert,
@@ -58,8 +59,8 @@ def map_Postering(
             )
             SELECT
                 src.clean_code_Postering,
-                CAST(SYSDATETIME() AS datetime2(0)),
-                CAST(SYSDATETIME() AS datetime2(0))
+                {WRITE_TIMESTAMP_UTC},
+                {WRITE_TIMESTAMP_UTC}
             FROM [stg].[dim_Postering_sydax] src
             WHERE NOT EXISTS (
                   SELECT 1

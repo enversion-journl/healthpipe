@@ -17,10 +17,11 @@ from core.dfm_config import RunModeConfig
 from core.dfm_manager import DfmManager
 from core.resources import MSSQLResource
 from dagster import AssetExecutionContext, AssetKey, MaterializeResult, asset
+from utils.sql.write_timestamp import WRITE_TIMESTAMP_UTC
 
 # One representative attribute row per new clean_code (attributes are FD of
 # the key, so any representative is correct — ROW_NUMBER keeps it deterministic).
-INSERT_SQL = """
+INSERT_SQL = f"""
 INSERT INTO [dim].[DRGDiagnose] (
     [dw_ek_DRGDiagnose], [clean_code_DRGDiagnose],
     [diagnose_kode], [art], [sideangivelse], [tillaegskoder],
@@ -29,7 +30,7 @@ INSERT INTO [dim].[DRGDiagnose] (
 SELECT
     m.[dw_ek_DRGDiagnose], s.[clean_code_DRGDiagnose],
     s.[diagnose_kode], s.[art], s.[sideangivelse], s.[tillaegskoder],
-    CAST(SYSDATETIME() AS datetime2(0)), CAST(SYSDATETIME() AS datetime2(0))
+    {WRITE_TIMESTAMP_UTC}, {WRITE_TIMESTAMP_UTC}
 FROM (
     SELECT [clean_code_DRGDiagnose], [diagnose_kode], [art], [sideangivelse], [tillaegskoder],
            ROW_NUMBER() OVER (PARTITION BY [clean_code_DRGDiagnose]

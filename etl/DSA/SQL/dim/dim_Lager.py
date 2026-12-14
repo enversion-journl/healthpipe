@@ -22,6 +22,7 @@ from core.dfm_manager import DfmManager
 from core.resources import MSSQLResource
 from dagster import AssetExecutionContext, AssetKey, MaterializeResult, asset
 from DSA.SQL.common.ils_clean_code_shared import sql_clean_code_rekvirent, sql_norm_code
+from utils.sql.write_timestamp import WRITE_TIMESTAMP_UTC
 
 # Warehouse attributes carried through stg.dim_Lager. The dbo.lgr source columns
 # are recorded in data_lineage/dim/dim_lager.yml, not in the column names.
@@ -142,7 +143,7 @@ def _merge_sql() -> str:
                 WHEN MATCHED THEN
                     UPDATE SET
                         [level] = source.[level],
-{update_set}                        dw_timestamp_update = CAST(SYSDATETIME() AS datetime2(0))
+{update_set}                        dw_timestamp_update = {WRITE_TIMESTAMP_UTC}
                 WHEN NOT MATCHED BY TARGET THEN
                     INSERT (
                         [dw_ek_Lager],
@@ -152,7 +153,7 @@ def _merge_sql() -> str:
                     VALUES (
                         source.[dw_ek_Lager],
 {insert_vals},
-                        CAST(SYSDATETIME() AS datetime2(0)), CAST(SYSDATETIME() AS datetime2(0))
+                        {WRITE_TIMESTAMP_UTC}, {WRITE_TIMESTAMP_UTC}
                     )
                 OUTPUT $action;
 """

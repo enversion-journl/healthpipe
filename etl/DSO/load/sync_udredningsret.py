@@ -39,17 +39,14 @@ exists on DSO but stays NULL, and dw_ek_Udredningsforloeb is the join key there.
 clean_code_UdredningsretMarkoer is unaffected — markoer_noegle is a fresh hash OF
 the helbredsforloeb key, not the key itself.
 
-Unlike DRG, the egenskaber dimension is exposed on DSO as a plain pass-through
-view: with the clean_code held back it carries only the delivery's own ids, the
-two SOR unit codes, region codes, speciale and the reporting period, none of
-which is person-referable. Row-level DPA restriction over the facts, where a
-consumer contract calls for it, belongs to the separate security-views repo, as
-it does for fct.DRGKontakt.
+This repo builds no views over the udredningsret tables (decision U19): the
+separate security-views repo owns the whole presentation layer for the domain,
+as it does for fct.DRGKontakt and dim.DRGKontakt.
 
 Dependency shape: every sync waits for the DSA asset that fills its table, and
 for the syncs of the tables its FKs point at (RI ordering on DSO). The three
 dimensions sync first, then fct.Udredningsforloeb (it references the
-klassifikation dim, shares its PK with the egenskaber dim, and points at the
+klassifikation dim, shares its PK with dim.Udredningsforloeb, and points at the
 shared dim.Borger / dim.Organisation), and fct.UdredningsretMarkoer last — it
 references the forloeb fact itself. dim.Dato is seeded on DSO by its
 shared-dimensions DDL and needs no sync.
@@ -108,13 +105,13 @@ def _build_sync_asset(config_key: str, dim_syncs: tuple[str, ...] = ()):
 # strings), never as module attributes.
 all_udredningsret_dso_sync_assets = [
     _build_sync_asset("dim_UdredningsretKlassifikation"),
-    _build_sync_asset("dim_UdredningsretEgenskaber"),
+    _build_sync_asset("dim_Udredningsforloeb"),
     _build_sync_asset("dim_Forloebsmarkoer"),
     _build_sync_asset(
         "fct_Udredningsforloeb",
         (
             "dso_sync_dim_udredningsretklassifikation",
-            "dso_sync_dim_udredningsretegenskaber",
+            "dso_sync_dim_udredningsforloeb",
             "dso_sync_dim_borger",
             "dso_sync_dim_organisation",
         ),

@@ -29,6 +29,7 @@ from DSI.csv_files.cpr import (
     marker_arkiveret,
 )
 from DSI.csv_files.cpr_publication import CPR_PUBLICATION_LOCK, begin_archive_publication
+from utils.sql.write_timestamp import WRITE_TIMESTAMP_UTC
 
 # The person record delimits which persons the delivery speaks about.
 PERSON_TABEL = "cpr_001_person"
@@ -156,7 +157,7 @@ def _opdater_tael(
                    SET [raekker_indsat] = ?,
                        [raekker_opdateret] = ?,
                        [raekker_soft_slettet] = ?,
-                       [dw_timestamp_update] = CAST(SYSDATETIME() AS datetime2(0))
+                       [dw_timestamp_update] = {WRITE_TIMESTAMP_UTC}
                  WHERE [kildetabel] = ? AND [leverance_dato] = CONVERT(date, ?, 112)
                 """,
                 (indsat, opdateret, soft_slettet, tabel, leverance_dato),
@@ -190,8 +191,8 @@ def erstat_pr_person(
                 INSERT INTO [arc].[{tabel}] ({kolonneliste},
                         [dw_is_deleted], [dw_timestamp_insert], [dw_timestamp_update])
                 SELECT {kolonneliste}, 0,
-                       CAST(SYSDATETIME() AS datetime2(0)),
-                       CAST(SYSDATETIME() AS datetime2(0))
+                       {WRITE_TIMESTAMP_UTC},
+                       {WRITE_TIMESTAMP_UTC}
                   FROM [ext].[{tabel}]
                  WHERE {i_personkredsen}
                 """
@@ -228,7 +229,7 @@ def tilfoej_haendelser(mssql: MSSQLResource, tabel: str, kolonner: tuple) -> dic
                 INSERT INTO [arc].[{tabel}] ({kolonneliste}, [leverance_dato],
                         [dw_is_deleted], [dw_timestamp_insert], [dw_timestamp_update])
                 SELECT {kolonneliste}, MIN([leverance_dato]), 0,
-                       CAST(SYSDATETIME() AS datetime2(0)), CAST(SYSDATETIME() AS datetime2(0))
+                       {WRITE_TIMESTAMP_UTC}, {WRITE_TIMESTAMP_UTC}
                   FROM [ext].[{tabel}] e
                  WHERE NOT EXISTS (SELECT 1 FROM [arc].[{tabel}] a WHERE {samme})
                  GROUP BY {kolonneliste}

@@ -12,10 +12,10 @@ from the new arc.ils_postdi.
 
 Every column takes the same path: joined into stg_dim_Rekvirent from the
 archive after the bulk insert, from ONE physical source row per requisitioner.
-None of them may be a CodeSystem property — codesystem.RekvirentProperties
-syncs to DSO WITHOUT a masking view (adr/adr2/kontakt hold home-patient PII),
-and its merge keeps stale rows, so a value the source clears would survive
-there forever.
+None of them may be a CodeSystem property: the merge of
+codesystem.RekvirentProperties keeps stale rows, so a value the source clears
+would survive there forever. For adr/adr2/kontakt, which hold home-patient PII,
+that would keep a cleared address on DSO.
 """
 
 from __future__ import annotations
@@ -119,8 +119,9 @@ class TestKontaktinfoStaysOutsideTheCodeSystem:
             )
 
     def test_no_pii_column_can_ever_reach_the_codesystem(self):
-        """The hard version of the above: PII must never sit in a table without a
-        masking view, however the property map may change later."""
+        """The hard version of the above for the PII columns: a cleared home-patient
+        address must not survive in the CodeSystem, however the property map may
+        change later."""
         written = set(_rekvirent_properties())
         stg = sys.modules["DSA.SQL.staging.stg_dim_Rekvirent"]
         for col in PII_COLUMNS:

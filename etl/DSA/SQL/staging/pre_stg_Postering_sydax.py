@@ -13,8 +13,8 @@ DSI-built ``ext.Finanspostering_enriched`` JOIN. The multi-table enrichment
 (Kreditortransaktion via the relation bridge, Kreditor, and the full
 Finanskonto → hierarchy chain) is performed here, then the same transforms the
 old enrichment applied (CleanCode generation, type casts, COALESCE hierarchy
-texts, Omkostningssted resolution, business-key aliases) are layered on top so
-the output schema of ``stg.pre_Postering_sydax`` stays byte-identical.
+texts, Omkostningssted resolution, business-key aliases) are layered on top.
+clean_code_Kreditor is built with the shared ``sql_cvr_cleancode_from_column``.
 
 Archive dedup:
     SydAX hierarchy archives are SCD2-style versioned (StartDateTime/EndDateTime,
@@ -34,9 +34,10 @@ Grain: ref_ledgertrans_id (unique BIGINT). Business key: bk_ref_ledgertrans_id.
 """
 
 from core.dfm_config import RunModeConfig
-from core.dfm_manager import DfmManager
+from core.dfm_manager import DfmManager, resolve_min_checkpoint
 from core.resources import MSSQLResource
 from dagster import AssetExecutionContext, AssetKey, MaterializeResult, asset
+from utils.sql.tax_id_sql import sql_cvr_cleancode_from_column
 
 POSTERING_SYDAX_KILDESYSTEM = "SydAX"
 
@@ -88,12 +89,12 @@ def pre_stg_Postering_sydax(
     )
 
     try:
-        cps = [
-            dfm.get_checkpoint("dim", "Postering"),
-            dfm.get_checkpoint("fct", "Postering"),
-        ]
-        known = [c for c in cps if c]
-        min_checkpoint = min(known) if known else None
+        dim_checkpoint = dfm.get_checkpoint("dim", "Postering")
+        fct_checkpoint = dfm.get_checkpoint("fct", "Postering")
+        context.log.info(
+            "DFM-checkpoints: dim.Postering=%s, fct.Postering=%s", dim_checkpoint, fct_checkpoint
+        )
+        min_checkpoint = resolve_min_checkpoint([dim_checkpoint, fct_checkpoint])
         if config.mode == "full_load":
             min_checkpoint = None
 
@@ -318,14 +319,7 @@ def _build_reconstruction_sql(post_filter: str) -> str:
 
             CAST(trans.[ref_VendTransId] AS BIGINT) AS ref_vend_trans_id,
 
-            -- clean_code_Kreditor: 'CVR_' + juridisk_enhed (strip DK prefix)
-            CASE
-                WHEN kred.[JuridiskEnhed] IS NOT NULL AND LTRIM(RTRIM(kred.[JuridiskEnhed])) <> ''
-                THEN 'CVR_' + CASE WHEN LTRIM(RTRIM(kred.[JuridiskEnhed])) LIKE 'DK[0-9]%'
-                                   THEN SUBSTRING(LTRIM(RTRIM(kred.[JuridiskEnhed])), 3, LEN(LTRIM(RTRIM(kred.[JuridiskEnhed]))))
-                                   ELSE LTRIM(RTRIM(kred.[JuridiskEnhed])) END
-                ELSE NULL
-            END AS clean_code_Kreditor,
+            {sql_cvr_cleancode_from_column("kred.[JuridiskEnhed]")} AS clean_code_Kreditor,
 
             -- clean_code_Kontoplan from the posting's own finanskonto_id
             'KONTOPLAN_' + UPPER(LTRIM(RTRIM(REPLACE(

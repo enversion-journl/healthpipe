@@ -8,12 +8,14 @@ from .bridge_AftaleLager import bridge_AftaleLager
 from .bridge_DRGDiagnoseGruppe import bridge_DRGDiagnoseGruppe
 from .bridge_DRGProcedureGruppe import bridge_DRGProcedureGruppe
 from .bridge_LeverandoervareILSVare import bridge_LeverandoervareILSVare
+from .bridge_PersonaleKonto import bridge_PersonaleKonto
 
 all_assets = [
     bridge_DRGDiagnoseGruppe,
     bridge_DRGProcedureGruppe,
     bridge_LeverandoervareILSVare,
     bridge_AftaleLager,
+    bridge_PersonaleKonto,
 ]
 
 __all__ = ["all_assets"]

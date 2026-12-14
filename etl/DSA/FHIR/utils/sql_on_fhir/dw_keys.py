@@ -4,26 +4,30 @@
 # This file is part of Healthpipe. See the LICENSE file in the project
 # root for the full AGPL-3.0 license text.
 
-"""dw_ek_Borger, dw_sk_Borger and dw_ek_Organisation on the flat fhir.* tables.
+"""dw_ek_Borger, dw_sk_Borger, populationsansvar and dw_ek_Organisation on the flat fhir.*
+tables.
 
 Runs after the SoF load of a table and updates the keys in place. A row is re-evaluated
-when the fhir row changed, when its borger changed in dim.Borger, or when its
-organisation changed in dim.Organisation (for an inherited organisation: when the referenced
-row changed); it is written only when a key gets a new value,
-and only then does ``dw_timestamp_update`` move, so the DSO sync stays a delta.
+when the fhir row changed, when its borger changed in dim.Borger, when its organisation
+changed in dim.Organisation, or when a row it reads its patient, time or organisation from
+changed; it is written only when a key or ``populationsansvar`` gets a new value, and only
+then does ``dw_timestamp_update`` move, so the DSO sync stays a delta.
 
-Lookup rules (see docs/architecture/fhir_dw_keys_trin2.md):
+Lookup rules (see docs/architecture/fhir_dw_keys.md):
 
 * ``dw_ek_Borger``: dim.Borger on ``fhir_Patient_id``, also when every version of the
-  borger is soft-deleted.
+  borger is soft-deleted. A child table reads the patient from its parent row.
 * ``dw_sk_Borger``: the live version whose ``[dw_valid_from, dw_valid_to)`` holds the row's
   time; on overlap the newest ``dw_valid_from`` wins, as in ``dbo.GetBorgerSK_TVF``. The
   function is not reused because it reads WITH (NOLOCK), and a persisted key read from a
-  rolled-back dim_Borger version would never be re-evaluated.
+  rolled-back dim_Borger version would never be re-evaluated. The time is the first of an
+  ordered list of columns that holds one, on the row itself or on a referenced row.
+* ``populationsansvar``: the version's ``populationsansvar``, read in the same lookup; NULL
+  when ``dw_sk_Borger`` is -1.
 * ``dw_ek_Organisation``: dim.Organisation on ``fhir_Organization_id``. A table with more
   than one organisation reference carries one key per role, ``dw_ek_Organisation_<role>``.
-  A table that references another keyed fhir table instead of an organisation inherits
-  that table's ``dw_ek_Organisation``.
+  A key can instead inherit the ``dw_ek_Organisation`` of a referenced keyed table, and
+  takes the first of an ordered list of sources that has one.
 * -1 when the reference is missing or not found; ``dw_sk_Borger`` is also -1 when the row
   has no time. The fhir row's own ``dw_is_deleted`` plays no part.
 """
@@ -32,33 +36,98 @@ from dataclasses import dataclass
 from datetime import datetime, timedelta
 from typing import Any
 
+from utils.sql.write_timestamp import WRITE_TIMESTAMP_UTC
+
 UNKNOWN = -1
+POPULATIONSANSVAR = "populationsansvar"
 
 # dim_Organisation logs no DFM run and commits once at its end, so its read bound cannot
 # be held back to a run in flight; re-reading this much before the run start covers one.
-# The same bound is used for the fhir table an inherited organisation is read from.
+# The same bound is used for every referenced fhir table.
 ORGANISATION_READ_MARGIN = timedelta(hours=1)
 
 BATCH_ROWS = 250_000
 
 
-@dataclass(frozen=True)
-class OrganisationKey:
-    """One organisation reference column and the dw-key it fills.
+def _single_primary_key(via: "DWKeysConfig") -> str:
+    if len(via.primary_keys) != 1:
+        raise ValueError(f"{via.table}: reference only a table with a one-column primary key")
+    return via.primary_keys[0]
 
-    With ``via`` the column references that table's primary key, and the key is that
-    table's ``dw_ek_Organisation``.
-    """
+
+@dataclass(frozen=True)
+class PatientSource:
+    """The patient reference column, on the row itself or, with ``via``, on the row of that
+    keyed table whose primary key the row's ``reference_column`` holds."""
 
     column: str
-    role: str | None = None
+    reference_column: str | None = None
     via: "DWKeysConfig | None" = None
 
     def __post_init__(self) -> None:
-        if self.via is not None and [o.key_column for o in self.via.organisations] != [
-            "dw_ek_Organisation"
-        ]:
+        if (self.reference_column is None) != (self.via is None):
+            raise ValueError(f"{self.column}: reference_column and via must be set together")
+        if self.via is not None:
+            _single_primary_key(self.via)
+
+
+@dataclass(frozen=True)
+class TimeSource:
+    """One column the row's time can come from.
+
+    With ``via`` the column is on the row of that keyed table whose primary key the row's
+    ``reference_column`` holds. A text column holds the raw FHIR dateTime.
+    """
+
+    column: str
+    is_text: bool = False
+    reference_column: str | None = None
+    via: "DWKeysConfig | None" = None
+
+    def __post_init__(self) -> None:
+        if (self.reference_column is None) != (self.via is None):
+            raise ValueError(f"{self.column}: reference_column and via must be set together")
+        if self.via is not None:
+            _single_primary_key(self.via)
+
+    @property
+    def label(self) -> str:
+        return f"{self.via.table}.{self.column}" if self.via is not None else self.column
+
+
+@dataclass(frozen=True)
+class OrganisationSource:
+    """One organisation reference column.
+
+    With ``via`` the column references that table's primary key, and the organisation is
+    that table's ``dw_ek_Organisation``.
+    """
+
+    column: str
+    via: "DWKeysConfig | None" = None
+
+    def __post_init__(self) -> None:
+        if self.via is None:
+            return
+        _single_primary_key(self.via)
+        if [o.key_column for o in self.via.organisations] != ["dw_ek_Organisation"]:
             raise ValueError(f"{self.via.table}: inherit only from a single dw_ek_Organisation")
+
+    @property
+    def label(self) -> str:
+        return f"fhir.{self.via.table}" if self.via is not None else "dim.Organisation"
+
+
+@dataclass(frozen=True)
+class OrganisationKey:
+    """One organisation dw-key, filled from the first of its sources that has one."""
+
+    sources: tuple[OrganisationSource, ...]
+    role: str | None = None
+
+    def __post_init__(self) -> None:
+        if not self.sources:
+            raise ValueError(f"{self.key_column}: needs at least one source")
 
     @property
     def key_column(self) -> str:
@@ -75,18 +144,17 @@ class DWKeysConfig:
 
     asset_suffix: str
     table: str
-    primary_key: str
+    # Batches run over ranges of the first column.
+    primary_keys: tuple[str, ...]
     organisations: tuple[OrganisationKey, ...]
-    patient_column: str | None = None
-    time_column: str | None = None
-    # The time column holds the raw FHIR dateTime text; the lookup reads its clock time.
-    time_column_is_text: bool = False
+    patient: PatientSource | None = None
+    times: tuple[TimeSource, ...] = ()
 
     def __post_init__(self) -> None:
-        if (self.patient_column is None) != (self.time_column is None):
-            raise ValueError(f"{self.table}: patient_column and time_column must be set together")
-        if self.time_column_is_text and self.time_column is None:
-            raise ValueError(f"{self.table}: time_column_is_text needs a time_column")
+        if not self.primary_keys:
+            raise ValueError(f"{self.table}: needs a primary key")
+        if (self.patient is None) != (not self.times):
+            raise ValueError(f"{self.table}: patient and times must be set together")
         if not self.organisations:
             raise ValueError(f"{self.table}: needs at least one organisation column")
         if len(self.organisations) > 1 and not all(o.role for o in self.organisations):
@@ -96,7 +164,7 @@ class DWKeysConfig:
 
     @property
     def has_borger(self) -> bool:
-        return self.patient_column is not None
+        return self.patient is not None
 
     @property
     def asset_name(self) -> str:
@@ -114,54 +182,126 @@ class DWKeysConfig:
     def checkpoint_organisation(self) -> str:
         return f"{self.table}_DWKeys_Organisation"
 
+    @property
+    def references(self) -> tuple[tuple[str, "DWKeysConfig"], ...]:
+        """Distinct (reference column, keyed table) pairs a patient, time or organisation is read
+        through."""
+        pairs: dict[tuple[str, str], tuple[str, DWKeysConfig]] = {}
+        patient = self.patient
+        if patient is not None and patient.via is not None and patient.reference_column is not None:
+            pairs[(patient.reference_column, patient.via.table)] = (
+                patient.reference_column,
+                patient.via,
+            )
+        for time in self.times:
+            if time.via is not None and time.reference_column is not None:
+                pairs.setdefault(
+                    (time.reference_column, time.via.table), (time.reference_column, time.via)
+                )
+        for organisation in self.organisations:
+            for source in organisation.sources:
+                if source.via is not None:
+                    pairs.setdefault((source.column, source.via.table), (source.column, source.via))
+        return tuple(pairs.values())
+
+    @property
+    def dimension_organisation_columns(self) -> tuple[str, ...]:
+        """Distinct columns looked up in dim.Organisation."""
+        columns = [s.column for o in self.organisations for s in o.sources if s.via is None]
+        return tuple(dict.fromkeys(columns))
+
 
 def key_columns(cfg: DWKeysConfig) -> list[str]:
     columns = ["dw_ek_Borger", "dw_sk_Borger"] if cfg.has_borger else []
     return [*columns, *(o.key_column for o in cfg.organisations)]
 
 
+def written_columns(cfg: DWKeysConfig) -> list[str]:
+    """The key columns and, on a table with borger keys, ``populationsansvar``."""
+    return [*key_columns(cfg), *([POPULATIONSANSVAR] if cfg.has_borger else [])]
+
+
 def key_sources(cfg: DWKeysConfig) -> dict[str, str]:
     """Per key column, where a -1 comes from."""
     sources = (
-        {"dw_ek_Borger": "dim.Borger", "dw_sk_Borger": "dim.Borger, or no time"}
+        {
+            "dw_ek_Borger": "dim.Borger",
+            "dw_sk_Borger": f"dim.Borger, or no time in {', '.join(t.label for t in cfg.times)}",
+        }
         if cfg.has_borger
         else {}
     )
     for organisation in cfg.organisations:
-        via = organisation.via
-        sources[organisation.key_column] = (
-            f"fhir.{via.table}" if via is not None else "dim.Organisation"
-        )
+        sources[organisation.key_column] = ", ".join(s.label for s in organisation.sources)
     return sources
 
 
-def time_sql(cfg: DWKeysConfig, alias: str = "f") -> str:
-    """The row's time as DATETIME2(0); NULL when absent or unparseable.
+def time_value(column: str, *, is_text: bool) -> str:
+    """``column`` as DATETIME2(0); NULL when absent, empty or unparseable.
 
     A text column is read as the clock time it carries, as the EpisodeOfCare period
     columns are loaded: any offset is dropped, not converted, and YYYY / YYYY-MM padded.
     """
-    column = f"{alias}.[{cfg.time_column}]"
-    if not cfg.time_column_is_text:
+    if not is_text:
         return column
+    value = f"NULLIF({column}, N'')"
     return (
-        f"CASE WHEN {column} LIKE N'[0-9][0-9][0-9][0-9]' "
-        f"THEN TRY_CONVERT(DATETIME2(0), {column} + N'-01-01', 120) "
-        f"WHEN {column} LIKE N'[0-9][0-9][0-9][0-9]-[0-9][0-9]' "
-        f"THEN TRY_CONVERT(DATETIME2(0), {column} + N'-01', 120) "
-        f"ELSE TRY_CONVERT(DATETIME2(0), REPLACE(LEFT({column}, 19), N'T', N' '), 120) END"
+        f"CASE WHEN {value} LIKE N'[0-9][0-9][0-9][0-9]' "
+        f"THEN TRY_CONVERT(DATETIME2(0), {value} + N'-01-01', 120) "
+        f"WHEN {value} LIKE N'[0-9][0-9][0-9][0-9]-[0-9][0-9]' "
+        f"THEN TRY_CONVERT(DATETIME2(0), {value} + N'-01', 120) "
+        f"ELSE TRY_CONVERT(DATETIME2(0), REPLACE(LEFT({value}, 19), N'T', N' '), 120) END"
     )
+
+
+def _time_columns(cfg: DWKeysConfig, alias: str) -> tuple[list[str], list[str]]:
+    """(raw column per time source, OUTER APPLY blocks reading the referenced rows)."""
+    columns = []
+    applies = []
+    for i, time in enumerate(cfg.times):
+        if time.via is None:
+            columns.append(f"{alias}.[{time.column}]")
+            continue
+        applies.append(
+            f"""OUTER APPLY (
+            SELECT v.[{time.column}] AS t
+            FROM [fhir].[{time.via.table}] AS v
+            WHERE v.[{_single_primary_key(time.via)}] = {alias}.[{time.reference_column}]
+        ) AS time_{i}"""
+        )
+        columns.append(f"time_{i}.t")
+    return columns, applies
+
+
+def row_time_sql(cfg: DWKeysConfig, alias: str = "f") -> tuple[str, list[str]]:
+    """(the row's time as DATETIME2(0), OUTER APPLY blocks it reads from) for the row ``alias``."""
+    columns, applies = _time_columns(cfg, alias)
+    times = ", ".join(
+        time_value(c, is_text=t.is_text) for c, t in zip(columns, cfg.times, strict=True)
+    )
+    return (f"COALESCE({times})" if len(columns) > 1 else times), applies
 
 
 def lookup_sql(cfg: DWKeysConfig, alias: str = "f") -> tuple[str, str]:
     """(SELECT list producing the key columns, OUTER APPLY blocks) for the row ``alias``."""
     expressions = []
     applies = []
-    if cfg.has_borger:
-        patient = f"{alias}.[{cfg.patient_column}]"
+    if cfg.patient is not None:
+        patient = f"{alias}.[{cfg.patient.column}]"
+        if cfg.patient.via is not None:
+            applies.append(
+                f"""OUTER APPLY (
+            SELECT v.[{cfg.patient.column}] AS patient_id
+            FROM [fhir].[{cfg.patient.via.table}] AS v
+            WHERE v.[{_single_primary_key(cfg.patient.via)}] = {alias}.[{cfg.patient.reference_column}]
+        ) AS patient"""
+            )
+            patient = "patient.patient_id"
+        row_time, time_applies = row_time_sql(cfg, alias)
         expressions += [
             f"COALESCE(borger_entity.dw_ek_Borger, {UNKNOWN}) AS dw_ek_Borger",
             f"COALESCE(borger_version.dw_sk_Borger, {UNKNOWN}) AS dw_sk_Borger",
+            f"borger_version.populationsansvar AS {POPULATIONSANSVAR}",
         ]
         applies += [
             f"""OUTER APPLY (
@@ -170,9 +310,10 @@ def lookup_sql(cfg: DWKeysConfig, alias: str = "f") -> tuple[str, str]:
                 WHERE d.fhir_Patient_id = {patient}
                 ORDER BY d.dw_is_deleted, d.dw_valid_from DESC
             ) AS borger_entity""",
-            f"CROSS APPLY (SELECT {time_sql(cfg, alias)} AS t) AS row_time",
+            *time_applies,
+            f"CROSS APPLY (SELECT {row_time} AS t) AS row_time",
             f"""OUTER APPLY (
-                SELECT TOP (1) d.dw_sk_Borger
+                SELECT TOP (1) d.dw_sk_Borger, d.populationsansvar
                 FROM [dim].[Borger] AS d
                 WHERE d.fhir_Patient_id = {patient}
                   AND d.dw_is_deleted = 0
@@ -182,96 +323,133 @@ def lookup_sql(cfg: DWKeysConfig, alias: str = "f") -> tuple[str, str]:
             ) AS borger_version""",
         ]
     for organisation in cfg.organisations:
-        expressions.append(
-            f"COALESCE({organisation.alias}.dw_ek_Organisation, {UNKNOWN}) "
-            f"AS {organisation.key_column}"
-        )
-        via = organisation.via
-        if via is not None:
+        found = []
+        for j, source in enumerate(organisation.sources):
+            source_alias = f"{organisation.alias}_{j}"
+            found.append(f"NULLIF({source_alias}.dw_ek_Organisation, {UNKNOWN})")
+            if source.via is not None:
+                applies.append(
+                    f"""OUTER APPLY (
+            SELECT v.dw_ek_Organisation
+            FROM [fhir].[{source.via.table}] AS v
+            WHERE v.[{_single_primary_key(source.via)}] = {alias}.[{source.column}]
+        ) AS {source_alias}"""
+                )
+                continue
             applies.append(
                 f"""OUTER APPLY (
-            SELECT v.dw_ek_Organisation
-            FROM [fhir].[{via.table}] AS v
-            WHERE v.[{via.primary_key}] = {alias}.[{organisation.column}]
-        ) AS {organisation.alias}"""
-            )
-            continue
-        applies.append(
-            f"""OUTER APPLY (
             SELECT TOP (1) o.dw_ek_Organisation
             FROM [dim].[Organisation] AS o
-            WHERE o.fhir_Organization_id = {alias}.[{organisation.column}]
+            WHERE o.fhir_Organization_id = {alias}.[{source.column}]
             ORDER BY o.dw_is_deleted, o.dw_ek_Organisation DESC
-        ) AS {organisation.alias}"""
-        )
+        ) AS {source_alias}"""
+            )
+        expressions.append(f"COALESCE({', '.join(found)}, {UNKNOWN}) AS {organisation.key_column}")
     return ",\n            ".join(expressions), "\n        ".join(applies)
 
 
 def candidates_table_sql(cfg: DWKeysConfig) -> str:
-    """Create an empty ``#candidates`` with the table's primary-key column.
+    """Create an empty ``#candidates`` with the table's primary-key columns.
 
     Run without parameters: a temp table created inside a parameterised batch (executed
     via sp_executesql) is dropped when that batch ends.
     """
-    pk = f"[{cfg.primary_key}]"
     return f"""
         SET NOCOUNT ON;
         DROP TABLE IF EXISTS #candidates;
-        SELECT TOP (0) f.{pk} INTO #candidates FROM [fhir].[{cfg.table}] AS f;
-        CREATE UNIQUE CLUSTERED INDEX [IX_candidates] ON #candidates ({pk});
+        SELECT TOP (0) {_pk_list(cfg, "f")} INTO #candidates FROM [fhir].[{cfg.table}] AS f;
+        CREATE UNIQUE CLUSTERED INDEX [IX_candidates] ON #candidates ({_pk_list(cfg)});
     """
 
 
-def candidates_sql(cfg: DWKeysConfig) -> str:
-    """Fill ``#candidates`` with the primary keys of rows to re-evaluate; SELECT the count.
+def _pk_list(cfg: DWKeysConfig, alias: str | None = None) -> str:
+    prefix = f"{alias}." if alias else ""
+    return ", ".join(f"{prefix}[{c}]" for c in cfg.primary_keys)
 
-    Parameters, in order: the fhir checkpoint, then the borger checkpoint (only when the
-    table carries borger keys), then the organisation checkpoint once per organisation
-    column. An inherited organisation follows the rows of the table it is read from, whose
-    ``dw_timestamp_update`` moves when SoF re-merges the row or its own key changes, so a
-    full load of that table makes every referencing row a candidate. ``>=``, not ``>``: the
-    fhir and dim.Borger timestamps and the run start are rounded to whole seconds, so a write
-    in the checkpoint's second carries the checkpoint's value.
+
+def _pk_join(cfg: DWKeysConfig, left: str, right: str) -> str:
+    return " AND ".join(f"{left}.[{c}] = {right}.[{c}]" for c in cfg.primary_keys)
+
+
+def candidates_sql(cfg: DWKeysConfig) -> tuple[str, list[str]]:
+    """(SQL filling ``#candidates`` with the rows to re-evaluate and SELECTing the count,
+    the checkpoint bound to each ``?`` in order).
+
+    One part per change source: the fhir row itself, its borger in dim.Borger (only when
+    the table carries borger keys), each column looked up in dim.Organisation, and each
+    referenced keyed table a patient, time or organisation is read from. A referenced row's
+    ``dw_timestamp_update`` moves when SoF re-merges it or its own key changes, so a full
+    load of that table makes every referencing row a candidate. ``>=``, not ``>``: the fhir
+    and dim.Borger timestamps and the run start are rounded to whole seconds, so a write in
+    the checkpoint's second carries the checkpoint's value.
     """
     table = f"[fhir].[{cfg.table}]"
-    pk = f"[{cfg.primary_key}]"
-    parts = [f"SELECT f.{pk} FROM {table} AS f WHERE f.dw_timestamp_update >= ?"]
-    if cfg.has_borger:
-        parts.append(
-            f"""SELECT f.{pk} FROM {table} AS f
-            WHERE f.[{cfg.patient_column}] IN (
-                SELECT d.fhir_Patient_id FROM [dim].[Borger] AS d
-                WHERE d.dw_timestamp_update >= ?
+    pk = _pk_list(cfg, "f")
+    parts = [
+        (
+            f"SELECT {pk} FROM {table} AS f WHERE f.dw_timestamp_update >= ?",
+            cfg.checkpoint_fhir,
+        )
+    ]
+    if cfg.patient is not None:
+        changed_patients = """SELECT d.fhir_Patient_id FROM [dim].[Borger] AS d
+                WHERE d.dw_timestamp_update >= ?"""
+        via = cfg.patient.via
+        if via is None:
+            borger_filter = (
+                f"f.[{cfg.patient.column}] IN (\n                {changed_patients}\n            )"
+            )
+        else:
+            borger_filter = f"""f.[{cfg.patient.reference_column}] IN (
+                SELECT v.[{_single_primary_key(via)}] FROM [fhir].[{via.table}] AS v
+                WHERE v.[{cfg.patient.column}] IN (
+                {changed_patients}
+                )
             )"""
-        )
-    for organisation in cfg.organisations:
-        via = organisation.via
-        source = (
-            f"SELECT v.[{via.primary_key}] FROM [fhir].[{via.table}] AS v"
-            if via is not None
-            else "SELECT o.fhir_Organization_id FROM [dim].[Organisation] AS o"
-        )
-        source_alias = "v" if via is not None else "o"
         parts.append(
-            f"""SELECT f.{pk} FROM {table} AS f
-        WHERE f.[{organisation.column}] IN (
-            {source}
-            WHERE {source_alias}.dw_timestamp_update >= ?
-        )"""
+            (
+                f"""SELECT {pk} FROM {table} AS f
+            WHERE {borger_filter}""",
+                cfg.checkpoint_borger,
+            )
         )
-    union = "\n        UNION\n        ".join(parts)
-    return f"""
+    for column in cfg.dimension_organisation_columns:
+        parts.append(
+            (
+                f"""SELECT {pk} FROM {table} AS f
+        WHERE f.[{column}] IN (
+            SELECT o.fhir_Organization_id FROM [dim].[Organisation] AS o
+            WHERE o.dw_timestamp_update >= ?
+        )""",
+                cfg.checkpoint_organisation,
+            )
+        )
+    for column, via in cfg.references:
+        parts.append(
+            (
+                f"""SELECT {pk} FROM {table} AS f
+        WHERE f.[{column}] IN (
+            SELECT v.[{_single_primary_key(via)}] FROM [fhir].[{via.table}] AS v
+            WHERE v.dw_timestamp_update >= ?
+        )""",
+                cfg.checkpoint_organisation,
+            )
+        )
+    union = "\n        UNION\n        ".join(sql for sql, _ in parts)
+    sql = f"""
         SET NOCOUNT ON;
-        INSERT INTO #candidates ({pk})
+        INSERT INTO #candidates ({_pk_list(cfg)})
         {union};
         SELECT COUNT_BIG(*) FROM #candidates;
     """
+    return sql, [checkpoint for _, checkpoint in parts]
 
 
 def batch_bound_sql(cfg: DWKeysConfig, *, from_candidates: bool) -> str:
-    """Upper primary key of the next batch after ``?``; NULL when nothing is left."""
+    """Upper bound on the first primary-key column of the next batch after ``?``; NULL when
+    nothing is left."""
     source = "#candidates" if from_candidates else f"[fhir].[{cfg.table}]"
-    pk = f"[{cfg.primary_key}]"
+    pk = f"[{cfg.primary_keys[0]}]"
     return f"""
         SELECT MAX(b.{pk}) FROM (
             SELECT TOP ({BATCH_ROWS}) s.{pk} FROM {source} AS s
@@ -281,29 +459,46 @@ def batch_bound_sql(cfg: DWKeysConfig, *, from_candidates: bool) -> str:
     """
 
 
+def computed_apply_sql(cfg: DWKeysConfig, alias: str = "f") -> str:
+    """``CROSS APPLY (...) AS computed``: the lookup's result for the row ``alias``."""
+    expressions, applies = lookup_sql(cfg, alias)
+    return f"""CROSS APPLY (
+            SELECT {expressions}
+            FROM (SELECT 1 AS x) AS e
+            {applies}
+        ) AS computed"""
+
+
+def differs_sql(cfg: DWKeysConfig, alias: str = "f") -> dict[str, str]:
+    """Per written column, the predicate that the row ``alias`` differs from ``computed``."""
+    differs = {c: f"{alias}.[{c}] <> computed.[{c}]" for c in key_columns(cfg)}
+    if cfg.has_borger:
+        # NULL-safe: populationsansvar is NULL without a version.
+        differs[POPULATIONSANSVAR] = (
+            f"NOT EXISTS (SELECT {alias}.[{POPULATIONSANSVAR}] "
+            f"INTERSECT SELECT computed.[{POPULATIONSANSVAR}])"
+        )
+    return differs
+
+
 def update_sql(cfg: DWKeysConfig, *, from_candidates: bool) -> str:
-    """UPDATE one batch ``(lower, upper]`` and SELECT the number of rows written.
+    """UPDATE one batch ``(lower, upper]`` of the first primary-key column and SELECT the
+    number of rows written.
 
     Parameters, in order: lower (twice, NULL for the first batch) and upper.
     """
-    pk = f"[{cfg.primary_key}]"
-    expressions, applies = lookup_sql(cfg, "f")
-    keys = key_columns(cfg)
-    assignments = ",\n            ".join(f"f.[{c}] = computed.[{c}]" for c in keys)
-    changed = "\n           OR ".join(f"f.[{c}] <> computed.[{c}]" for c in keys)
-    join = f"JOIN #candidates AS k ON k.{pk} = f.{pk}" if from_candidates else ""
+    pk = f"[{cfg.primary_keys[0]}]"
+    assignments = ",\n            ".join(f"f.[{c}] = computed.[{c}]" for c in written_columns(cfg))
+    changed = "\n           OR ".join(differs_sql(cfg, "f").values())
+    join = f"JOIN #candidates AS k ON {_pk_join(cfg, 'k', 'f')}" if from_candidates else ""
     return f"""
         SET NOCOUNT ON;
         UPDATE f
         SET {assignments},
-            f.dw_timestamp_update = CAST(SYSDATETIME() AS datetime2(0))
+            f.dw_timestamp_update = {WRITE_TIMESTAMP_UTC}
         FROM [fhir].[{cfg.table}] AS f
         {join}
-        CROSS APPLY (
-            SELECT {expressions}
-            FROM (SELECT 1 AS x) AS e
-            {applies}
-        ) AS computed
+        {computed_apply_sql(cfg, "f")}
         WHERE (? IS NULL OR f.{pk} > ?)
           AND f.{pk} <= ?
           AND ({changed});
@@ -314,22 +509,31 @@ def update_sql(cfg: DWKeysConfig, *, from_candidates: bool) -> str:
 def distribution_sql(cfg: DWKeysConfig, *, from_candidates: bool) -> str:
     """Per key: rows with a found key and with -1, in the table or its candidates.
 
-    For a text time column also the rows whose time is present but unparseable.
+    On a table with borger keys also the rows with a version but no ``populationsansvar``.
+    Per text time source also the rows whose time is present but unparseable, as
+    ``time_unparseable_<source>``.
     """
-    pk = f"[{cfg.primary_key}]"
     parts = []
     for c in key_columns(cfg):
         parts += [
             f"COALESCE(SUM(CASE WHEN f.[{c}] > 0 THEN 1 ELSE 0 END), 0) AS [{c}_found]",
             f"COALESCE(SUM(CASE WHEN f.[{c}] = {UNKNOWN} THEN 1 ELSE 0 END), 0) AS [{c}_minus1]",
         ]
-    if cfg.time_column_is_text:
+    if cfg.has_borger:
         parts.append(
-            f"COALESCE(SUM(CASE WHEN f.[{cfg.time_column}] IS NOT NULL "
-            f"AND ({time_sql(cfg)}) IS NULL THEN 1 ELSE 0 END), 0) AS [time_unparseable]"
+            f"COALESCE(SUM(CASE WHEN f.[dw_sk_Borger] > 0 AND f.[{POPULATIONSANSVAR}] IS NULL "
+            f"THEN 1 ELSE 0 END), 0) AS [{POPULATIONSANSVAR}_null_with_version]"
         )
-    join = f"JOIN #candidates AS k ON k.{pk} = f.{pk}" if from_candidates else ""
-    return f"SELECT {', '.join(parts)} FROM [fhir].[{cfg.table}] AS f {join}"
+    columns, applies = _time_columns(cfg, "f")
+    for column, time in zip(columns, cfg.times, strict=True):
+        if time.is_text:
+            parts.append(
+                f"COALESCE(SUM(CASE WHEN NULLIF({column}, N'') IS NOT NULL "
+                f"AND ({time_value(column, is_text=True)}) IS NULL THEN 1 ELSE 0 END), 0) "
+                f"AS [time_unparseable_{time.label}]"
+            )
+    join = f"JOIN #candidates AS k ON {_pk_join(cfg, 'k', 'f')}" if from_candidates else ""
+    return f"SELECT {', '.join(parts)} FROM [fhir].[{cfg.table}] AS f {join} {' '.join(applies)}"
 
 
 def fhir_watermark_sql(cfg: DWKeysConfig) -> str:
@@ -378,13 +582,10 @@ def run_dw_keys(
     """
     candidates: int | None = None
     if not full:
-        params = [checkpoints[cfg.checkpoint_fhir]]
-        if cfg.has_borger:
-            params.append(checkpoints[cfg.checkpoint_borger])
-        params += [checkpoints[cfg.checkpoint_organisation]] * len(cfg.organisations)
+        sql, bound_checkpoints = candidates_sql(cfg)
         cursor.execute(candidates_table_sql(cfg))
         conn.commit()
-        cursor.execute(candidates_sql(cfg), params)
+        cursor.execute(sql, [checkpoints[name] for name in bound_checkpoints])
         candidates = int(cursor.fetchone()[0])
         conn.commit()
         log.info("%s: %d candidate rows", cfg.table, candidates)
@@ -422,13 +623,15 @@ def run_dw_keys(
                 cfg.table,
                 ", ".join(f"{c}={n} ({sources[c]})" for c, n in unknown.items()),
             )
-        if distribution.get("time_unparseable"):
-            log.warning(
-                "%s: %d rows evaluated with a %s that cannot be parsed",
-                cfg.table,
-                distribution["time_unparseable"],
-                cfg.time_column,
-            )
+        for time in cfg.times:
+            unparseable = distribution.get(f"time_unparseable_{time.label}")
+            if unparseable:
+                log.warning(
+                    "%s: %d rows evaluated with a %s that cannot be parsed",
+                    cfg.table,
+                    unparseable,
+                    time.label,
+                )
 
     cursor.execute(fhir_watermark_sql(cfg))
     row = cursor.fetchone()

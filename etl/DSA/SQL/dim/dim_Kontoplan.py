@@ -18,6 +18,7 @@ from core.dfm_config import RunModeConfig
 from core.dfm_manager import DfmManager
 from core.resources import MSSQLResource
 from dagster import AssetExecutionContext, AssetKey, MaterializeResult, asset
+from utils.sql.write_timestamp import WRITE_TIMESTAMP_UTC
 
 
 @asset(
@@ -149,7 +150,7 @@ def dim_Kontoplan(
                 )
 
                 cursor.execute(
-                    """
+                    f"""
                 MERGE [dim].[Kontoplan] AS tgt
                 USING #Kontoplan_Attributes AS src
                 ON tgt.dw_ek_Kontoplan = src.dw_ek_Kontoplan
@@ -175,7 +176,7 @@ def dim_Kontoplan(
                         tgt.tekst_d1 = src.tekst_d1,
                         tgt.omkostningsstednummer = src.omkostningsstednummer,
                         tgt.omkostningssted_niveau = src.omkostningssted_niveau,
-                        tgt.dw_timestamp_update = CAST(SYSDATETIME() AS datetime2(0))
+                        tgt.dw_timestamp_update = {WRITE_TIMESTAMP_UTC}
 
                 WHEN NOT MATCHED BY TARGET THEN
                     INSERT (
@@ -199,7 +200,7 @@ def dim_Kontoplan(
                         src.tekst_g1, src.tekst_g2, src.tekst_a1, src.tekst_a2,
                         src.tekst_f1, src.tekst_f2, src.tekst_f3, src.tekst_d1,
                         src.omkostningsstednummer, src.omkostningssted_niveau,
-                        CAST(SYSDATETIME() AS datetime2(0))
+                        {WRITE_TIMESTAMP_UTC}
                     );
             """
                 )

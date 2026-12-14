@@ -18,6 +18,7 @@
 Mock cursors / fakes only -- no DB.
 """
 
+import re
 from types import SimpleNamespace
 from unittest.mock import MagicMock, patch
 
@@ -80,7 +81,7 @@ def test_fhir_server_cleanup_scopes_to_rows_predating_snapshot():
     )
 
     cursor = MagicMock()
-    # 1) cutoff (SELECT SYSDATETIME()), then 2) the Pass-1 stale COUNT for fhir.Patient.
+    # 1) cutoff (SELECT SYSUTCDATETIME()), then 2) the Pass-1 stale COUNT for fhir.Patient.
     cursor.fetchone.side_effect = [("2026-07-02 12:00:00",), (0,), (0,)]
     staging = _make_resource(cursor)
     ctx = dg.build_asset_context(
@@ -94,7 +95,7 @@ def test_fhir_server_cleanup_scopes_to_rows_predating_snapshot():
 
     calls = [str(c.args[0]) for c in cursor.execute.call_args_list if c.args]
     # The cutoff is captured BEFORE the server snapshot (staging).
-    assert calls[0] == "SELECT SYSDATETIME()"
+    assert calls[0] == "SELECT SYSUTCDATETIME()"
     sql = "\n".join(calls)
     # Stale predicate now excludes rows inserted after the snapshot (race with a
     # concurrent SoF projection), while still including legacy NULL-timestamp rows.
@@ -700,7 +701,7 @@ def test_uniqueness_explicit_none_enforces_strict_all_rows():
     assert outcome.extra["active_only"] is False
 
 
-# --- v1 coverage: non-DFM FHIR subjects are detection-only (no replay wiring) -----
+# --- replay wiring --------------------------------------------------------------
 
 
 def test_every_replayspec_entity_has_dfm_replay_assets():
@@ -713,36 +714,21 @@ def test_every_replayspec_entity_has_dfm_replay_assets():
     assert entities <= set(_DFM_ASSETS), entities - set(_DFM_ASSETS)
 
 
-def test_non_dfm_subjects_have_no_replay_wiring():
-    from dqa.config.fhir_subjects import _NON_DFM_SUBJECTS
+def test_capture_replay_matches_the_subjects_replay_filter_column():
+    """Every capture_replay check sits on a subject whose ReplaySpec.filter_column is
+    the check's source_key."""
+    from dqa.config.fhir_subjects import FHIR_SUBJECTS
 
-    assert {s.name for s in _NON_DFM_SUBJECTS} == {
-        "fhir_observation",
-        "fhir_careplan",
-        "fhir_careplan_activity",
-        "fhir_patient_address",
-        "fhir_questionnaire",
-        "fhir_questionnaire_response",
-    }
-    for s in _NON_DFM_SUBJECTS:
-        # Not DFM-migrated: no ids-mode replay pipeline -> nothing may feed the
-        # remediation queue for these subjects.
-        assert s.replay is None, s.name
-        for spec in s.checks:
-            assert not spec.params.get("capture_replay"), s.name
-            # No arc.* archives for these resources either.
-            assert spec.check_type not in (
-                "archive_fhir_reconciliation",
-                "source_archive_reconciliation",
-            ), s.name
-
-
-def test_non_dfm_subjects_are_registered():
-    from dqa.config import ALL_SUBJECTS
-    from dqa.config.fhir_subjects import _NON_DFM_SUBJECTS
-
-    registered = {s.name for s in ALL_SUBJECTS}
-    assert {s.name for s in _NON_DFM_SUBJECTS} <= registered
+    capturing = [
+        (s, spec)
+        for s in FHIR_SUBJECTS
+        for spec in s.checks
+        if spec.check_type == "archive_fhir_reconciliation" and spec.params.get("capture_replay")
+    ]
+    assert capturing, "no capture_replay check found: the scan is broken"
+    for s, spec in capturing:
+        assert s.replay is not None, s.name
+        assert spec.params["source_key"] == s.replay.filter_column, s.name
 
 
 def test_careplan_server_reconciliation_scopes_to_live_rows():
@@ -799,10 +785,9 @@ def test_cleanup_entities_cover_all_is_deleted_tables():
         f"fhir.* tables carry dw_is_deleted but no cleanup entity targets them: "
         f"{sorted(with_flag - covered)}"
     )
-    assert covered - with_flag == set(), (
-        f"cleanup targets tables that have no dw_is_deleted column: "
-        f"{sorted(covered - with_flag)}"
-    )
+    assert (
+        covered - with_flag == set()
+    ), f"cleanup targets tables that have no dw_is_deleted column: {sorted(covered - with_flag)}"
 
     # Every target keys on a resource id and the uniform flag column.
     for entity, spec in _ENTITIES.items():
@@ -840,12 +825,13 @@ def test_org_location_server_recon_now_fixable():
 
 
 def _business_weekday_of(start_dt):
-    from dqa.sensors import _TZ, _business_date
+    from dqa.sensors import _business_date
+    from utils.business_time import DW_TIMEZONE
 
     ctx = MagicMock()
     ctx.dagster_run.run_id = "run-1"
     ctx.instance.get_run_record_by_id.return_value = SimpleNamespace(
-        start_time=start_dt.replace(tzinfo=_TZ).timestamp()
+        start_time=start_dt.replace(tzinfo=DW_TIMEZONE).timestamp()
     )
     return _business_date(ctx).weekday()
 
@@ -882,74 +868,67 @@ def test_arc_sensor_spec_is_weekly_only():
     }
 
 
-# --- arc replay: ids-mode re-extract for source_archive_reconciliation gaps ---------------
+# --- arc remediation: replay and soft-delete of source_archive_reconciliation gaps ------
 
 
-def test_arc_subjects_replay_wiring_excludes_location():
+def test_arc_replay_assets_are_an_ext_asset_and_the_archive_merged_from_it():
+    """A wrong replay asset name only fails the day an operator runs dqa_arc_remediation."""
+    from definitions import defs
+    from dqa.config import ALL_SUBJECTS
+
+    graph = defs.resolve_asset_graph()
+    replays = [s.replay for s in ALL_SUBJECTS if s.replay is not None and s.replay.ext_asset]
+    assert replays, "no arc subject declares replay assets -- scanner is broken"
+    for rp in replays:
+        ext_key = dg.AssetKey(rp.ext_asset)
+        arc_key = dg.AssetKey(rp.arc_asset)
+        assert graph.has(ext_key) and graph.has(arc_key), rp.entity
+        assert ext_key in graph.get(arc_key).parent_keys, rp.entity
+
+
+def test_arc_remediation_composite_keys_match_the_queue_form():
+    """Location's (OBJECT_ID, PERIOD_START): the source lookup normalizes the Oracle
+    NUMBER and stringifies the DATE exactly as the check queued them, filters on the
+    first column only, and the soft-delete matches BOTH columns."""
+    import datetime as dt
+
     from dqa.config.arc_subjects import ARC_SUBJECTS
+    from dqa.remediation.arc_remediation import _in_source, _soft_delete
+    from dqa.remediation.capture import join_arc_key
 
-    by_name = {s.name: s for s in ARC_SUBJECTS}
-    # Delta single-merge-key entities get a ReplaySpec + capture; the check's
-    # capture also requires n == 1 key column at runtime.
-    for name, key in (
-        ("arc_ifdb_encounter", "OBJECT_ID"),
-        ("arc_ifdb_episode_of_care", "OBJECT_ID"),
-        ("arc_ifdb_patient", "PATIENT_ID"),
-    ):
-        s = by_name[name]
-        assert s.replay is not None and s.replay.entity == name, name
-        assert s.replay.filter_column == key, name
-        assert s.checks[0].params.get("capture_replay") is True, name
-    # Full-load composite-key Location: NO replay (its archive merge runs
-    # NOT-MATCHED-BY-SOURCE delete detection -- a partial ids ext would
-    # mass-soft-delete) and NO capture.
-    loc = by_name["arc_ifdb_location"]
-    assert loc.replay is None
-    assert "capture_replay" not in loc.checks[0].params
+    subject = next(s for s in ARC_SUBJECTS if s.name == "arc_ifdb_location")
+    params = subject.checks[0].params
+    queued = [join_arc_key(["100014109707", "2026-01-02 03:04:05"]), join_arc_key(["7", "x"])]
 
+    source_cursor = MagicMock()
+    source_cursor.fetchall.return_value = [
+        (100014109707.0, dt.datetime(2026, 1, 2, 3, 4, 5)),
+        (100014109707.0, dt.datetime(2025, 5, 6, 0, 0, 0)),
+        (7.0, None),
+    ]
+    found = _in_source(source_cursor, params, queued, 1000)
+    assert queued[0] in found and queued[1] not in found
+    lookup = str(source_cursor.execute.call_args.args[0])
+    assert re.search(r"WHERE\s+OBJECT_ID\s+IN\s*\(\s*'100014109707'\s*,\s*'7'\s*\)\s*$", lookup)
 
-def test_arc_replay_entities_match_subjects():
-    from dqa.config.arc_subjects import ARC_SUBJECTS
-    from dqa.remediation.arc_replay import _ARC_DFM_ASSETS
-
-    replayable = {s.replay.entity for s in ARC_SUBJECTS if s.replay is not None}
-    assert set(_ARC_DFM_ASSETS) == replayable
-    # Ext assets carry the DFM factory naming ext_<target_table> (ext_ifdb_<base>);
-    # arc assets keep the arc_<base>_ifdb spelling.
-    for entity, (ext_asset, arc_asset) in _ARC_DFM_ASSETS.items():
-        base = entity.removeprefix("arc_ifdb_")
-        assert ext_asset == f"ext_ifdb_{base}" and arc_asset == f"arc_{base}_ifdb", entity
+    staging_cursor = MagicMock()
+    _soft_delete(staging_cursor, subject, params, [queued[0]], 1000)
+    update = str(staging_cursor.execute.call_args.args[0])
+    assert re.search(r"\(\s*'100014109707'\s*,\s*'2026-01-02 03:04:05'\s*\)", update)
+    assert re.search(r"\[OBJECT_ID\]\s*=\s*\w+\.\w+\s+AND\s+\w+\.\[PERIOD_START\]\s*=", update)
 
 
-def test_arc_replay_chunks_at_oracle_in_list_cap():
-    from dqa.remediation.arc_replay import _ORACLE_IN_LIMIT, _chunk
+@pytest.mark.parametrize(
+    ("dialect", "probe"),
+    [("oracle", "WHERE ROWNUM = 1"), ("mssql", "SELECT TOP 1 1 FROM")],
+)
+def test_arc_remediation_empty_source_probe_speaks_the_source_dialect(dialect, probe):
+    from dqa.remediation.arc_remediation import _source_is_empty
 
-    assert _ORACLE_IN_LIMIT == 1000
-    keys = [str(i) for i in range(2500)]
-    chunks = _chunk(keys)
-    assert [len(c) for c in chunks] == [1000, 1000, 500]
-    assert [k for c in chunks for k in c] == keys
-    assert _chunk([]) == []
-
-
-def test_arc_replay_recheck_resolves_and_parks_unresolvable():
-    from dqa.config.arc_subjects import ARC_SUBJECTS
-    from dqa.remediation.arc_replay import _recheck_and_resolve
-
-    subject = next(s for s in ARC_SUBJECTS if s.name == "arc_ifdb_encounter")
     cursor = MagicMock()
-    cursor.rowcount = 0
-    _recheck_and_resolve(cursor, subject, "arc_ifdb_encounter", 3)
-    sql = _all_sql(cursor)
-    # resolved iff the key now EXISTS in the archive...
-    assert "EXISTS (SELECT 1 FROM [arc].[ifdb_encounter] a" in sql
-    assert "a.[OBJECT_ID] = q.business_key" in sql
-    assert "status = 'resolved'" in sql
-    # ...still-missing keys bump attempts and park as unresolvable after N.
-    assert "still missing in arc after replay" in sql
-    assert "status = 'unresolvable'" in sql and "q.attempts >= 3" in sql
-    # Scoped to the arc entity namespace (never touches FHIR replay rows).
-    assert "replay_entity = 'arc_ifdb_encounter'" in sql
+    cursor.fetchone.return_value = None
+    assert _source_is_empty(cursor, {"source_table": "S.T", "dialect": dialect})
+    assert probe in str(cursor.execute.call_args.args[0])
 
 
 def test_capture_oracle_gaps_enqueues_under_arc_entity():
@@ -964,154 +943,15 @@ def test_capture_oracle_gaps_enqueues_under_arc_entity():
         MagicMock(),
         subject,
         resources,
-        missing_source="FROM (SELECT k0 FROM ##stg) s WHERE NOT EXISTS (...)",
+        gap_source="FROM (SELECT k0 FROM ##stg) s WHERE NOT EXISTS (...)",
         key_expr="s.k0",
-        source_table="IFDB.ENCOUNTER",
+        target="IFDB.ENCOUNTER",
     )
     sql = _all_sql(cursor)
     assert "MERGE [dqa].[RemediationQueue]" in sql
     assert "'source_archive_reconciliation'" in sql  # reference_column
     assert "'arc_ifdb_encounter'" in sql  # replay_entity namespace
     assert "'IFDB.ENCOUNTER'" in sql  # target
-
-
-# --- arc vanished cleanup: soft-delete keys gone from IFDB -------------------------
-
-
-def test_arc_vanished_cleanup_refuses_on_zero_staged_keys():
-    from dqa.remediation.arc_vanished_cleanup import (
-        ArcVanishedCleanupConfig,
-        dqa_arc_ifdb_vanished_cleanup,
-    )
-
-    cursor = MagicMock()
-    cursor.fetchone.side_effect = [("2026-07-03 12:00:00",)]  # cutoff only
-    staging = _make_resource(cursor)
-    ctx = dg.build_asset_context(
-        resources={"mssql_target_staging": staging, "ifdb_oracle": MagicMock()}
-    )
-    with patch(
-        "dqa.remediation.arc_vanished_cleanup.stage_ifdb_keys",
-        return_value=("##stg", 0),  # staging returned ZERO live keys
-    ):
-        with pytest.raises(dg.Failure):
-            dqa_arc_ifdb_vanished_cleanup(
-                ctx, ArcVanishedCleanupConfig(entity="arc_ifdb_encounter")
-            )
-    assert "UPDATE" not in _all_sql(cursor).upper()
-
-
-def test_arc_vanished_cleanup_scopes_to_rows_predating_snapshot():
-    from dqa.remediation.arc_vanished_cleanup import (
-        ArcVanishedCleanupConfig,
-        dqa_arc_ifdb_vanished_cleanup,
-    )
-
-    cursor = MagicMock()
-    # cutoff, then the vanished COUNT (0 -> nothing to do, no UPDATE).
-    cursor.fetchone.side_effect = [("2026-07-03 12:00:00",), (0,)]
-    staging = _make_resource(cursor)
-    ctx = dg.build_asset_context(
-        resources={"mssql_target_staging": staging, "ifdb_oracle": MagicMock()}
-    )
-    with patch(
-        "dqa.remediation.arc_vanished_cleanup.stage_ifdb_keys",
-        return_value=("##stg", 5),
-    ):
-        dqa_arc_ifdb_vanished_cleanup(ctx, ArcVanishedCleanupConfig(entity="arc_ifdb_encounter"))
-
-    calls = [str(c.args[0]) for c in cursor.execute.call_args_list if c.args]
-    assert calls[0] == "SELECT SYSDATETIME()"  # cutoff BEFORE staging
-    sql = "\n".join(calls)
-    # Only active rows, key gone from the staged live set, archived BEFORE the
-    # snapshot (concurrent daily-run TOCTOU guard) -- mirrors fhir_server_cleanup.
-    assert "f.[dw_is_deleted] = 0" in sql
-    assert "NOT EXISTS (SELECT 1 FROM ##stg t WHERE t.k = f.[OBJECT_ID])" in sql
-    assert "f.[dw_timestamp_insert] <= '2026-07-03 12:00:00'" in sql
-    assert "UPDATE" not in sql.upper()  # 0 vanished -> nothing soft-deleted
-
-
-def test_arc_vanished_cleanup_handles_composite_key_location():
-    """Location's composite grain (OBJECT_ID, PERIOD_START) must diff on
-    BOTH columns -- a single-column diff would collapse ~14M archived rows onto a
-    few hundred distinct OBJECT_IDs and mass-retire live period rows."""
-    from dqa.remediation.arc_vanished_cleanup import (
-        ArcVanishedCleanupConfig,
-        dqa_arc_ifdb_vanished_cleanup,
-    )
-
-    cursor = MagicMock()
-    # cutoff, then the vanished COUNT (0 -> nothing to do, no UPDATE).
-    cursor.fetchone.side_effect = [("2026-07-03 12:00:00",), (0,)]
-    staging = _make_resource(cursor)
-    ctx = dg.build_asset_context(
-        resources={"mssql_target_staging": staging, "ifdb_oracle": MagicMock()}
-    )
-    with patch(
-        "dqa.remediation.arc_vanished_cleanup.stage_ifdb_keys",
-        return_value=("##stg", 5),
-    ) as staged:
-        dqa_arc_ifdb_vanished_cleanup(ctx, ArcVanishedCleanupConfig(entity="arc_ifdb_location"))
-
-    # Both key columns are staged...
-    assert staged.call_args.args[4] == ["OBJECT_ID", "PERIOD_START"]
-    sql = _all_sql(cursor)
-    # ...and the diff matches on the FULL composite key, with NULL-guards on both.
-    assert "t.k0 = f.[OBJECT_ID] AND t.k1 = f.[PERIOD_START]" in sql
-    assert "f.[OBJECT_ID] IS NOT NULL AND f.[PERIOD_START] IS NOT NULL" in sql
-    assert "UPDATE" not in sql.upper()  # 0 vanished -> nothing soft-deleted
-
-
-def test_stage_ifdb_keys_single_column_shape_is_unchanged():
-    """Backward-compat: single-key staging keeps column name ``k`` (existing diff
-    SQL in the cleanup and any operator muscle memory depend on it)."""
-    from dqa.checks.oracle_source import stage_ifdb_keys
-
-    cur = MagicMock()
-    ora_cursor = MagicMock()
-    ora_cursor.fetchmany.side_effect = [[(123.0,), (None,)], []]
-    stage, loaded = stage_ifdb_keys(
-        MagicMock(), cur, _make_resource(ora_cursor), "IFDB.X", "OBJECT_ID"
-    )
-
-    create = str(cur.execute.call_args_list[0].args[0])
-    assert "[k] NVARCHAR(255) COLLATE DATABASE_DEFAULT NOT NULL" in create
-    assert "(k " not in create  # column is bracketed
-    # 123.0 normalized to '123'; the NULL row skipped.
-    assert cur.bulkcopy.call_args.args[1] == [("123",)]
-    assert cur.bulkcopy.call_args.kwargs["column_mappings"] == ["k"]
-    assert loaded == 1
-
-
-def test_stage_ifdb_keys_composite_normalizes_each_part():
-    """Composite staging: k0/k1 columns, NUMBER ids lose the .0 artifact, DATE
-    keys stringify to the archive's exact format, any-NULL rows are skipped."""
-    import datetime as dt
-
-    from dqa.checks.oracle_source import stage_ifdb_keys
-
-    cur = MagicMock()
-    ora_cursor = MagicMock()
-    ora_cursor.fetchmany.side_effect = [
-        [(100014109707.0, dt.datetime(2026, 1, 2, 3, 4, 5)), (7.0, None)],
-        [],
-    ]
-    stage, loaded = stage_ifdb_keys(
-        MagicMock(),
-        cur,
-        _make_resource(ora_cursor),
-        "IFDB.LOCATION",
-        ["OBJECT_ID", "PERIOD_START"],
-    )
-
-    create = str(cur.execute.call_args_list[0].args[0])
-    assert "[k0] NVARCHAR(255) COLLATE DATABASE_DEFAULT NOT NULL" in create
-    assert "[k1] NVARCHAR(255) COLLATE DATABASE_DEFAULT NOT NULL" in create
-    assert cur.bulkcopy.call_args.args[1] == [("100014109707", "2026-01-02 03:04:05")]
-    assert cur.bulkcopy.call_args.kwargs["column_mappings"] == ["k0", "k1"]
-    assert loaded == 1  # raekken med NULL PERIOD_START er skippet
-    index = str(cur.execute.call_args_list[-1].args[0])
-    assert index.endswith("(k0, k1)")
 
 
 # --- source_archive_reconciliation: source-generic (dialect / source_resource / flow-start)
@@ -1158,7 +998,7 @@ def test_source_archive_reconciliation_mssql_dialect():
     assert outcome.passed and outcome.extra["dialect"] == "mssql"
     # Flow-start read from the PARAMETERIZED DFMState row, not the IFDB one.
     fs_call = staging_cursor.execute.call_args_list[0]
-    assert fs_call.args[1] == ("dfm", "sydax_flow_start")
+    assert fs_call.args[1] == ("dfm", "dfm", "sydax_flow_start")
     # Source-side bound uses the T-SQL literal, not Oracle's TO_DATE...
     osql = str(source_cursor.execute.call_args_list[0].args[0])
     assert "CONVERT(DATETIME2, '2026-07-04 06:00:00', 120)" in osql
@@ -1181,7 +1021,7 @@ def test_source_archive_reconciliation_oracle_defaults_preserved():
     )
     assert outcome.passed and outcome.extra["dialect"] == "oracle"
     fs_call = staging_cursor.execute.call_args_list[0]
-    assert fs_call.args[1] == ("dfm", "ifdb_flow_start")
+    assert fs_call.args[1] == ("dfm", "dfm", "ifdb_flow_start")
     osql = str(source_cursor.execute.call_args_list[0].args[0])
     assert "TO_DATE('2026-07-04 06:00:00', 'YYYY-MM-DD HH24:MI:SS')" in osql
     # Oracle default normalizes *_ID key columns: 123.0 -> '123' (NUMBER artifact).
@@ -1246,6 +1086,7 @@ def test_arc_subjects_pin_ifdb_oracle_and_flow_start_state():
                 # BOM has no JOB_LOG flow-start at all, so the whole family is
                 # reconciled unbounded (checkpoints are stamped with server time).
                 "arc_bom_ifdb_aftale",
+                "arc_bom_ifdb_ressource",
                 "arc_bom_ifdb_aftaleressourcedeltager",
                 "arc_bom_ifdb_patientinfo",
                 "arc_bom_ifdb_orgenhed_sor",
@@ -1301,7 +1142,13 @@ def test_source_archive_reconciliation_commits_staging_before_capture():
         table="arc.ifdb_encounter",
         resource_key="mssql_target_staging",
         identity_column="OBJECT_ID",
-        replay=ReplaySpec("OBJECT_ID", "arc_ifdb_encounter", "OBJECT_ID"),
+        replay=ReplaySpec(
+            "OBJECT_ID",
+            "arc_ifdb_encounter",
+            "OBJECT_ID",
+            ext_asset="ext_ifdb_encounter",
+            arc_asset="arc_encounter_ifdb",
+        ),
     )
     spec = CheckSpecification(
         "source_archive_reconciliation",
@@ -1311,7 +1158,7 @@ def test_source_archive_reconciliation_commits_staging_before_capture():
             "source_table": "IFDB.ENCOUNTER",
             "key_columns": ["OBJECT_ID"],
             "deleted_column": "dw_is_deleted",
-            "capture_replay": True,
+            "capture_remediation": True,
         },
     )
     commits_when_captured = []
@@ -1328,21 +1175,17 @@ def test_source_archive_reconciliation_commits_staging_before_capture():
     assert not outcome.passed and outcome.extra["missing_in_arc"] == 5
 
 
-def test_arc_replay_desired_config_passes_run_mode_validation():
+def test_arc_replay_ids_config_passes_run_mode_validation():
     # Regression: the arc MERGE op was given {"mode": "ids", "advance_checkpoint":
     # False} -- RunModeConfig's pydantic validator rejects mode='ids' without the
     # id-filter fields, failing the child run before the op body even executed.
-    # Both ops must therefore carry the full ids config; construct the REAL
-    # RunModeConfig from each to exercise the validation layer.
+    # Construct the REAL RunModeConfig to exercise the validation layer.
     from core.dfm_config import RunModeConfig
-    from dqa.remediation.arc_replay import _desired_config
+    from dqa.remediation.arc_remediation import _ids_config
 
-    desired = _desired_config("ext_encounter_ifdb", "arc_encounter_ifdb", "OBJECT_ID", ["1", "2"])
-    assert set(desired) == {"ext_encounter_ifdb", "arc_encounter_ifdb"}
-    for op, cfg in desired.items():
-        rm = RunModeConfig(**cfg)  # must not raise
-        assert rm.mode == "ids", op
-        assert rm.id_filter_column == "OBJECT_ID", op
-        assert rm.id_filter_values == ["1", "2"], op
-        # Checkpoint untouched -- explicitly, not just by ids-mode default.
-        assert rm.advance_checkpoint is False and rm.should_advance_checkpoint is False, op
+    rm = RunModeConfig(**_ids_config("l.OBJECT_ID", ["1", "2"]))  # must not raise
+    assert rm.mode == "ids"
+    assert rm.id_filter_column == "l.OBJECT_ID"
+    assert rm.id_filter_values == ["1", "2"]
+    # Checkpoint untouched -- explicitly, not just by ids-mode default.
+    assert rm.advance_checkpoint is False and rm.should_advance_checkpoint is False

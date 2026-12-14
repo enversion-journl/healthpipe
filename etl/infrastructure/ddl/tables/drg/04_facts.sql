@@ -27,7 +27,7 @@
 --
 -- tungeste/udfaldsgivende are the delivery's own carrier flags kept as
 -- degenerate flags (the forloeb measures lie on the carrying contact).
--- All other descriptives live in dim.DRGKontaktEgenskaber (shared PK).
+-- All other descriptives live in dim.DRGKontakt (shared PK).
 IF NOT EXISTS (SELECT * FROM sys.objects WHERE object_id = OBJECT_ID(N'[fct].[DRGKontakt]') AND type = 'U')
 BEGIN
     CREATE TABLE [fct].[DRGKontakt](

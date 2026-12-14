@@ -48,6 +48,7 @@ an unregistered check never runs and never fails.
 import dagster as dg
 from core.resources import MSSQLResource
 from DSI.csv_files.silkeborgdata_e26_pers import VOLUME_TOLERANCE_PCT
+from utils.sql.business_time import TODAY_DK_SQL
 
 _ARC_TABLE = "[arc].[silkeborgdata_e26_pers]"
 _ASSET_KEY = dg.AssetKey("arc_silkeborgdata_e26_pers")
@@ -365,7 +366,7 @@ def silkeborgdata_e26_pers_checkpoint_not_stalled(
         f"""
         SELECT
             CONVERT(CHAR(10), MAX([dw_leverance_dato]), 23) AS seneste_leverance,
-            DATEDIFF(DAY, MAX([dw_leverance_dato]), CAST(SYSDATETIME() AS date)) AS dage_siden
+            DATEDIFF(DAY, MAX([dw_leverance_dato]), {TODAY_DK_SQL}) AS dage_siden
         FROM {_ARC_TABLE}
         """,
     )

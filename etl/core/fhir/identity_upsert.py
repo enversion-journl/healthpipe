@@ -46,7 +46,7 @@ def batch_upsert_by_identity(
     batch_size: int,
     invalidate_cache: bool,
 ):
-    """Return actual write/skip counts; assign resolved ids only after commit.
+    """Return actual write/skip counts and the written ids; assign resolved ids only after commit.
 
     Lookup covers every identifier, including secondary and historical values.
     Existing identifiers are retained when a concurrent producer supplies a
@@ -66,6 +66,7 @@ def batch_upsert_by_identity(
         raise ValueError("Invalid identity-upsert batch arguments")
     table = resource_type.lower()
     written = skipped = failed = withheld = 0
+    written_ids: set[str] = set()
     labels: list[str] = []
     # Step timings; a step over one second is logged at once.
     ur: dict[str, float] = {}
@@ -185,6 +186,7 @@ def batch_upsert_by_identity(
             for resource, fid in zip(batch, assigned, strict=True):
                 resource.id = fid
             written += len(params)
+            written_ids.update(fid for fid, _, _ in params)
             skipped += len(batch) - len(params)
             _logger().info(
                 "Identity upsert: batch %d, %d written — %s",
@@ -212,4 +214,11 @@ def batch_upsert_by_identity(
             "resource already carries",
             withheld,
         )
-    return UpsertResult(written, failed, labels, skipped=skipped, withheld=withheld)
+    return UpsertResult(
+        written,
+        failed,
+        labels,
+        skipped=skipped,
+        withheld=withheld,
+        written_ids=frozenset(written_ids),
+    )

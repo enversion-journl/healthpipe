@@ -13,6 +13,7 @@ Natural key: clean_code_Budget (= BUDGET_{ref_ledgerbudget_id})
 
 from core.resources import MSSQLResource
 from dagster import AssetExecutionContext, AssetKey, MaterializeResult, asset
+from utils.sql.write_timestamp import WRITE_TIMESTAMP_UTC
 
 
 @asset(
@@ -42,7 +43,7 @@ def map_Budget(
             context.log.info(f"Staging source: {source_count} unique clean_code_Budget candidates")
 
             cursor.execute(
-                """
+                f"""
             INSERT INTO [map].[Budget] (
                 clean_code_Budget,
                 bk_ref_ledgerbudget_id,
@@ -51,7 +52,7 @@ def map_Budget(
             SELECT
                 f.clean_code_Budget,
                 f.bk_ref_ledgerbudget_id,
-                CAST(SYSDATETIME() AS datetime2(0))
+                {WRITE_TIMESTAMP_UTC}
             FROM [stg].[fct_Budget_sydax] f
             WHERE f.clean_code_Budget IS NOT NULL
               AND NOT EXISTS (

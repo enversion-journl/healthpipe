@@ -194,15 +194,16 @@ def test_droppede_kolonner_genskabes_ikke_af_grund_ddl():
     droppede: dict[str, str] = {}
     for sti in sorted((etl / "infrastructure/ddl/migrations").glob("*.sql")):
         for tabel, kolonne in re.findall(
-            r"ALTER TABLE \[fhir\]\.\[(\w+)\] DROP COLUMN \[(\w+)\]",
+            r"ALTER TABLE \[?fhir\]?\.\[?(\w+)\]? DROP COLUMN \[?(\w+)\]?",
             sti.read_text(encoding="utf-8"),
         ):
             droppede[kolonne] = tabel
+    assert droppede, "ingen DROP COLUMN fundet — testen rammer forbi"
     genskabte = [
         f"{tabel}.{kolonne}"
         for kolonne, tabel in droppede.items()
-        if re.search(rf"name = N'{kolonne}'\s*\)?\s*ALTER TABLE \[fhir\]\.\[{tabel}\] ADD", ddl)
-        or re.search(rf"name = N'{kolonne}'[\s\S]{{0,120}}ADD \[{kolonne}\]", ddl)
+        if re.search(rf"name = N'{kolonne}'\s*\)?\s*ALTER TABLE \[?fhir\]?\.\[?{tabel}\]? ADD", ddl)
+        or re.search(rf"name = N'{kolonne}'[\s\S]{{0,120}}ADD \[?{kolonne}\]?(?!\w)", ddl)
     ]
     assert not genskabte, "grund-DDL'en tilfoejer kolonner, en migration fjerner: " + ", ".join(
         sorted(genskabte)
@@ -298,11 +299,17 @@ def test_alter_paa_en_omdoebt_tabel_er_hegnet_af_object_id():
     assert omdoebte, "ingen sp_rename fundet — testen rammer forbi"
 
     uhegnede: list[str] = []
+    altre = 0
     for navn, tekst in tekster.items():
         for blok in re.split(r"(?mi)^\s*GO\s*$", tekst):
-            for tabel in re.findall(r"ALTER TABLE \[(?:fhir|dbo)\]\.\[(\w+)\]", blok):
-                if tabel in omdoebte and f"OBJECT_ID(N'[fhir].[{tabel}]'" not in blok:
+            for tabel in re.findall(r"ALTER TABLE \[?(?:fhir|dbo)\]?\.\[?(\w+)\]?", blok):
+                if tabel not in omdoebte:
+                    continue
+                altre += 1
+                if not re.search(rf"OBJECT_ID\(N'\[?fhir\]?\.\[?{tabel}\]?'", blok):
                     uhegnede.append(f"{navn}: ALTER TABLE {tabel}")
+
+    assert altre, "ingen ALTER TABLE mod en omdoebt tabel fundet — testen rammer forbi"
 
     assert not uhegnede, (
         "ALTER mod en omdoebt tabel uden OBJECT_ID-vagt — vaelter foerste "

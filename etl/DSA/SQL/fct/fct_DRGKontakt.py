@@ -29,6 +29,7 @@ from core.dfm_config import RunModeConfig
 from core.dfm_manager import DfmManager
 from core.resources import MSSQLResource
 from dagster import AssetExecutionContext, AssetKey, MaterializeResult, asset
+from utils.sql.write_timestamp import WRITE_TIMESTAMP_UTC
 
 # Columns carried 1:1 from stg.fct_DRGKontakt into the fact.
 STAGED_COLUMNS: tuple[str, ...] = (
@@ -165,10 +166,10 @@ LEFT JOIN [map].[DRGProcedureGruppe] proc_grp_map
 # group FK from its current set. Scoped per code type, so a change to one type
 # never touches the other type's key. Run whenever the MERGE path is taken (a
 # non-empty target); the empty-target INSERT already carries the resolved FKs.
-REFRESH_DIAGNOSE_GRUPPE_SQL = """
+REFRESH_DIAGNOSE_GRUPPE_SQL = f"""
 UPDATE f
 SET f.[dw_ek_DRGDiagnoseGruppe] = COALESCE(mg.[dw_ek_DRGDiagnoseGruppe], -1),
-    f.[dw_timestamp_update] = CAST(SYSDATETIME() AS datetime2(0))
+    f.[dw_timestamp_update] = {WRITE_TIMESTAMP_UTC}
 FROM [fct].[DRGKontakt] f
 INNER JOIN [stg].[bridge_DRGKontaktDiagnose_scope] sc
     ON sc.[clean_code_DRGKontakt] = f.[clean_code_DRGKontakt]
@@ -179,10 +180,10 @@ LEFT JOIN [map].[DRGDiagnoseGruppe] mg
 WHERE f.[dw_ek_DRGDiagnoseGruppe] <> COALESCE(mg.[dw_ek_DRGDiagnoseGruppe], -1);
 """
 
-REFRESH_PROCEDURE_GRUPPE_SQL = """
+REFRESH_PROCEDURE_GRUPPE_SQL = f"""
 UPDATE f
 SET f.[dw_ek_DRGProcedureGruppe] = COALESCE(mg.[dw_ek_DRGProcedureGruppe], -1),
-    f.[dw_timestamp_update] = CAST(SYSDATETIME() AS datetime2(0))
+    f.[dw_timestamp_update] = {WRITE_TIMESTAMP_UTC}
 FROM [fct].[DRGKontakt] f
 INNER JOIN [stg].[bridge_DRGKontaktProcedure_scope] sc
     ON sc.[clean_code_DRGKontakt] = f.[clean_code_DRGKontakt]
@@ -207,7 +208,7 @@ WHEN MATCHED AND EXISTS (
 ) THEN
     UPDATE SET
         {_updates},
-        tgt.[dw_timestamp_update] = CAST(SYSDATETIME() AS datetime2(0))
+        tgt.[dw_timestamp_update] = {WRITE_TIMESTAMP_UTC}
 
 WHEN NOT MATCHED BY TARGET THEN
     INSERT (
@@ -219,8 +220,8 @@ WHEN NOT MATCHED BY TARGET THEN
     VALUES (
         src.[dw_ek_DRGKontakt],
         {_src_cols},
-        CAST(SYSDATETIME() AS datetime2(0)),
-        CAST(SYSDATETIME() AS datetime2(0))
+        {WRITE_TIMESTAMP_UTC},
+        {WRITE_TIMESTAMP_UTC}
     );
 """
 
@@ -234,8 +235,8 @@ INSERT INTO [fct].[DRGKontakt] WITH (TABLOCK) (
 SELECT
     src.[dw_ek_DRGKontakt],
     {_src_cols},
-    CAST(SYSDATETIME() AS datetime2(0)),
-    CAST(SYSDATETIME() AS datetime2(0))
+    {WRITE_TIMESTAMP_UTC},
+    {WRITE_TIMESTAMP_UTC}
 FROM #DRGKontakt_Facts src;
 """
 

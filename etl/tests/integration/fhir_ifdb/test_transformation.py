@@ -153,7 +153,7 @@ class TestPatientTransformation:
         assert protection_ext.valueBoolean is True
 
     def test_patient_municipality_in_address(self, sample_patient_rows, mock_dagster_context):
-        """Test that municipality is correctly mapped to address.district."""
+        """Test that municipality is mapped to the address's dk-core municipality extension."""
         from DSA.FHIR.Patient.patient_ifdb_contribution import transform_fhir_patient_ifdb
 
         patients = transform_fhir_patient_ifdb(
@@ -166,8 +166,13 @@ class TestPatientTransformation:
         assert len(patient.address) == 1
 
         address = patient.address[0]
-        # Municipality code should be in district field
-        assert address.district == "461"
+        from utils.fhir.fhir_extensions import EXTENSION_DK_MUNICIPALITY_CODES
+
+        municipality = next(
+            e for e in address.extension if e.url == EXTENSION_DK_MUNICIPALITY_CODES
+        )
+        assert municipality.valueCodeableConcept.coding[0].code == "0461"
+        assert address.district is None
         assert address.city == "Odense"
         assert address.postalCode == "5000"
 

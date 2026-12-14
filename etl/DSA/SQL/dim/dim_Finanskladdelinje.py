@@ -24,6 +24,7 @@ from core.dfm_config import RunModeConfig
 from core.dfm_manager import DfmManager
 from core.resources import MSSQLResource
 from dagster import AssetKey
+from utils.sql.write_timestamp import WRITE_TIMESTAMP_UTC
 
 
 @dg.asset(
@@ -95,7 +96,7 @@ def dim_Finanskladdelinje(
                 context.log.info("Temp table #Finanskladdelinje_Attributes created")
 
                 cursor.execute(
-                    """
+                    f"""
                 MERGE [dim].[Finanskladdelinje] AS tgt
                 USING #Finanskladdelinje_Attributes AS src
                 ON tgt.dw_ek_Finanskladdelinje = src.dw_ek_Finanskladdelinje
@@ -109,7 +110,7 @@ def dim_Finanskladdelinje(
                         tgt.transaktionstypenummer = src.transaktionstypenummer,
                         tgt.transaktionstypetekst = src.transaktionstypetekst,
                         tgt.maskinnummer = src.maskinnummer,
-                        tgt.dw_timestamp_update = CAST(SYSDATETIME() AS datetime2(0))
+                        tgt.dw_timestamp_update = {WRITE_TIMESTAMP_UTC}
 
                 WHEN NOT MATCHED BY TARGET THEN
                     INSERT (
@@ -133,8 +134,8 @@ def dim_Finanskladdelinje(
                         src.transaktionstypenummer,
                         src.transaktionstypetekst,
                         src.maskinnummer,
-                        CAST(SYSDATETIME() AS datetime2(0)),
-                        CAST(SYSDATETIME() AS datetime2(0))
+                        {WRITE_TIMESTAMP_UTC},
+                        {WRITE_TIMESTAMP_UTC}
                     );
             """
                 )

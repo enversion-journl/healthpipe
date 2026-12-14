@@ -26,6 +26,7 @@ from core.dfm_config import RunModeConfig
 from core.dfm_manager import DfmManager
 from core.resources import MSSQLResource
 from dagster import AssetExecutionContext, AssetKey, MaterializeResult, asset
+from utils.sql.write_timestamp import WRITE_TIMESTAMP_UTC
 
 
 @asset(
@@ -168,7 +169,7 @@ def dim_Faktura(
                 )
                 context.log.info("Temp table #Faktura_Attributes created")
 
-                merge_sql = """
+                merge_sql = f"""
             MERGE [dim].[Faktura] WITH (TABLOCK) AS tgt
             USING #Faktura_Attributes AS src
             ON tgt.dw_ek_Faktura = src.dw_ek_Faktura
@@ -322,7 +323,7 @@ def dim_Faktura(
                     tgt.gebyr_tillaeg_finanskonto = src.gebyr_tillaeg_finanskonto,
                     tgt.statistic_invoice_header_id = src.statistic_invoice_header_id,
                     tgt.header_dw_timestamp_update = src.header_dw_timestamp_update,
-                    tgt.dw_timestamp_update = CAST(SYSDATETIME() AS datetime2(0))
+                    tgt.dw_timestamp_update = {WRITE_TIMESTAMP_UTC}
 
             WHEN NOT MATCHED BY TARGET THEN
                 INSERT (
@@ -389,11 +390,11 @@ def dim_Faktura(
                     src.gebyr_rabat_aarsag, src.gebyr_rabat_kategori, src.gebyr_rabat_finanskonto,
                     src.gebyr_tillaeg_aarsag, src.gebyr_tillaeg_kategori, src.gebyr_tillaeg_finanskonto,
                     src.statistic_invoice_header_id, src.header_dw_timestamp_update,
-                    CAST(SYSDATETIME() AS datetime2(0)), CAST(SYSDATETIME() AS datetime2(0))
+                    {WRITE_TIMESTAMP_UTC}, {WRITE_TIMESTAMP_UTC}
                 );
         """
 
-                insert_sql = """
+                insert_sql = f"""
             INSERT INTO [dim].[Faktura] WITH (TABLOCK) (
                     dw_ek_Faktura, faktura_nr, faktura_valuta_kode,
                     firma_navn, leverandoer_cvr, adresse,
@@ -454,7 +455,7 @@ def dim_Faktura(
                     src.zero_rated_afgifts_kategori_procent, src.gebyr_rabat_aarsag, src.gebyr_rabat_kategori,
                     src.gebyr_rabat_finanskonto, src.gebyr_tillaeg_aarsag, src.gebyr_tillaeg_kategori,
                     src.gebyr_tillaeg_finanskonto, src.statistic_invoice_header_id, src.header_dw_timestamp_update,
-                    CAST(SYSDATETIME() AS datetime2(0)), CAST(SYSDATETIME() AS datetime2(0))
+                    {WRITE_TIMESTAMP_UTC}, {WRITE_TIMESTAMP_UTC}
             FROM #Faktura_Attributes src;
         """
 

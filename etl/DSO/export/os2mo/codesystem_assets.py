@@ -36,13 +36,14 @@ import dagster as dg
 from core.dfm_manager import DfmManager
 from core.org_config import DATA_DIR
 from core.os2mo import OS2moConfigurationError
-from core.os2mo.client import DEFAULT_FILE_STORE
 from core.resources import MSSQLResource, OS2moResource
+from DSA.FHIR.utils.sql_on_fhir.period_keys import DW_TIMEZONE
 from DSO.export.os2mo.codesystems import CODESYSTEM_EXPORTS
 from DSO.export.os2mo.source_query import read_source_rows, write_export_table
 from utils.os2mo.codesystem_export import (
     CodesystemExportSpec,
     build_export_rows,
+    is_blank,
     unreadable_values,
 )
 from utils.os2mo.csv_format import encode_csv, render_csv, write_csv
@@ -88,11 +89,11 @@ class OS2moUploadConfig(dg.Config):
     ``dry_run`` defaults to True: reaching an external system is something a
     person — or the delivery sensor — should ask for explicitly, not something a
     default does. A dry run builds and checks everything and sends nothing,
-    and needs no OS2mo configuration at all.
+    and needs no OS2mo configuration at all. The file store is the deployment's
+    OS2MO_FILE_STORE, not run config.
     """
 
     dry_run: bool = True
-    file_store: str = DEFAULT_FILE_STORE
     force: bool = True
 
 
@@ -136,9 +137,12 @@ class ExportSet(NamedTuple):
     codes_gone: int
     # Present but unreadable dates and flags, per source field.
     unreadable: dict[str, int]
-    # Built rows with an empty ``type`` — a codesystem property gap. Always 0
-    # for a codesystem with no type property: it has no type to miss.
+    # Delivered codes whose source has no type, delivered as "Ukendt" — a
+    # codesystem property gap. Always 0 for a codesystem with no type
+    # property: it has no type to miss.
     codes_without_type: int = 0
+    # Delivered codes whose source has no name, delivered as "Ukendt".
+    codes_without_name: int = 0
 
     @property
     def codes_unreachable(self) -> int:
@@ -158,12 +162,19 @@ def read_export_set(mssql: MSSQLResource, spec: CodesystemExportSpec) -> ExportS
     # be an open-ended root with no dates and no status.
     present = [row for row in source_rows if row.get("has_properties", 1)]
     rows = build_export_rows(spec, present)
+    # The built rows say "Ukendt" for a missing navn or type, so the gaps are
+    # counted on the source rows of the codes actually delivered.
+    exported = {row["kode"] for row in rows}
+    delivered = [row for row in present if str(row["code"]) in exported]
     return ExportSet(
         rows=rows,
         codes_read=len(source_rows),
         codes_gone=len(source_rows) - len(present),
         unreadable=unreadable_values(present),
-        codes_without_type=(sum(1 for row in rows if not row["type"]) if spec.type_property else 0),
+        codes_without_type=(
+            sum(1 for row in delivered if is_blank(row.get("type"))) if spec.type_property else 0
+        ),
+        codes_without_name=sum(1 for row in delivered if is_blank(row.get("display"))),
     )
 
 
@@ -201,8 +212,9 @@ def _build_delivery(
                 )
             if export_set.unreadable:
                 context.log.warning(
-                    f"{spec.name} values the file cannot carry because they could not be "
-                    f"read — dates get the default, flags are empty: {export_set.unreadable}"
+                    f"{spec.name} values the export cannot carry because they could not be "
+                    "read — gyldig_fra gets the default, gyldig_til is left open and the "
+                    f"deleted flag is empty: {export_set.unreadable}"
                 )
             unreachable = export_set.codes_unreachable
             if unreachable:
@@ -212,10 +224,17 @@ def _build_delivery(
                 )
             without_type = export_set.codes_without_type
             if without_type:
-                context.log.warning(f"{without_type} {spec.name} codes were built with no type.")
+                context.log.warning(
+                    f"{without_type} {spec.name} codes have no type and are delivered as 'Ukendt'."
+                )
+            without_name = export_set.codes_without_name
+            if without_name:
+                context.log.warning(
+                    f"{without_name} {spec.name} codes have no name and are delivered as 'Ukendt'."
+                )
 
             # One stamp for the whole set: "when was this built", not history.
-            built_at = datetime.now().replace(microsecond=0)
+            built_at = datetime.now(DW_TIMEZONE).replace(microsecond=0, tzinfo=None)
             written = write_export_table(mssql, spec, export_rows, built_at)
             context.log.info(f"Wrote {written} {spec.name} rows to export.CodesystemToOs2mo")
 
@@ -239,6 +258,7 @@ def _build_delivery(
             "codes_gone": export_set.codes_gone,
             "unreadable_values": dg.MetadataValue.json(export_set.unreadable),
             "codes_without_type": without_type,
+            "codes_without_name": without_name,
             "target_table": "export.CodesystemToOs2mo",
             "csv_path": str(path),
             "csv_filename": filename,
@@ -262,12 +282,13 @@ def _upload_delivery(
     it work*, and a rehearsal is not a delivery.
     """
     content = encode_csv(delivery["csv"])
+    file_store = os2mo.upload_file_store
     target = _describe_target(os2mo)
     metadata: dict[str, Any] = {
         "filename": delivery["filename"],
         "rows": delivery["rows"],
         "bytes": len(content),
-        "file_store": config.file_store,
+        "file_store": file_store,
         "graphql_url": target,
         "dry_run": config.dry_run,
     }
@@ -275,7 +296,7 @@ def _upload_delivery(
     if config.dry_run:
         context.log.info(
             f"dry_run — would upload {delivery['filename']} ({delivery['rows']} rows, "
-            f"{len(content)} bytes) to {config.file_store} on {target}"
+            f"{len(content)} bytes) to {file_store} on {target}"
         )
         return dg.MaterializeResult(metadata=metadata)
 
@@ -288,15 +309,13 @@ def _upload_delivery(
             mode="full_load",
         )
         try:
-            os2mo.upload_file(
-                delivery["filename"], content, file_store=config.file_store, force=config.force
-            )
+            os2mo.upload_file(delivery["filename"], content, force=config.force)
         except Exception as exc:
             dfm.fail_dfm_run(run_ctx.log_id, error_message=str(exc))
             raise
         dfm.complete_dfm_run(run_ctx.log_id, rows_affected=delivery["rows"])
 
-    context.log.info(f"Uploaded {delivery['filename']} to {config.file_store} on {target}")
+    context.log.info(f"Uploaded {delivery['filename']} to {file_store} on {target}")
     return dg.MaterializeResult(metadata=metadata)
 
 

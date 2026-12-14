@@ -20,17 +20,17 @@ from dqa import dso_jobs
 from dqa.jobs import dqa_jobs
 from dqa.schedules import build_dso_weekly_schedules
 from dqa.sensors import (
-    _TZ,
     DQA_AFTER_ETL_SENSOR_SPECS,
     _evaluate,
     build_dqa_after_etl_sensor,
 )
+from utils.business_time import DW_TIMEZONE
 
 pytestmark = pytest.mark.unit
 
 # 2022-01-01 was a Saturday; 2022-01-04 a Tuesday.
-_SAT = datetime(2022, 1, 1, 8, 0, tzinfo=_TZ).timestamp()
-_TUE = datetime(2022, 1, 4, 8, 0, tzinfo=_TZ).timestamp()
+_SAT = datetime(2022, 1, 1, 8, 0, tzinfo=DW_TIMEZONE).timestamp()
+_TUE = datetime(2022, 1, 4, 8, 0, tzinfo=DW_TIMEZONE).timestamp()
 
 _REAL_DQA_JOBS = {j.name for j in dqa_jobs} | {j.name for j in dso_jobs}
 

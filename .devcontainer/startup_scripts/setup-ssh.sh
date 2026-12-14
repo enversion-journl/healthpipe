@@ -12,44 +12,59 @@
 # (publickey) until these files exist in /root/.ssh.
 set -euo pipefail
 
-SRC=/home/vscode/.ssh
+# shellcheck source=ssh-keys.sh
+source "$(dirname "$0")/ssh-keys.sh"
+
+SRC="${SSH_SOURCE_DIR}"
 DEST=/root/.ssh
 
-KEY=""
-for candidate in id_ed25519 id_rsa id_ecdsa; do
-  if [ -r "${SRC}/${candidate}" ]; then
-    KEY="${candidate}"
-    break
-  fi
+KEYS=()
+add_key() {
+  local name existing
+  [ -n "$1" ] || return 0
+  name="$(key_name "$1")"
+  [ -r "${SRC}/${name}" ] || return 0
+  for existing in "${KEYS[@]}"; do
+    [ "${existing}" = "${name}" ] && return 0
+  done
+  KEYS+=("${name}")
+}
+
+for candidate in $(gitlab_identity_names) "${GIT_SIGNING_KEY:-}" id_ed25519 id_rsa id_ecdsa; do
+  add_key "${candidate}"
 done
 
-if [ -z "${KEY}" ]; then
+if [ "${#KEYS[@]}" -eq 0 ]; then
   echo "setup-ssh: no readable private key in ${SRC}; skip"
   exit 0
 fi
 
 sudo mkdir -p "${DEST}"
 sudo chmod 700 "${DEST}"
-sudo cp -f "${SRC}/${KEY}" "${DEST}/${KEY}"
-sudo chmod 600 "${DEST}/${KEY}"
-if [ -f "${SRC}/${KEY}.pub" ]; then
-  sudo cp -f "${SRC}/${KEY}.pub" "${DEST}/${KEY}.pub"
-  sudo chmod 644 "${DEST}/${KEY}.pub"
-fi
+for KEY in "${KEYS[@]}"; do
+  sudo cp -f "${SRC}/${KEY}" "${DEST}/${KEY}"
+  sudo chmod 600 "${DEST}/${KEY}"
+  if [ -f "${SRC}/${KEY}.pub" ]; then
+    sudo cp -f "${SRC}/${KEY}.pub" "${DEST}/${KEY}.pub"
+    sudo chmod 644 "${DEST}/${KEY}.pub"
+  fi
+done
 if [ -f "${SRC}/known_hosts" ]; then
   sudo cp -f "${SRC}/known_hosts" "${DEST}/known_hosts"
   sudo chmod 644 "${DEST}/known_hosts"
 fi
 
 # Do not copy the host ssh config: it Includes macOS-only paths (Colima).
-sudo tee "${DEST}/config" >/dev/null <<EOF
-Host gitlab.com
-  HostName gitlab.com
-  User git
-  IdentityFile ~/.ssh/${KEY}
-  IdentitiesOnly yes
-  StrictHostKeyChecking accept-new
-EOF
+{
+  echo "Host gitlab.com"
+  echo "  HostName gitlab.com"
+  echo "  User git"
+  for KEY in "${KEYS[@]}"; do
+    echo "  IdentityFile ~/.ssh/${KEY}"
+  done
+  echo "  IdentitiesOnly yes"
+  echo "  StrictHostKeyChecking accept-new"
+} | sudo tee "${DEST}/config" >/dev/null
 sudo chmod 600 "${DEST}/config"
 
-echo "setup-ssh: installed ${KEY} into ${DEST}"
+echo "setup-ssh: installed ${KEYS[*]} into ${DEST}"

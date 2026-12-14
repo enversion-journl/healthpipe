@@ -15,6 +15,7 @@ from core.dfm_config import RunModeConfig
 from core.dfm_manager import DfmManager
 from core.resources import MSSQLResource
 from dagster import AssetExecutionContext, AssetKey, MaterializeResult, asset
+from utils.sql.write_timestamp import WRITE_TIMESTAMP_UTC
 
 
 @asset(
@@ -58,7 +59,7 @@ def map_Vareudlevering(
                 context.log.info(f"Staging source count: {source_count}")
 
                 cursor.execute(
-                    """
+                    f"""
                 INSERT INTO [map].[Vareudlevering] (
                     clean_code_Vareudlevering,
                     [bk_prrowid],
@@ -67,7 +68,7 @@ def map_Vareudlevering(
                 SELECT
                     clean_code_Vareudlevering,
                     CAST(prrowid AS NVARCHAR(100)),
-                    CAST(SYSDATETIME() AS datetime2(0))
+                    {WRITE_TIMESTAMP_UTC}
                 FROM [stg].[dim_Vareudlevering_ils] src
                 WHERE src.clean_code_Vareudlevering IS NOT NULL
                   AND src.clean_code_Vareudlevering <> ''

@@ -27,5 +27,5 @@ dso_lineage:
     dato_tid_oprettet:            { DataType: DATETIME2, Source: [sydax.Finans.Finanskladde.CreatedOn] }
     dw_ek_Dato_aendret:          { Type: FK, DataType: INT, Source: [sydax.Finans.Finanskladde.Modified] }
     dato_tid_aendret:             { DataType: DATETIME2, Source: [sydax.Finans.Finanskladde.Modified] }
-    dw_timestamp_insert:         { Type: Audit, DataType: DATETIME2(0), Expr: "SYSDATETIME() ved første INSERT" }
-    dw_timestamp_update:         { Type: Audit, DataType: DATETIME2(0), Expr: "SYSDATETIME() ved INSERT (= dw_timestamp_insert) og ved hver UPDATE" }
+    dw_timestamp_insert:         { Type: Audit, DataType: DATETIME2(0), Expr: "SYSUTCDATETIME() ved første INSERT" }
+    dw_timestamp_update:         { Type: Audit, DataType: DATETIME2(0), Expr: "SYSUTCDATETIME() ved INSERT (= dw_timestamp_insert) og ved hver UPDATE" }

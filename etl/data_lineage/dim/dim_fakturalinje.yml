@@ -13,10 +13,8 @@ dso_lineage:
   Privacy: >
     dim.Fakturalinje består udelukkende af MySupply fritekst (brugerindtastede
     varenumre, -navne og -beskrivelser) og kan derfor indeholde personfølsomme
-    oplysninger (navne/CPR). Adgang styres kolonnebegrænset i vw_dim.Fakturalinje:
-    brugere uden rolle i sec.RolleDomaene (Sikkerhedsdomaene DPA_ERP) ser ingen
-    rækker; Rolle 'K' maskerer alle beskrivende felter ([MASKERET]); Rolle 'U'
-    viser klartekst. Entitetsnøgle (dw_ek_Fakturalinje) og audit-timestamps er altid synlige.
+    oplysninger (navne/CPR). Basismodellen maskerer ikke felterne; maskering er
+    datamartens ansvar.
 
   SourceSystems:
     - mysupply: [dbo.statistic_invoice_line, dbo.statistic_invoice_line_allowance_charge]
@@ -55,7 +53,7 @@ dso_lineage:
     faktura_udsteder_gebyr_tillaeg_aarsag: { DataType: NVARCHAR(MAX), Source: [mysupply.dbo.statistic_invoice_line_allowance_charge.FakturaUdstederGebyrKategoriÅrsag, mysupply.dbo.statistic_invoice_line_allowance_charge.FakturaUdstederGebyrKategoriTotal], Expr: "STRING_AGG af CONCAT(Aarsag,':',Total) '#'-delimiteret (ORDER BY id) for rækker med Indikering<>'false'/NULL og Total <> 0/NULL" }
     faktura_udsteder_gebyr_tillaeg_kategori: { DataType: NVARCHAR(MAX), Source: [mysupply.dbo.statistic_invoice_line_allowance_charge.FakturaUdstederGebyrKategori], Expr: "STRING_AGG '#'-delimiteret (ORDER BY id) for rækker med Indikering<>'false'/NULL og Total <> 0/NULL" }
     faktura_udsteder_gebyr_tillaeg_finanskonto: { DataType: NVARCHAR(MAX), Source: [mysupply.dbo.statistic_invoice_line_allowance_charge.FakturaUdstederGebyrKategoriFinanskonto], Expr: "STRING_AGG '#'-delimiteret (ORDER BY id) for rækker med Indikering<>'false'/NULL og Total <> 0/NULL" }
-    dw_timestamp_insert: { Type: Audit, DataType: DATETIME2(0), Expr: "SYSDATETIME() ved første INSERT" }
-    dw_timestamp_update: { Type: Audit, DataType: DATETIME2(0), Expr: "SYSDATETIME() ved UPDATE (NULL indtil første opdatering)" }
+    dw_timestamp_insert: { Type: Audit, DataType: DATETIME2(0), Expr: "SYSUTCDATETIME() ved første INSERT" }
+    dw_timestamp_update: { Type: Audit, DataType: DATETIME2(0), Expr: "SYSUTCDATETIME() ved UPDATE (NULL indtil første opdatering)" }
   Notes:
     - "Gebyr-kolonner: statistic_invoice_line_allowance_charge er 1:n pr. fakturalinje. Splittet i Rabat (Indikering='false') og Tillaeg (Indikering='true'/NULL). Rækker med Total = 0/NULL ekskluderes. Aarsag er en composite '{Aarsag}:{Total}' per position. Kolonner '#'-delimiteret, position-aligned (ORDER BY id), '#' strippet fra kildeværdier, ':' strippet fra Aarsag (composite-delimiter)."

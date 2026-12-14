@@ -8,8 +8,8 @@
 -- ERP: Seed Tables and Reference Data
 --
 -- ean -> SOR mapping: ref.EAN_SOR_Mapping removed; use conceptmap.ean_to_sor
--- (built by cm_ean_to_sor, synced to DSO). Organisation on invoice facts is exposed
--- via vw_fct.Faktura / vw_fct.Fakturalinje as dw_ek_Organisation_regningsmodtager.
+-- (built by cm_ean_to_sor, synced to DSO). A reader resolves an invoice fact's
+-- organisation through it on dw_ek_EAN_regningsmodtager.
 -- ============================================================================
 
 -- Seed: UNKNOWN sentinel for map.LagerbeholdningEgenskaber (warehouse stock)
@@ -24,7 +24,7 @@ BEGIN
         [dw_timestamp_insert],
         [dw_timestamp_update]
     ) VALUES (
-        -1, N'UNKNOWN', GETDATE(), GETDATE()
+        -1, N'UNKNOWN', SYSUTCDATETIME(), SYSUTCDATETIME()
     );
     SET IDENTITY_INSERT [map].[LagerbeholdningEgenskaber] OFF;
 
@@ -44,7 +44,7 @@ BEGIN
         [dw_timestamp_insert],
         [dw_timestamp_update]
     ) VALUES (
-        -1, N'UNKNOWN', GETDATE(), GETDATE()
+        -1, N'UNKNOWN', SYSUTCDATETIME(), SYSUTCDATETIME()
     );
     SET IDENTITY_INSERT [map].[AfdelingLagerbeholdningEgenskaber] OFF;
 
@@ -59,7 +59,7 @@ BEGIN
     INSERT INTO [map].[ILSVare] (
         dw_ek_ILSVare, clean_code_ILSVare, dw_timestamp_insert, dw_timestamp_update
     ) VALUES (
-        -1, 'UNKNOWN', CAST(SYSDATETIME() AS DATETIME2), CAST(SYSDATETIME() AS DATETIME2)
+        -1, 'UNKNOWN', CAST(SYSUTCDATETIME() AS DATETIME2), CAST(SYSUTCDATETIME() AS DATETIME2)
     );
     SET IDENTITY_INSERT [map].[ILSVare] OFF;
 END
@@ -74,7 +74,7 @@ BEGIN
         INSERT INTO [map].[ILSBruger] (
             [dw_ek_ILSBruger], [clean_code_ILSBruger], [dw_timestamp_insert], [dw_timestamp_update]
         ) VALUES (
-            -1, N''UNKNOWN'', CAST(SYSDATETIME() AS DATETIME2), CAST(SYSDATETIME() AS DATETIME2)
+            -1, N''UNKNOWN'', CAST(SYSUTCDATETIME() AS DATETIME2), CAST(SYSUTCDATETIME() AS DATETIME2)
         );
         SET IDENTITY_INSERT [map].[ILSBruger] OFF;
     ');
@@ -89,7 +89,7 @@ BEGIN
         dw_timestamp_insert, dw_timestamp_update
     ) VALUES (
         -1, 'UNKNOWN',
-        CAST(SYSDATETIME() AS DATETIME2), CAST(SYSDATETIME() AS DATETIME2)
+        CAST(SYSUTCDATETIME() AS DATETIME2), CAST(SYSUTCDATETIME() AS DATETIME2)
     );
 END
 GO

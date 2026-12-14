@@ -14,6 +14,8 @@ The log is append-only, so the MERGE never deletes; a matched row is only
 rewritten when a value actually changed.
 """
 
+from utils.sql.write_timestamp import WRITE_TIMESTAMP_UTC
+
 REF_TABLE = "[ref].[ILSAendringslog]"
 
 # klok is seconds after midnight. Values outside one day would wrap silently in
@@ -73,7 +75,7 @@ def build_merge_sql(*, full_scope: bool) -> str:
     update_set = ",\n        ".join(f"tgt.[{c}] = src.[{c}]" for c in _NON_KEY)
     insert_cols = ", ".join(f"[{c}]" for c in SOURCE_COLUMNS)
     insert_vals = ", ".join(f"src.[{c}]" for c in SOURCE_COLUMNS)
-    now = "CAST(SYSDATETIME() AS datetime2(0))"
+    now = WRITE_TIMESTAMP_UTC
 
     return f"""
 MERGE {REF_TABLE} WITH (HOLDLOCK) AS tgt

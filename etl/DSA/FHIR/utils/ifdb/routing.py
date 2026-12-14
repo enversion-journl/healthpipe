@@ -29,6 +29,8 @@ from dataclasses import dataclass, field
 from datetime import date, datetime
 from enum import Enum
 
+from utils.business_time import DW_TIMEZONE
+
 _logger = logging.getLogger(__name__)
 
 # DB error fragments that mean "the routing table just doesn't exist yet".
@@ -353,7 +355,9 @@ class RoutingResolver:
                 are curation metadata and never resolve operationally).
             MultipleActiveRoutesError: More than one active route matches.
         """
-        ref_date = _to_date(occurred_at) if occurred_at is not None else date.today()
+        ref_date = (
+            _to_date(occurred_at) if occurred_at is not None else datetime.now(DW_TIMEZONE).date()
+        )
         kode = str(aktivitetstype_kode).strip()
 
         candidates = self._index.get(kode)

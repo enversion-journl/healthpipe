@@ -148,7 +148,7 @@ class TestFakturaPosteringBridge:
                     """
                     WITH flagged AS (
                         SELECT b.dw_ek_Faktura, p.dw_haendelsestidspunkt AS ts,
-                               p.ref_ledgertrans_id AS rid,
+                               p.bk_ref_ledgertrans_id AS rid,
                                b.is_newest_postering_for_faktura AS is_newest
                         FROM [ref].[Faktura_To_Postering] b
                         JOIN [fct].[Postering] p ON p.dw_ek_Postering = b.dw_ek_Postering
@@ -183,8 +183,7 @@ class TestFakturaPosteringBridge:
         with real_mssql_target_resource.get_connection() as conn:
             cursor = conn.cursor()
             try:
-                # fct.Faktura no longer stores dw_ek_Postering (finding 2.2): the
-                # newest posting is exposed via vw_fct.Faktura, not a stored FK, so
+                # fct.Faktura no longer stores dw_ek_Postering (finding 2.2), so
                 # there is no fct.Faktura cross-FK to assert here.
                 # fct.Postering.dw_ek_Faktura must equal the newest-faktura bridge row.
                 cursor.execute(

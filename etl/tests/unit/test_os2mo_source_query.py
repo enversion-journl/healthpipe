@@ -44,7 +44,6 @@ def _spec(**overrides):
         from_property="startsdate",
         to_property="enddate",
         type_property="enhedstype",
-        status_active_property="aktiv",
         status_deleted_property="slettet",
     )
     defaults.update(overrides)
@@ -65,7 +64,6 @@ SOR_SPEC = _spec(
     type_property="entityType",
     scope_property="regionOrganization",
     scope_value="true",
-    status_active_property="activeOwnOrganization",
     status_deleted_property=None,
     root_code="6101000016001",
 )
@@ -96,11 +94,10 @@ EXPORT_ROW = {
     "kode": "4711",
     "kode_parent": "OUH",
     "gyldig_fra": "2021-03-01",
-    "gyldig_til": "9999-12-31",
+    "gyldig_til": "",
     "navn": "Kardiologi",
     "type": "",
     "niveau": "2",
-    "aktiv": "true",
     "dw_is_deleted": "false",
     "dw_timestamp_insert": "2024-02-01T02:00:00",
     "dw_timestamp_update": "",
@@ -135,7 +132,7 @@ class TestSourceQuery:
         assert "[codesystem].[FlatConcept] c" in sql
         assert "CAST(NULL AS NVARCHAR(500)) AS [valid_from]" in sql
         assert "CAST(NULL AS NVARCHAR(500)) AS [valid_to]" in sql
-        for alias in ("p_from", "p_to", "p_type", "p_scope", "p_sact", "p_sdel"):
+        for alias in ("p_from", "p_to", "p_type", "p_scope", "p_sdel"):
             assert f" {alias}\n" not in sql
 
     def test_a_second_parent_edge_cannot_duplicate_a_code(self):
@@ -181,11 +178,10 @@ class TestExportTable:
             "kode": "FER_NIVEAU_1",
             "kode_parent": "",
             "gyldig_fra": "1900-01-01",
-            "gyldig_til": "9999-12-31",
+            "gyldig_til": "",
             "navn": "Feriefond",
             "type": "juridisk enhed",
             "niveau": "1",
-            "aktiv": "true",
             "dw_is_deleted": "false",
             "dw_timestamp_insert": "2026-10-15T01:00:00",
             "dw_timestamp_update": "2026-10-15T01:00:00",
@@ -200,9 +196,9 @@ class TestExportTable:
         )
         assert values["kode"] == "FER_NIVEAU_1"
         assert values["kode_parent"] is None  # '' -> NULL
+        assert values["gyldig_til"] is None  # open-ended: '' -> NULL
         assert values["niveau"] == 1  # str -> INT
-        assert values["aktiv"] == 1
-        assert values["dw_is_deleted_codesystem"] == 0  # the file's dw_is_deleted
+        assert values["dw_is_deleted_codesystem"] == 0  # the row's dw_is_deleted
         assert values["dw_timestamp_insert_codesystem"] == datetime(2026, 10, 15, 1, 0, 0)
         assert values["dw_timestamp_insert"] == built_at  # the table's own build stamp
 
@@ -212,13 +208,12 @@ class TestExportTable:
         assert len(values) == len(EXPORT_TABLE_COLUMNS) + 1
         assert values[:3] == ("Okosted", "4711", "OUH")
         assert values[3] == date(2021, 3, 1)
-        assert values[4] == date(9999, 12, 31)  # open-ended
+        assert values[4] is None  # open-ended
         assert values[6] is None  # empty type becomes NULL
         assert values[7] == 2  # niveau as int
-        assert values[8] == 1  # aktiv as bit
-        assert values[9] == 0  # dw_is_deleted_codesystem as bit
-        assert values[10] == datetime(2024, 2, 1, 2, 0, 0)
-        assert values[11] is None  # no dw_timestamp_update_codesystem
+        assert values[8] == 0  # dw_is_deleted_codesystem as bit
+        assert values[9] == datetime(2024, 2, 1, 2, 0, 0)
+        assert values[10] is None  # no dw_timestamp_update_codesystem
         assert values[-1] == BUILT_AT
 
     def test_only_this_codesystems_rows_are_replaced(self):

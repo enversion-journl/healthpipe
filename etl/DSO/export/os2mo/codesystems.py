@@ -11,7 +11,7 @@ delivery sensor's run config and the export table all follow from this tuple.
 """
 
 from DSA.CodeSystem.lager.lager import LAGER_ROOT
-from DSA.CodeSystem.sor.sor import ACTIVE_OWN_PROPERTY_KEY, REGION_PROPERTY_KEY, SOR_ROOT
+from DSA.CodeSystem.sor.sor import REGION_PROPERTY_KEY, SOR_ROOT
 from utils.os2mo.codesystem_export import CodeSource, CodesystemExportSpec
 
 __all__ = ["CODESYSTEM_EXPORTS", "EAN_EXPORT", "LAGER_EXPORT", "OKOSTED_EXPORT", "SOR_EXPORT"]
@@ -27,18 +27,19 @@ SOR_EXPORT = CodesystemExportSpec(
     type_property="entityType",
     scope_property=REGION_PROPERTY_KEY,
     scope_value="true",
-    status_active_property=ACTIVE_OWN_PROPERTY_KEY,
     root_code=SOR_ROOT,
 )
 
-# The whole cost-centre codesystem, active or not. Its dates are always
-# 1900-01-01 → 9999-12-31, so the status is in the active/deleted columns
-# (SydAX's Aktiv and Slettet). It has no single root. Its type comes from the
-# codesystem's own enhedstype property (juridisk enhed/virksomhedsenhed/
-# afdeling/omkostningssted/Ukendt). The file carries no SOR mapping: a code's
-# ConceptMap target is not part of this delivery — it is maintained by hand in
-# OS2mo instead. Each code is composite, "<nummer>_NIVEAU_<niveau>": the same
-# nummer recurring at a different level is a distinct code.
+# The whole cost-centre codesystem, active or not: OS2mo creates every code.
+# SydAX dates every one 1900-01-01 → 9999-12-31, so the file delivers each from
+# 1900-01-01 with no gyldig_til. Its status (SydAX's Slettet) reaches only
+# export.CodesystemToOs2mo, as dw_is_deleted_codesystem. It has no single
+# root. Its type comes from the codesystem's own enhedstype property (juridisk
+# enhed/virksomhedsenhed/afdeling/omkostningssted/Ukendt). The file carries no
+# SOR mapping: a code's ConceptMap target is not part of this delivery — it is
+# maintained by hand in OS2mo instead. Each code is composite,
+# "<nummer>_NIVEAU_<niveau>": the same nummer recurring at a different level is
+# a distinct code.
 OKOSTED_EXPORT = CodesystemExportSpec(
     name="Okosted",
     asset_prefix="okosted",
@@ -46,7 +47,6 @@ OKOSTED_EXPORT = CodesystemExportSpec(
     from_property="startsdate",
     to_property="enddate",
     type_property="enhedstype",
-    status_active_property="aktiv",
     status_deleted_property="slettet",
 )
 
@@ -54,9 +54,9 @@ OKOSTED_EXPORT = CodesystemExportSpec(
 # the MySupply invoice-header archive — the same set as dim.EAN — not the whole
 # national NemHandel list. The archive keeps every header, so a code never
 # leaves the file. navn is the code's participantName in codesystem.EAN*
-# (empty when NemHandel has none). Flat, every code a root at niveau 1, and no
-# type or status flags, so those columns are empty. No dates either, so every
-# code is delivered valid 1900-01-01 → 9999-12-31.
+# (Ukendt when NemHandel has none). Flat, every code a root at niveau 1, and no
+# type, so every type is Ukendt. No dates either, so every code is delivered
+# from 1900-01-01 with no gyldig_til.
 EAN_EXPORT = CodesystemExportSpec(
     name="EAN",
     asset_prefix="ean",
@@ -71,12 +71,11 @@ EAN_EXPORT = CodesystemExportSpec(
 
 # ILS's warehouse organisation, whole: Example Region -> sygehus (dbo.sgh) ->
 # lager (dbo.lgr), so a lager is at niveau 3 and its kode is SGH_<sgh>_LGR_<lgr>.
-# type is the codesystem's entityType (region/sygehus/lager). aktiv is each
-# unit's own flag in ILS — dbo.sgh.aktiv or dbo.lgr.aktiv — and empty for the
-# region and for any unit whose flag ILS leaves NULL. ILS has no validity dates,
-# so every unit is delivered valid 1900-01-01 → 9999-12-31.
+# type is the codesystem's entityType (region/sygehus/lager). Every unit is
+# delivered, active in ILS or not. ILS has no validity dates, so every unit is
+# delivered from 1900-01-01 with no gyldig_til.
 # The ILS archive does not detect deletes, so a unit deleted in ILS never leaves
-# the file: it is delivered with the last aktiv the archive holds for it.
+# the file.
 LAGER_EXPORT = CodesystemExportSpec(
     name="Lager",
     asset_prefix="lager",
@@ -84,7 +83,6 @@ LAGER_EXPORT = CodesystemExportSpec(
     from_property=None,
     to_property=None,
     type_property="entityType",
-    status_active_property="aktiv",
     root_code=LAGER_ROOT,
 )
 

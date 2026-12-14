@@ -24,6 +24,7 @@ from core.dfm_config import RunModeConfig
 from core.dfm_manager import DfmManager
 from core.resources import MSSQLResource
 from utils.fhir.identifier_systems import SYSTEM_CPR, SYSTEM_IFDB_PATIENT_ID
+from utils.sql.write_timestamp import WRITE_TIMESTAMP_UTC
 
 TABEL = "[ref].[PatientIdentity]"
 
@@ -162,7 +163,7 @@ WHEN MATCHED AND (maal.person_key <> kilde.person_key
               OR maal.source <> kilde.source)
     THEN UPDATE SET person_key = kilde.person_key, is_current = kilde.is_current,
                     source = kilde.source,
-                    dw_timestamp_update = CAST(SYSDATETIME() AS datetime2(0))
+                    dw_timestamp_update = {WRITE_TIMESTAMP_UTC}
 WHEN NOT MATCHED BY TARGET
     THEN INSERT (identity_system, identity_value, person_key, is_current, source)
          VALUES (kilde.identity_system, kilde.identity_value, kilde.person_key,

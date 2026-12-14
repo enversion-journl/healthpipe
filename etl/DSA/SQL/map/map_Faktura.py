@@ -16,6 +16,7 @@ map_Faktura:
 
 from core.resources import MSSQLResource
 from dagster import AssetExecutionContext, AssetKey, MaterializeResult, asset
+from utils.sql.write_timestamp import WRITE_TIMESTAMP_UTC
 
 
 @asset(
@@ -42,7 +43,7 @@ def map_Faktura(
             context.log.info(f"Staging count: {staging_count}")
 
             cursor.execute(
-                """
+                f"""
             INSERT INTO [map].[Faktura] (
                 bk_faktura_metadata,
                 bk_faktura_header,
@@ -53,7 +54,7 @@ def map_Faktura(
                 src.bk_faktura_metadata,
                 src.bk_faktura_header,
                 src.clean_code_faktura,
-                CAST(SYSDATETIME() AS datetime2(0))
+                {WRITE_TIMESTAMP_UTC}
             FROM [stg].[dim_Faktura_mysupply] src
             WHERE NOT EXISTS (
                 SELECT 1

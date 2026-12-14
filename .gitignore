@@ -120,7 +120,6 @@ Thumbs.db
 # End Generation Here
 
 # Output files
-**/output/
 etl/infrastructure/security/output/
 storage/**
 *.db

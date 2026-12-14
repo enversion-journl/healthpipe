@@ -19,6 +19,7 @@ Uses staging table:
 
 from core.resources import MSSQLResource
 from dagster import AssetExecutionContext, AssetKey, MaterializeResult, asset
+from utils.sql.write_timestamp import WRITE_TIMESTAMP_UTC
 
 
 @asset(
@@ -45,7 +46,7 @@ def map_Fakturalinje(
             context.log.info(f"Staging count: {source_count} records with valid CleanCodes")
 
             cursor.execute(
-                """
+                f"""
             INSERT INTO [map].[Fakturalinje] (
                 bk_faktura_lines,
                 bk_faktura_header,
@@ -58,7 +59,7 @@ def map_Fakturalinje(
                 source.bk_faktura_header,
                 source.bk_faktura_metadata,
                 source.clean_code_Fakturalinje,
-                CAST(SYSDATETIME() AS datetime2(0))
+                {WRITE_TIMESTAMP_UTC}
             FROM [stg].[dim_Fakturalinje_mysupply] source
             WHERE NOT EXISTS (
                 SELECT 1

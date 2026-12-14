@@ -7,6 +7,7 @@
 """SQL Server regressioner for NULL-markoer-id og F_ID i arkivets fulde bredde."""
 
 import pytest
+from DSA.SQL.staging.udredningsret_kolonner import DIM_UDREDNINGSFORLOEB_DWH_TABLE
 from infrastructure.utils.ddl_loader import execute_sql_file
 from tests.integration.test_udredningsret_dwh_e2e import (  # noqa: F401
     A_FILE,
@@ -34,16 +35,21 @@ def test_null_identiteter_og_500_tegns_f_id_bevares_uden_nye_noegler(
     delivery_dir,  # noqa: F811
 ):
     r = dwh_db
-    migration = "migrations/20260917_udredningsret_f_id_width.sql"
-    # Exercise an upgrade from the existing schema, then its idempotent rerun.
+    migrations = (
+        "migrations/20260917_udredningsret_f_id_width.sql",
+        "migrations/20261110_01_transaction_dim_names.sql",
+    )
+    # Exercise an upgrade from the pre-rename schema, then its idempotent rerun.
+    run_sql(r, f"EXEC sp_rename '{DIM_UDREDNINGSFORLOEB_DWH_TABLE}', 'UdredningsretEgenskaber'")
     run_sql(r, "ALTER TABLE dim.UdredningsretEgenskaber ALTER COLUMN f_id NVARCHAR(20) NULL")
     for _ in range(2):
-        execute_sql_file(r, migration)
+        for migration in migrations:
+            execute_sql_file(r, migration)
         assert (
             scalar(
                 r,
                 "SELECT max_length FROM sys.columns WHERE object_id="
-                "OBJECT_ID('dim.UdredningsretEgenskaber') AND name='f_id'",
+                f"OBJECT_ID('{DIM_UDREDNINGSFORLOEB_DWH_TABLE}') AND name='f_id'",
             )
             == 1000
         )
@@ -77,7 +83,7 @@ def test_null_identiteter_og_500_tegns_f_id_bevares_uden_nye_noegler(
         koer_dwh(r, "full_load")
         return raekker(
             r,
-            "SELECT f_id,dw_ek_Udredningsforloeb FROM dim.UdredningsretEgenskaber "
+            f"SELECT f_id,dw_ek_Udredningsforloeb FROM {DIM_UDREDNINGSFORLOEB_DWH_TABLE} "
             "WHERE helbredsforloeb_id='9800' ORDER BY f_id",
         )
 
@@ -107,7 +113,7 @@ def test_null_identiteter_og_500_tegns_f_id_bevares_uden_nye_noegler(
     )
     run_sql(
         r,
-        "UPDATE dim.UdredningsretEgenskaber SET foerste_forloebselement_uuid=? WHERE f_id=?",
+        f"UPDATE {DIM_UDREDNINGSFORLOEB_DWH_TABLE} SET foerste_forloebselement_uuid=? WHERE f_id=?",
         elements[0],
         ids[1],
     )
@@ -116,7 +122,7 @@ def test_null_identiteter_og_500_tegns_f_id_bevares_uden_nye_noegler(
     assert (
         raekker(
             r,
-            "SELECT f_id,dw_ek_Udredningsforloeb FROM dim.UdredningsretEgenskaber "
+            f"SELECT f_id,dw_ek_Udredningsforloeb FROM {DIM_UDREDNINGSFORLOEB_DWH_TABLE} "
             "WHERE helbredsforloeb_id='9800' ORDER BY f_id",
         )
         == before

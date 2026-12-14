@@ -63,7 +63,6 @@ SOR_SPEC = CodesystemExportSpec(
     type_property="entityType",
     scope_property="regionOrganization",
     scope_value="true",
-    status_active_property="activeOwnOrganization",
     root_code=SOR_ROOT,
 )
 
@@ -88,9 +87,15 @@ def _fixture_rows() -> list[dict[str, str]]:
 
 
 def _phase1_date_to_iso(value: str) -> str:
-    """ "20150730 00:00:00 " -> "2015-07-30"; the open sentinel "99991231 …" -> "9999-12-31"."""
+    """ "20150730 00:00:00 " -> "2015-07-30"."""
     raw = value.strip()
     return f"{raw[0:4]}-{raw[4:6]}-{raw[6:8]}"
+
+
+def _phase1_end_date_to_iso(value: str) -> str:
+    """Like _phase1_date_to_iso, but phase-1's open sentinel "99991231 …" -> "":
+    OS2mo cannot take 9999-12-31, so the generic format leaves an open end empty."""
+    return "" if value.strip().startswith("9999") else _phase1_date_to_iso(value)
 
 
 def _generic(row: dict[str, str]) -> dict[str, str]:
@@ -101,10 +106,9 @@ def _generic(row: dict[str, str]) -> dict[str, str]:
         if key not in PHASE1_HIERARCHY_COLUMNS
     }
     out["gyldig_fra"] = _phase1_date_to_iso(row["FromDate"])
-    out["gyldig_til"] = _phase1_date_to_iso(row["ToDate"])
-    # Not in the phase-1 file. Every unit in the fixture is active; SOR has no
-    # deleted flag, and the fixture carries no warehouse timestamps.
-    out["aktiv"] = "true"
+    out["gyldig_til"] = _phase1_end_date_to_iso(row["ToDate"])
+    # The rows' table-only columns: SOR has no deleted flag, and the fixture
+    # carries no warehouse timestamps.
     out["dw_is_deleted"] = ""
     out["dw_timestamp_insert"] = ""
     out["dw_timestamp_update"] = ""
@@ -128,7 +132,6 @@ def _sor_source_rows() -> list[dict[str, str]]:
             "valid_from": _csv_date_to_codesystem(row["FromDate"]),
             "valid_to": "",
             "scope": "true",
-            "status_active": "true",
         }
         for row in _fixture_rows()
     ]
@@ -151,15 +154,8 @@ class TestSorPhase1Parity:
         with open(FIXTURE, encoding="utf-8-sig", newline="") as handle:
             phase1 = handle.readline().strip().split(";")
         translated = [PHASE1_RENAMES[c] for c in phase1 if c not in PHASE1_HIERARCHY_COLUMNS]
-        # The unit's own phase-1 columns (niveau included), then status flags
-        # and timestamps.
-        assert export_columns() == [
-            *translated,
-            "aktiv",
-            "dw_is_deleted",
-            "dw_timestamp_insert",
-            "dw_timestamp_update",
-        ]
+        # The unit's own phase-1 columns (niveau included), and nothing else.
+        assert export_columns() == translated
 
 
 class TestOrdering:
@@ -201,15 +197,13 @@ class TestSorSelection:
         assert "243221000016006" not in codes
         assert "372211000016002" in codes
 
-    def test_a_closed_unit_in_scope_is_delivered_inactive_with_its_children(self):
+    def test_a_closed_unit_in_scope_is_delivered_with_its_end_date_and_children(self):
         source = _sor_source_rows()
         for row in source:
             if row["code"] == "8081000016006":  # Psykiatrien — the level-2 branch
-                row["status_active"] = "false"
                 row["valid_to"] = "2023-06-30 00:00:00"
 
         built = {row["kode"]: row for row in build_export_rows(SOR_SPEC, source)}
-        assert built["8081000016006"]["aktiv"] == "false"
         assert built["8081000016006"]["gyldig_til"] == "2023-06-30"
         assert "243221000016006" in built
 
@@ -233,7 +227,6 @@ def _spec(**overrides):
         from_property="startsdate",
         to_property="enddate",
         type_property="enhedstype",
-        status_active_property="aktiv",
         status_deleted_property="slettet",
     )
     defaults.update(overrides)
@@ -279,10 +272,7 @@ class TestOkosted:
     def test_a_closed_code_carries_its_end_date(self):
         built = {row["kode"]: row for row in _okosted_rows()}
         assert built["4711"]["gyldig_til"] == "2025-12-31"
-        assert built["OUH"]["gyldig_til"] == "9999-12-31"
-
-    def test_okosted_has_no_type(self):
-        assert {row["type"] for row in _okosted_rows()} == {""}
+        assert built["OUH"]["gyldig_til"] == ""
 
     def test_a_parent_cycle_does_not_hang(self):
         source = [
@@ -324,48 +314,46 @@ class TestEan:
         assert {row["kode_parent"] for row in built} == {""}
         assert {row["niveau"] for row in built} == {"1"}
 
-    def test_columns_without_a_source_property_are_empty(self):
+    def test_without_a_type_property_every_type_is_ukendt(self):
         for row in build_export_rows(EAN_SPEC, EAN_SOURCE):
-            for column in ("type", "aktiv", "dw_is_deleted"):
-                assert row[column] == ""
+            assert (row["type"], row["dw_is_deleted"]) == ("Ukendt", "")
 
-    def test_without_source_dates_a_code_is_valid_from_1900_to_9999(self):
+    def test_without_source_dates_a_code_is_valid_from_1900_and_open_ended(self):
         for row in build_export_rows(EAN_SPEC, EAN_SOURCE):
-            assert (row["gyldig_fra"], row["gyldig_til"]) == ("1900-01-01", "9999-12-31")
+            assert (row["gyldig_fra"], row["gyldig_til"]) == ("1900-01-01", "")
 
-    def test_navn_is_the_name_and_empty_without_one(self):
+    def test_navn_is_the_name_and_ukendt_without_one(self):
         built = {row["kode"]: row for row in build_export_rows(EAN_SPEC, EAN_SOURCE)}
         assert built["5790000000001"]["navn"] == "Firma A"
-        assert built["5790000000003"]["navn"] == ""
+        assert built["5790000000003"]["navn"] == "Ukendt"
 
 
 class TestUnreadableValues:
     def test_present_but_unreadable_values_are_counted(self):
         rows = [
-            {"valid_from": "2024-05-01T00:00:00Z", "valid_to": "", "status_active": "yes-ish"},
+            {"valid_from": "2024-05-01T00:00:00Z", "valid_to": "", "status_deleted": "yes-ish"},
             {"valid_from": "2024-05-01", "valid_to": "not a date", "status_deleted": "0"},
         ]
-        assert unreadable_values(rows) == {"valid_from": 1, "valid_to": 1, "status_active": 1}
+        assert unreadable_values(rows) == {"valid_from": 1, "valid_to": 1, "status_deleted": 1}
 
     def test_empty_values_are_not_unreadable(self):
         assert unreadable_values([{"valid_from": "", "valid_to": None}]) == {}
 
 
 class TestStatusFlags:
-    """Okosted's dates never close a code; its status travels as flags."""
+    """Okosted's deleted flag (SydAX's Slettet) reaches the export table only."""
 
-    def test_okosted_flags_come_from_aktiv_and_slettet(self):
+    def test_okosted_deleted_flag_comes_from_slettet(self):
         source = [
-            {"code": "A", "display": "A", "status_active": "1", "status_deleted": "0"},
-            {"code": "B", "display": "B", "status_active": "0", "status_deleted": "1"},
+            {"code": "A", "display": "A", "status_deleted": "0"},
+            {"code": "B", "display": "B", "status_deleted": "1"},
         ]
         built = {row["kode"]: row for row in build_export_rows(OKOSTED_SPEC, source)}
-        assert (built["A"]["aktiv"], built["A"]["dw_is_deleted"]) == ("true", "false")
-        assert (built["B"]["aktiv"], built["B"]["dw_is_deleted"]) == ("false", "true")
+        assert (built["A"]["dw_is_deleted"], built["B"]["dw_is_deleted"]) == ("false", "true")
 
     def test_a_missing_flag_is_empty_not_false(self):
         built = build_export_rows(OKOSTED_SPEC, [{"code": "A", "display": "A"}])
-        assert (built[0]["aktiv"], built[0]["dw_is_deleted"]) == ("", "")
+        assert built[0]["dw_is_deleted"] == ""
 
     @pytest.mark.parametrize(
         ("value", "expected"),
@@ -385,10 +373,13 @@ class TestStatusFlags:
 
 
 class TestOpenEndedSentinel:
-    @pytest.mark.parametrize("valid_to", ["9999-12-31", "9000-01-01", "", None, "not a date"])
-    def test_every_open_end_is_delivered_as_9999_12_31(self, valid_to):
-        source = [{"code": "A", "display": "A", "valid_from": "2020-01-01", "valid_to": valid_to}]
-        assert build_export_rows(OKOSTED_SPEC, source)[0]["gyldig_til"] == "9999-12-31"
+    @pytest.mark.parametrize(
+        "valid_to", ["9999-12-31", "9999-12-31 00:00:00", "9000-01-01", "", None, "not a date"]
+    )
+    def test_every_open_end_is_delivered_empty(self, valid_to):
+        # SydAX dates every Okosted code until 9999-12-31, which OS2mo cannot take.
+        source = [{"code": "A", "display": "A", "valid_from": "1900-01-01", "valid_to": valid_to}]
+        assert build_export_rows(OKOSTED_SPEC, source)[0]["gyldig_til"] == ""
 
     @pytest.mark.parametrize("valid_from", ["", None, "not a date"])
     def test_a_missing_start_is_delivered_as_1900_01_01(self, valid_from):
@@ -493,8 +484,8 @@ class TestSpecs:
 
 
 class TestDateFormats:
-    def test_open_units_are_valid_until_9999_12_31(self):
-        assert {row["gyldig_til"] for row in _sor_rows()} == {"9999-12-31"}
+    def test_open_units_have_no_gyldig_til(self):
+        assert {row["gyldig_til"] for row in _sor_rows()} == {""}
 
     @pytest.mark.parametrize(
         ("value", "expected"),
@@ -521,9 +512,14 @@ class TestDateFormats:
         assert parse_export_date(value) is None
 
 
-def test_row_keys_are_exactly_the_delivered_columns():
+def test_row_keys_are_the_file_columns_then_the_table_only_ones():
     rows = build_export_rows(_spec(), [{"code": "A_NIVEAU_1", "display": "Rod"}])
-    assert list(rows[0].keys()) == BASE_COLUMNS
+    assert list(rows[0].keys()) == [
+        *BASE_COLUMNS,
+        "dw_is_deleted",
+        "dw_timestamp_insert",
+        "dw_timestamp_update",
+    ]
     assert BASE_COLUMNS == [
         "kode",
         "kode_parent",
@@ -532,10 +528,6 @@ def test_row_keys_are_exactly_the_delivered_columns():
         "navn",
         "type",
         "niveau",
-        "aktiv",
-        "dw_is_deleted",
-        "dw_timestamp_insert",
-        "dw_timestamp_update",
     ]
 
 
@@ -555,11 +547,14 @@ def test_niveau_is_depth_in_the_delivered_tree_per_root():
     }
 
 
-def test_type_comes_from_the_type_property():
-    rows = build_export_rows(
-        _spec(), [{"code": "A_NIVEAU_1", "display": "Rod", "type": "juridisk enhed"}]
-    )
-    assert rows[0]["type"] == "juridisk enhed"
+@pytest.mark.parametrize(
+    ("value", "expected"),
+    [("juridisk enhed", "juridisk enhed"), (None, "Ukendt"), ("", "Ukendt"), ("  ", "Ukendt")],
+)
+def test_type_and_navn_come_from_the_source_and_default_to_ukendt(value, expected):
+    # Magenta's import rejects a file with an empty type or navn.
+    rows = build_export_rows(_spec(), [{"code": "A_NIVEAU_1", "display": value, "type": value}])
+    assert (rows[0]["type"], rows[0]["navn"]) == (expected, expected)
 
 
 def test_mapping_machinery_is_gone():

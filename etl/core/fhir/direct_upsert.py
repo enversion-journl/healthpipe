@@ -54,11 +54,15 @@ class UpsertResult(tuple[int, int, list[str]]):
     succes-tallet alene ville maskere som en langsom succes. Tuplen er bevaret,
     så de mange kaldesteder, der pakker tre værdier ud, er uberørte; kun
     metadata-laget læser egenskaben.
+
+    ``written_ids`` er id'erne på de ressourcer, den identitetssikre skrivning
+    faktisk skrev; de øvrige stier sætter None.
     """
 
     recovered: int
     skipped: int
     withheld: int
+    written_ids: frozenset[str] | None
 
     def __new__(
         cls,
@@ -68,11 +72,13 @@ class UpsertResult(tuple[int, int, list[str]]):
         recovered: int = 0,
         skipped: int = 0,
         withheld: int = 0,
+        written_ids: frozenset[str] | None = None,
     ) -> UpsertResult:
         result = tuple.__new__(cls, (successes, failures, failed_ids))
         result.recovered = recovered
         result.skipped = skipped
         result.withheld = withheld
+        result.written_ids = written_ids
         return result
 
 

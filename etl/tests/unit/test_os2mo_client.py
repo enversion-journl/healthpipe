@@ -18,6 +18,7 @@ import pytest
 import requests
 import responses
 from core.os2mo.client import (
+    DEFAULT_FILE_STORE,
     DEFAULT_GRAPHQL_VERSION,
     OS2moClient,
     OS2moConfigurationError,
@@ -384,12 +385,14 @@ class TestUploadFile:
         _token_response()
         responses.add(responses.POST, GRAPHQL_URL, json={"data": {"upload_file": "ok"}}, status=200)
 
-        _client().upload_file("rsyd_sor_20261006_013000.csv", b"\xef\xbb\xbfCode\r\n1\r\n")
+        _client(file_store="INSIGHTS").upload_file(
+            "rsyd_sor_20261006_013000.csv", b"\xef\xbb\xbfCode\r\n1\r\n"
+        )
 
         parts = self._parts(responses.calls[-1].request)
         operations = json.loads(parts["operations"])
         assert "upload_file" in operations["query"]
-        assert operations["variables"] == {"file_store": "INSERTS", "file": None, "force": True}
+        assert operations["variables"] == {"file_store": "INSIGHTS", "file": None, "force": True}
         assert json.loads(parts["map"]) == {"0": ["variables.file"]}
         assert parts["0"] == b"\xef\xbb\xbfCode\r\n1\r\n"
 
@@ -547,6 +550,22 @@ class TestResourceConfiguration:
         monkeypatch.setenv("OS2MO_CLIENT_SECRET", "s3cret")
 
         assert os2mo_defs().resources["os2mo"].client_secret is not None
+
+    def test_an_empty_file_store_falls_back_to_the_default(self, monkeypatch):
+        from core.resources import os2mo_defs
+
+        monkeypatch.setenv("OS2MO_FILE_STORE", "")
+
+        assert os2mo_defs().resources["os2mo"].upload_file_store == DEFAULT_FILE_STORE
+
+    @pytest.mark.parametrize("file_store", ["INSERTS", "exports", " EXPORTS"])
+    def test_a_file_store_outside_the_enum_is_refused(self, monkeypatch, file_store):
+        from core.resources import os2mo_defs
+
+        monkeypatch.setenv("OS2MO_FILE_STORE", file_store)
+
+        with pytest.raises(OS2moConfigurationError, match="OS2MO_FILE_STORE"):
+            _ = os2mo_defs().resources["os2mo"].upload_file_store
 
     def test_an_explicit_version_still_wins(self, monkeypatch):
         from core.resources import os2mo_defs

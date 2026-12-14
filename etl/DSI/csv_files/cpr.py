@@ -33,13 +33,20 @@ from DSI.csv_files._sds_tar import (
     upsert_register,
 )
 from DSI.csv_files.cpr_layouts import LAYOUTS, Layout
-from DSI.csv_files.cpr_publication import CPR_PUBLICATION_LOCK, register_exists
+from DSI.csv_files.cpr_publication import (
+    CPR_PUBLICATION_LOCK,
+    begin_archive_publication,
+    register_exists,
+)
 from pydantic import Field
+from utils.sql.write_timestamp import WRITE_TIMESTAMP_UTC
 
 # d<YYMMDD>.<task number>; the task number is also in the start record.
 FILNAVN = re.compile(r"^d(?P<dato>\d{6})\.(?P<opgave>[a-z]\d{6})$", re.IGNORECASE)
 OPGAVE_GRUNDUDTRAEK = "l208110"
 OPGAVE_AENDRING = "l208109"
+# The only two files one production date may have.
+SAMME_DATO_PAR = ["aendring", "grundudtraek"]
 
 STARTRECORD = "000"
 SLUTRECORD = "999"
@@ -485,10 +492,18 @@ def _genskab_ext(conn) -> None:
 def sidst_indlaeste_leverance(mssql: MSSQLResource, *, kun_arkiverede: bool = True) -> tuple:
     """Production date and kind of the newest delivery where all the tables are archived.
 
-    With ``kun_arkiverede=False`` a delivery that is loaded to ext but not yet archived also
-    counts.
+    A base extract that is loaded but not archived counts as its date's change extract, so the
+    watermark stays on its date and the base extract is selected again. With
+    ``kun_arkiverede=False`` a delivery that is loaded to ext but not yet archived also counts.
     """
-    arkiveret = "HAVING COUNT(*) = COUNT([arkiveret_tidspunkt])" if kun_arkiverede else ""
+    art = "MAX([indlaesningstype])"
+    arkiveret = ""
+    if kun_arkiverede:
+        art = f"CASE WHEN COUNT(*) = COUNT([arkiveret_tidspunkt]) THEN {art} END"
+        arkiveret = (
+            "HAVING COUNT(*) = COUNT([arkiveret_tidspunkt]) "
+            "OR MAX([indlaesningstype]) = 'grundudtraek'"
+        )
     if not register_exists(mssql):
         return None, False
     with mssql.get_connection() as conn:
@@ -496,7 +511,7 @@ def sidst_indlaeste_leverance(mssql: MSSQLResource, *, kun_arkiverede: bool = Tr
         try:
             cursor.execute(
                 f"""
-                SELECT TOP 1 CONVERT(CHAR(8), [leverance_dato], 112), MAX([indlaesningstype])
+                SELECT TOP 1 CONVERT(CHAR(8), [leverance_dato], 112), {art}
                   FROM [meta].[CPRLeverance]
                  GROUP BY [leverance_dato]
                 {arkiveret}
@@ -530,13 +545,16 @@ def indlaest_filnavn(mssql: MSSQLResource, dato: str | None) -> str | None:
 
 
 def kontroller_ingen_anden_fil_paa_datoen(rod: str, dato: str | None, filnavn: str | None) -> None:
-    """Fail if the share has another file with the same production date as the loaded one."""
+    """Fail if the share has another file with the same production date as the loaded one,
+    other than the change extract and base extract pair."""
     if not dato or not filnavn:
         return
     andre = sorted(
         navn
         for sti in vaelg_filer(rod)
-        if filnavnsdato(navn := os.path.basename(sti)) == dato and navn != filnavn
+        if filnavnsdato(navn := os.path.basename(sti)) == dato
+        and navn != filnavn
+        and sorted((filart(navn), filart(filnavn))) != SAMME_DATO_PAR
     )
     if andre:
         raise ValueError(
@@ -546,28 +564,69 @@ def kontroller_ingen_anden_fil_paa_datoen(rod: str, dato: str | None, filnavn: s
         )
 
 
-def naeste_leverance(rod: str, sidst_indlaest: str | None) -> str | None:
+def kontroller_aendring_foer_grundudtraek(rod: str, sti: str, sidst_indlaest: str | None) -> None:
+    """Fail on a base extract after the watermark while the share has the change extract of its
+    date; the change extract must be loaded first."""
+    navn = os.path.basename(sti)
+    dato = filnavnsdato(navn)
+    if not sidst_indlaest or not dato or dato <= sidst_indlaest or filart(navn) != "grundudtraek":
+        return
+    aendringer = sorted(
+        andet
+        for andet_sti in vaelg_filer(rod)
+        if filnavnsdato(andet := os.path.basename(andet_sti)) == dato
+        and filart(andet) == "aendring"
+    )
+    if aendringer:
+        raise ValueError(
+            f"{navn}: the change extract {aendringer[0]} has the same production date and is "
+            f"not loaded. Load it first, or its events never reach the archive."
+        )
+
+
+def naeste_leverance(
+    rod: str, sidst_indlaest: str | None, sidst_var_grundudtraek: bool = False
+) -> str | None:
     """The oldest file not yet loaded, or None."""
-    ventende = _ventende(rod, sidst_indlaest)
+    ventende = _ventende(rod, sidst_indlaest, sidst_var_grundudtraek)
     return ventende[0][1] if ventende else None
 
 
-def efterslaeb(rod: str, sidst_indlaest: str | None) -> list[str]:
+def efterslaeb(
+    rod: str, sidst_indlaest: str | None, sidst_var_grundudtraek: bool = False
+) -> list[str]:
     """The production dates (YYYYMMDD) of the deliveries on the share that the archive does not
     yet know — oldest first. Empty when the archive is up to date."""
-    return [dato for dato, _ in _ventende(rod, sidst_indlaest)]
+    return [dato for dato, _ in _ventende(rod, sidst_indlaest, sidst_var_grundudtraek)]
 
 
-def _ventende(rod: str, sidst_indlaest: str | None) -> list[tuple[str, str]]:
-    """(date, path) for the deliveries after the watermark, oldest first; two on one date fail."""
+def _ventende(
+    rod: str, sidst_indlaest: str | None, sidst_var_grundudtraek: bool
+) -> list[tuple[str, str]]:
+    """(date, path) for the deliveries after the watermark, oldest first; two on one date fail
+    unless they are a change extract followed by a base extract."""
     ventende = [
         (dato, sti)
         for sti in vaelg_filer(rod)
-        if (dato := filnavnsdato(os.path.basename(sti)))
-        and (sidst_indlaest is None or dato > sidst_indlaest)
+        if (dato := filnavnsdato(navn := os.path.basename(sti)))
+        and (
+            sidst_indlaest is None
+            or dato > sidst_indlaest
+            or (
+                dato == sidst_indlaest
+                and not sidst_var_grundudtraek
+                and filart(navn) == "grundudtraek"
+            )
+        )
     ]
-    datoer = [dato for dato, _ in ventende]
-    dubletter = sorted({dato for dato in datoer if datoer.count(dato) > 1})
+    pr_dato: defaultdict = defaultdict(list)
+    for dato, sti in ventende:
+        pr_dato[dato].append(filart(os.path.basename(sti)))
+    dubletter = sorted(
+        dato
+        for dato, arter in pr_dato.items()
+        if len(arter) > 1 and sorted(arter) != SAMME_DATO_PAR
+    )
     if dubletter:
         raise ValueError(
             f"Several deliveries with the same production date on the share "
@@ -625,7 +684,11 @@ def ext_cpr(
             rod, sidst, indlaest_filnavn(mssql_target_staging, sidst)
         )
 
-        sti = os.path.join(rod, config.fil) if config.fil else naeste_leverance(rod, sidst)
+        sti = (
+            os.path.join(rod, config.fil)
+            if config.fil
+            else naeste_leverance(rod, sidst, sidst_var_grundudtraek)
+        )
         if sti is None:
             context.log.info("No new delivery to load; the archive is at %s", sidst)
             # Ext is emptied without a new file too, so the previous delivery is not archived again.
@@ -642,6 +705,7 @@ def ext_cpr(
             )
         if not os.path.isfile(sti):
             raise ValueError(f"{os.path.basename(sti)} does not exist in the delivery directory.")
+        kontroller_aendring_foer_grundudtraek(rod, sti, sidst)
 
         # Log-only DFM run that borrows the archive's checkpoint.
         dfm = DfmManager(mssql_target_staging, context)
@@ -704,6 +768,9 @@ def ext_cpr(
                     blindt_vindue[1],
                 )
             registrer_leverance(mssql_target_staging, leverance, blindt_vindue)
+            begin_archive_publication(
+                mssql_target_staging, leverance.produktionsdato, len(ARKIVTABELLER)
+            )
             if not leverance.personer_beroert:
                 # Nothing to archive; without the stamp the delivery would be left as pending.
                 marker_arkiveret(mssql_target_staging, leverance.produktionsdato)
@@ -714,7 +781,7 @@ def ext_cpr(
 
         i_alt = sum(skrevet.values())
         dfm.complete_dfm_run(run_ctx.log_id, rows_affected=i_alt)
-        venter = efterslaeb(rod, leverance.produktionsdato)
+        venter = efterslaeb(rod, leverance.produktionsdato, leverance.art == "grundudtraek")
         if venter:
             context.log.warning(
                 "Backlog: %d delivery(ies) waiting on the share after %s; the oldest is %s.",
@@ -776,8 +843,10 @@ def cpr_efterslaeb_er_lille(
     """How many deliveries wait after the latest loaded one, and how old is the oldest?"""
     rod = cpr_share.root()
     # Same starting point as ext_cpr's metadata: the loaded file, archived or not.
-    sidst, _ = sidst_indlaeste_leverance(mssql_target_staging, kun_arkiverede=False)
-    venter = efterslaeb(rod, sidst)
+    sidst, sidst_var_grundudtraek = sidst_indlaeste_leverance(
+        mssql_target_staging, kun_arkiverede=False
+    )
+    venter = efterslaeb(rod, sidst, sidst_var_grundudtraek)
     metadata = {
         "leverancer_i_efterslaeb": len(venter),
         "graense": EFTERSLAEB_GRAENSE,
@@ -804,10 +873,10 @@ def marker_arkiveret(mssql: MSSQLResource, leverance_dato: str) -> None:
         cursor = conn.cursor()
         try:
             cursor.execute(
-                """
+                f"""
                 UPDATE [meta].[CPRLeverance]
-                   SET [arkiveret_tidspunkt] = CAST(SYSDATETIME() AS datetime2(0)),
-                       [dw_timestamp_update] = CAST(SYSDATETIME() AS datetime2(0))
+                   SET [arkiveret_tidspunkt] = CAST(SYSUTCDATETIME() AS datetime2(0)),
+                       [dw_timestamp_update] = {WRITE_TIMESTAMP_UTC}
                  WHERE [leverance_dato] = CONVERT(date, ?, 112)
                 """,
                 (leverance_dato,),

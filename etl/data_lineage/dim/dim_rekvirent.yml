@@ -10,6 +10,12 @@ dso_lineage:
   Domain: [ERP]
   Description: "Rekvirent-/afdelingsdimension fra ILS med SOR-kobling"
   Grain: "Én række pr. rekvirent/afdeling"
+  Privacy: >
+    For hjemmepatienter (rtyp HP/OHP) er rekvirenten en person: display er
+    patientens navn, adresse og adresse2 er patientens egen adresse, og
+    kontaktperson er patienten eller en pårørende. Basismodellen maskerer ikke
+    felterne; maskering er datamartens ansvar. Øvrige rekvirenttyper er
+    organisatoriske enheder.
 
   SourceSystems:
     - ils: [codesystem.RekvirentConcept, codesystem.RekvirentHierarchy, codesystem.RekvirentProperties, dbo.rekv, dbo.postdi, ils_pro2_log.dbo.rekvUndtagne]
@@ -18,7 +24,10 @@ dso_lineage:
   Columns:
     dw_ek_Rekvirent:          { Type: PK, DataType: INT }
     code:                     { DataType: VARCHAR(100), Source: [ils.codesystem.RekvirentConcept.CODE] }
-    display:                  { DataType: NVARCHAR(500), Source: [ils.codesystem.RekvirentConcept.DISPLAY] }
+    display:
+      DataType: NVARCHAR(500)
+      Source: [ils.codesystem.RekvirentConcept.DISPLAY]
+      Description: "Rekvirentnavn. PII ved rtyp HP/OHP — maskering er datamartens ansvar"
     parent_code:               { DataType: VARCHAR(100), Source: [ils.codesystem.RekvirentHierarchy.parent_code] }
     level:                    { DataType: INT, Expr: "beregnet fra hierarkidybde" }
     entity_type:               { DataType: NVARCHAR(200), Source: [ils.codesystem.RekvirentProperties.entityType] }
@@ -32,9 +41,9 @@ dso_lineage:
     # abbreviations appear in Source below.
     #
     # All of them are joined into stg_dim_Rekvirent on normalised (sgh, rnr),
-    # outside the CodeSystem: codesystem.RekvirentProperties syncs to DSO with
-    # no masking view, and property rows are never stale-deleted, so a cleared
-    # source value would survive there forever.
+    # outside the CodeSystem: property rows in codesystem.RekvirentProperties
+    # are never stale-deleted, so a cleared source value would survive there
+    # forever.
     alternativt_rekvirentnummer:
       DataType: NVARCHAR(16)
       Source: [ils.dbo.rekv.altrnr]
@@ -42,11 +51,11 @@ dso_lineage:
     adresse:
       DataType: NVARCHAR(80)
       Source: [ils.dbo.rekv.adr]
-      Description: "Adresse (ILS: adr). Joinet ind udenom codesystemet. PII ved rtyp HP/OHP — maskeret i vw_dim.Rekvirent (DPA_ERP U-rolle)"
+      Description: "Adresse (ILS: adr). Joinet ind udenom codesystemet. PII ved rtyp HP/OHP — maskering er datamartens ansvar"
     adresse2:
       DataType: NVARCHAR(80)
       Source: [ils.dbo.rekv.adr2]
-      Description: "Adresselinje 2 (ILS: adr2). Joinet ind udenom codesystemet. PII ved rtyp HP/OHP — maskeret i vw_dim.Rekvirent (DPA_ERP U-rolle)"
+      Description: "Adresselinje 2 (ILS: adr2). Joinet ind udenom codesystemet. PII ved rtyp HP/OHP — maskering er datamartens ansvar"
     land:                     { DataType: NVARCHAR(6), Source: [ils.dbo.rekv.land] }
     postnummer:
       DataType: NVARCHAR(10)
@@ -60,7 +69,7 @@ dso_lineage:
     kontaktperson:
       DataType: NVARCHAR(80)
       Source: [ils.dbo.rekv.kontakt]
-      Description: "Kontaktperson (ILS: kontakt). Joinet ind udenom codesystemet. PII ved rtyp HP/OHP — maskeret i vw_dim.Rekvirent"
+      Description: "Kontaktperson (ILS: kontakt). Joinet ind udenom codesystemet. PII ved rtyp HP/OHP — maskering er datamartens ansvar"
     kontosted:
       DataType: NVARCHAR(34)
       Source: [ils.dbo.rekv.ktosted]

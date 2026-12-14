@@ -25,6 +25,7 @@ from infrastructure.utils.ddl_loader import (
     execute_sql_file,
     execute_sql_files_from_directory,
 )
+from utils.sql.write_timestamp import WRITE_TIMESTAMP_UTC
 
 # Schemas the linked-server user needs SELECT access to on staging.
 _STAGING_GRANT_SCHEMAS = ["map", "dim", "fct", "meta", "bridge", "fhir", "sec", "ref", "conceptmap"]
@@ -157,13 +158,16 @@ def staging_infra_functions(
     compute_kind="mssql",
     deps=["staging_infra_schemas", "staging_migrations", "staging_infra_ref"],
     tags={"layer": "staging", "type": "infrastructure", "domain": "shared_dimensions"},
-    description="Create shared dimension tables (dim.Borger, dim.BorgerDemografi, dim.Dato)",
+    description=(
+        "Create shared dimension tables (dim.Borger, dim.BorgerDemografi, dim.Dato, "
+        "dim.Personale, map.Personale, bridge.PersonaleKonto)"
+    ),
 )
 def staging_infra_shared_dimensions(
     context: dg.AssetExecutionContext,
     mssql_target_staging: MSSQLResource,
 ) -> dg.MaterializeResult:
-    """Create shared dimension tables (dim.Borger, dim.BorgerDemografi, dim.Dato).
+    """Create the shared dimension, map and bridge tables in tables/shared_dimensions.
 
     Depends on staging_migrations so the 20260515 drop-and-rebuild migration
     runs before the new dim.Borger DDL is applied, and on staging_infra_ref
@@ -178,7 +182,10 @@ def staging_infra_shared_dimensions(
     return dg.MaterializeResult(
         metadata={
             "files_executed": list(results.keys()),
-            "tables": "dim.Borger, dim.BorgerDemografi, dim.Dato",
+            "tables": (
+                "dim.Borger, dim.BorgerDemografi, dim.Dato, dim.Personale, map.Personale, "
+                "bridge.PersonaleKonto"
+            ),
         }
     )
 
@@ -273,7 +280,7 @@ def staging_infra_erp(
     return dg.MaterializeResult(
         metadata={
             "files_executed": all_files,
-            "tables": "map.Kontoplan, map.Kreditor, map.Leverandoervare, map.Aftale, map.ILSLeverandoer, map.AftaleVarePris, map.Faktura, map.Fakturalinje, map.Postering, map.Lager, map.Vareudlevering, map.Ordre, map.Rekvirent, map.ean, map.LagerbeholdningEgenskaber, map.AfdelingLagerbeholdningEgenskaber, map.Okosted, dim.Kontoplan, dim.Kreditor, dim.Leverandoervare, dim.Aftale, dim.ILSLeverandoer, dim.Faktura, dim.Fakturalinje, dim.Postering, dim.Lager, dim.Vareudlevering, dim.Ordre, dim.Rekvirent, dim.ean, dim.LagerbeholdningEgenskaber, dim.AfdelingLagerbeholdningEgenskaber, dim.Okosted, fct.Faktura, fct.Fakturalinje, fct.Postering, fct.Vareudlevering, fct.Ordre, fct.Lagerbeholdning, fct.AfdelingLagerbeholdning, fct.AftaleVarePris",
+            "tables": "map.Kontoplan, map.Kreditor, map.Leverandoervare, map.Aftale, map.ILSLeverandoer, map.AftaleVarePris, map.Faktura, map.Fakturalinje, map.Postering, map.Lager, map.Vareudlevering, map.Indkoeb, map.Ordre, map.Ordrelinje, map.Varemodtagelse, map.Rekvirent, map.EAN, map.LagerbeholdningEgenskaber, map.AfdelingLagerbeholdningEgenskaber, map.Okosted, dim.Kontoplan, dim.Kreditor, dim.Leverandoervare, dim.Aftale, dim.ILSLeverandoer, dim.Faktura, dim.Fakturalinje, dim.Postering, dim.Lager, dim.Vareudlevering, dim.Ordre, dim.Varemodtagelse, dim.Rekvirent, dim.EAN, dim.LagerbeholdningEgenskaber, dim.AfdelingLagerbeholdningEgenskaber, dim.Okosted, fct.Faktura, fct.Fakturalinje, fct.Postering, fct.Vareudlevering, fct.Indkoeb, fct.Ordre, fct.Ordrelinje, fct.Varemodtagelse, fct.Lagerbeholdning, fct.AfdelingLagerbeholdning, fct.AftaleVarePris",
         }
     )
 
@@ -306,10 +313,9 @@ def staging_infra_security(
     return dg.MaterializeResult(
         metadata={
             "files_executed": list(results.keys()),
-            "tables": "sec.RolleDomaene, sec.RBOrganisation, sec.RolleDomaeneHistorik, sec.SORTildelingHistorik",
+            "tables": "sec.RolleDomaene, sec.RBOrganisation, sec.ADGruppe, sec.ADGruppeMedlem, sec.RolleDomaeneHistorik, sec.SORTildelingHistorik",
             "functions": (
-                "sec.HentBrugerRolleDomaene, sec.BeskytDimLeverandoervare_v1, sec.HentDPASikkerhed, "
-                "sec.HentRBOrganisation"
+                "sec.HentBrugerRolleDomaene, sec.HentDPASikkerhed, sec.HentRBOrganisation"
             ),
         }
     )
@@ -460,7 +466,7 @@ def staging_infra_etl_routing_seed(
 
     rules = load_routing_rules_from_yaml()
 
-    merge_sql = """
+    merge_sql = f"""
         MERGE [meta].[IFDBAktivitetstypeRouting] AS tgt
         USING (SELECT ? AS aktivitetstype_kode, ? AS active_from) AS src
             ON tgt.[aktivitetstype_kode] = src.aktivitetstype_kode
@@ -473,7 +479,7 @@ def staging_infra_etl_routing_seed(
             [decided_by]           = ?,
             [decided_at]           = ?,
             [active_to]            = ?,
-            [dw_timestamp_update]  = SYSDATETIME()
+            [dw_timestamp_update]  = {WRITE_TIMESTAMP_UTC}
         WHEN NOT MATCHED THEN INSERT (
             [aktivitetstype_kode], [target_resource], [observation_category],
             [route_status], [rationale], [decided_by], [decided_at],
@@ -750,6 +756,31 @@ def staging_infra_db_space(
             "tables": "meta.DbSpaceSnapshot, meta.DbSpaceTopObject",
         }
     )
+
+
+# ============================================================================
+# COMPLETION MARKERS (read by systems outside this Dagster instance)
+# ============================================================================
+
+
+@dg.asset(
+    name="staging_infra_completion_marker",
+    group_name="staging_infrastructure",
+    compute_kind="mssql",
+    deps=["staging_infra_schemas", "staging_migrations"],
+    tags={"layer": "staging", "type": "infrastructure", "object": "table"},
+    description="Create meta.CompletionMarker, written by the completion marker sensor",
+)
+def staging_infra_completion_marker(
+    context: dg.AssetExecutionContext,
+    mssql_target_staging: MSSQLResource,
+) -> dg.MaterializeResult:
+    """Create meta.CompletionMarker on staging."""
+
+    execute_sql_file(mssql_target_staging, "tables/meta/06_completion_marker.sql", context)
+
+    context.log.info("Completion marker table deployed on staging")
+    return dg.MaterializeResult(metadata={"tables": "meta.CompletionMarker"})
 
 
 # ============================================================================

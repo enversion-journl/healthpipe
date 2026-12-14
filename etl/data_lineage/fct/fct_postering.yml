@@ -15,9 +15,8 @@ dso_lineage:
     - sydax: [Kreditor.Kreditortransaktion, Kreditor.Kreditor, Finans.Finanspostering, Finans.OmkostningsstedHierarki]
 
   Columns:
-    ref_ledgertrans_id:    { DataType: BIGINT, Source: [sydax.Finans.Finanspostering.ref_LedgertransId], Description: "SydAX forretningsnøgle / clustered PK i DDL / MERGE-nøgle." }
-
-    dw_ek_Postering:     { Type: FK, DataType: INT, FK-Target: dim.Postering, Source: [sydax.Finans.Finanspostering.Kildesystem, sydax.Finans.Finanspostering.ref_LedgertransId], Description: "Surrogatnøgle fra map.Postering; PK i fct.Postering og FK til dim.Postering." }
+    dw_ek_Postering:       { Type: PK, DataType: INT, FK-Target: dim.Postering, Description: "Deler primærnøgle med dim.Postering." }
+    bk_ref_ledgertrans_id: { DataType: BIGINT, Source: [sydax.Finans.Finanspostering.ref_LedgertransId], Description: "SydAX' id for posteringen (LedgerTrans)." }
     clean_code_Postering: { DataType: NVARCHAR(100), Source: [sydax.Finans.Finanspostering.Kildesystem, sydax.Finans.Finanspostering.ref_LedgertransId], Expr: "UPPER(TRIM(Kildesystem)) + '_' + ref_ledgertrans_id (fx 'SYDAX_123')" }
 
     dw_ek_Kreditor:      { Type: FK, DataType: INT, Source: [sydax.Kreditor.Kreditor.JuridiskEnhed] }

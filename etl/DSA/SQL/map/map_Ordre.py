@@ -17,8 +17,9 @@ from core.dfm_config import RunModeConfig
 from core.dfm_manager import DfmManager
 from core.resources import MSSQLResource
 from dagster import AssetExecutionContext, AssetKey, MaterializeResult, asset
+from utils.sql.write_timestamp import WRITE_TIMESTAMP_UTC
 
-INSERT_SQL = """
+INSERT_SQL = f"""
     INSERT INTO [map].[Ordre] (
         clean_code_Ordre,
         dw_timestamp_insert,
@@ -26,8 +27,8 @@ INSERT_SQL = """
     )
     SELECT
         source.clean_code_Ordre,
-        CAST(SYSDATETIME() AS datetime2(0)),
-        CAST(SYSDATETIME() AS datetime2(0))
+        {WRITE_TIMESTAMP_UTC},
+        {WRITE_TIMESTAMP_UTC}
     FROM [stg].[dim_Ordre_ils] source
     WHERE source.clean_code_Ordre IS NOT NULL
       AND NOT EXISTS (

@@ -36,6 +36,7 @@ buys nothing here.
 
 import dagster as dg
 from core.resources import MSSQLResource
+from utils.sql.write_timestamp import WRITE_TIMESTAMP_UTC
 
 
 @dg.asset(
@@ -64,10 +65,10 @@ def ref_organisation(
             # (1) fhir says deleted. Deletions only — the MERGE resurrects, so that
             # a cleared flag and a corrected sor_code land in the same statement.
             cursor.execute(
-                """
+                f"""
                 UPDATE tgt
                 SET dw_is_deleted        = 1,
-                    dw_timestamp_update = CAST(SYSDATETIME() AS datetime2(0))
+                    dw_timestamp_update = {WRITE_TIMESTAMP_UTC}
                 FROM [ref].[Organisation] tgt
                 INNER JOIN [fhir].[Organization] f
                     ON f.organization_id = tgt.organization_id
@@ -81,10 +82,10 @@ def ref_organisation(
             # so a live ref row here would keep a stale sor_code forever and block
             # any other UUID that later takes that code.
             cursor.execute(
-                """
+                f"""
                 UPDATE tgt
                 SET dw_is_deleted        = 1,
-                    dw_timestamp_update = CAST(SYSDATETIME() AS datetime2(0))
+                    dw_timestamp_update = {WRITE_TIMESTAMP_UTC}
                 FROM [ref].[Organisation] tgt
                 INNER JOIN [fhir].[Organization] f
                     ON f.organization_id = tgt.organization_id
@@ -96,10 +97,10 @@ def ref_organisation(
 
             # (3) UUID gone from fhir entirely.
             cursor.execute(
-                """
+                f"""
                 UPDATE tgt
                 SET dw_is_deleted        = 1,
-                    dw_timestamp_update = CAST(SYSDATETIME() AS datetime2(0))
+                    dw_timestamp_update = {WRITE_TIMESTAMP_UTC}
                 FROM [ref].[Organisation] tgt
                 WHERE tgt.dw_is_deleted = 0
                   AND NOT EXISTS (
@@ -113,7 +114,7 @@ def ref_organisation(
             # (4) INSERT new UUIDs, and for matched rows set sor_code and
             # dw_is_deleted together — this is the only statement that resurrects.
             cursor.execute(
-                """
+                f"""
                 MERGE INTO [ref].[Organisation] AS tgt
                 USING (
                     SELECT
@@ -131,8 +132,8 @@ def ref_organisation(
                             dw_is_deleted, dw_timestamp_insert, dw_timestamp_update)
                     VALUES (src.organization_id, src.sor_code,
                             src.dw_is_deleted,
-                            CAST(SYSDATETIME() AS datetime2(0)),
-                            CAST(SYSDATETIME() AS datetime2(0)))
+                            {WRITE_TIMESTAMP_UTC},
+                            {WRITE_TIMESTAMP_UTC})
 
                 WHEN MATCHED AND (
                        ISNULL(tgt.sor_code, '') <> ISNULL(src.sor_code, '')
@@ -141,7 +142,7 @@ def ref_organisation(
                     UPDATE SET
                         sor_code            = src.sor_code,
                         dw_is_deleted        = src.dw_is_deleted,
-                        dw_timestamp_update = CAST(SYSDATETIME() AS datetime2(0));
+                        dw_timestamp_update = {WRITE_TIMESTAMP_UTC};
             """
             )
             merge_affected = cursor.rowcount

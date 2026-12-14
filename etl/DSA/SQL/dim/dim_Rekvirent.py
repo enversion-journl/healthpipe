@@ -23,6 +23,7 @@ from core.resources import MSSQLResource
 from dagster import AssetExecutionContext, AssetKey, MaterializeResult, asset
 from DSA.SQL.common.ils_clean_code_shared import sql_norm_code
 from DSA.SQL.common.rekvirent_kontaktinfo import KONTAKTINFO_COLUMNS
+from utils.sql.write_timestamp import WRITE_TIMESTAMP_UTC
 
 # Normalize dim property values the same way ref.RekvirentUndtagelse builds
 # sgh/rnr — shared expression, not a hand-copy: the two sides of this join must
@@ -105,7 +106,7 @@ def _merge_sql() -> str:
 {update_set}                        dw_ek_Organisation = source.dw_ek_Organisation,
                         dw_ek_Rekvirent_parent = source.dw_ek_Rekvirent_parent,
                         er_undtaget = source.er_undtaget,
-                        dw_timestamp_update = CAST(SYSDATETIME() AS datetime2(0))
+                        dw_timestamp_update = {WRITE_TIMESTAMP_UTC}
                 WHEN NOT MATCHED BY TARGET THEN
                     INSERT (
                         dw_ek_Rekvirent, code, display, parent_code, [level],
@@ -121,7 +122,7 @@ def _merge_sql() -> str:
                         source.code_sor, source.sor_relationship,
 {insert_vals}                        source.dw_ek_Organisation, source.dw_ek_Rekvirent_parent,
                         source.er_undtaget,
-                        CAST(SYSDATETIME() AS datetime2(0)), CAST(SYSDATETIME() AS datetime2(0))
+                        {WRITE_TIMESTAMP_UTC}, {WRITE_TIMESTAMP_UTC}
                     )
                 OUTPUT $action;
 """

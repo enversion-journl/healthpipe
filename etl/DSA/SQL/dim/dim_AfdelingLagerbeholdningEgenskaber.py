@@ -12,6 +12,7 @@ import dagster as dg
 from core.dfm_config import RunModeConfig
 from core.dfm_manager import DfmManager
 from core.resources import MSSQLResource
+from utils.sql.write_timestamp import WRITE_TIMESTAMP_UTC
 
 
 @dg.asset(
@@ -47,7 +48,7 @@ def dim_AfdelingLagerbeholdningEgenskaber(
                     SELECT
                         m.dw_ek_AfdelingLagerbeholdningEgenskaber,
                         stg.clean_code_AfdelingLagerbeholdningEgenskaber,
-                        stg.lnr, stg.brik
+                        stg.brik
                     INTO #AfdLagerbehEgen_Resolved                    FROM [stg].[dim_AfdelingLagerbeholdningEgenskaber_ils] stg
                     INNER JOIN [map].[AfdelingLagerbeholdningEgenskaber] m
                         ON m.clean_code_AfdelingLagerbeholdningEgenskaber
@@ -57,25 +58,24 @@ def dim_AfdelingLagerbeholdningEgenskaber(
                 resolved_count = cursor.rowcount
 
                 cursor.execute(
-                    """
+                    f"""
                     MERGE INTO [dim].[AfdelingLagerbeholdningEgenskaber] AS tgt
                     USING #AfdLagerbehEgen_Resolved AS src
                         ON tgt.dw_ek_AfdelingLagerbeholdningEgenskaber = src.dw_ek_AfdelingLagerbeholdningEgenskaber
                     WHEN MATCHED THEN UPDATE SET
                         tgt.clean_code_AfdelingLagerbeholdningEgenskaber = src.clean_code_AfdelingLagerbeholdningEgenskaber,
-                        tgt.lnr = CASE WHEN src.lnr IS NOT NULL AND src.lnr <> '' THEN src.lnr ELSE tgt.lnr END,
                         tgt.brik = src.brik,
-                        tgt.dw_timestamp_update = SYSDATETIME()
+                        tgt.dw_timestamp_update = {WRITE_TIMESTAMP_UTC}
                     WHEN NOT MATCHED THEN INSERT (
                         dw_ek_AfdelingLagerbeholdningEgenskaber,
                         clean_code_AfdelingLagerbeholdningEgenskaber,
-                        lnr, brik,
+                        brik,
                         dw_timestamp_insert, dw_timestamp_update
                     ) VALUES (
                         src.dw_ek_AfdelingLagerbeholdningEgenskaber,
                         src.clean_code_AfdelingLagerbeholdningEgenskaber,
-                        src.lnr, src.brik,
-                        SYSDATETIME(), SYSDATETIME()
+                        src.brik,
+                        {WRITE_TIMESTAMP_UTC}, {WRITE_TIMESTAMP_UTC}
                     );
                 """
                 )

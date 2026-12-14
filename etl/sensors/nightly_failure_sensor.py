@@ -39,7 +39,6 @@ import json
 import os
 from collections.abc import Mapping
 from datetime import datetime, timedelta
-from zoneinfo import ZoneInfo
 
 import dagster as dg
 from schedules.schedule_default_status import get_sensor_default_status
@@ -48,8 +47,8 @@ from utils.azure_devops.reports_branch import (
     failure_fingerprint,
     truncate_trace,
 )
+from utils.business_time import DW_TIMEZONE
 
-_TZ = ZoneInfo("Europe/Copenhagen")
 _MAX_REPORTS_PER_RUN = 20
 _MAX_OCCURRENCES = 10
 _AGENT_DEADLINE_HOUR = 7
@@ -84,7 +83,7 @@ def is_automation_run(run_tags: Mapping[str, str] | None) -> bool:
 
 def report_date(now: datetime | None = None) -> str:
     """Branch date for a failure: rolls at 07:00 so the overnight window stays together."""
-    now = now or datetime.now(tz=_TZ)
+    now = now or datetime.now(tz=DW_TIMEZONE)
     return (now + timedelta(hours=24 - _AGENT_DEADLINE_HOUR)).strftime("%Y-%m-%d")
 
 
@@ -198,7 +197,7 @@ def build_nightly_failure_sensor() -> dg.SensorDefinition:
         if not failures:
             return dg.SkipReason(f"Run '{run.run_id}' failed but no failure events were found.")
 
-        now = datetime.now(tz=_TZ)
+        now = datetime.now(tz=DW_TIMEZONE)
         branch = f"nightly/{report_date(now)}-{env}"
         base_branch = os.getenv("NIGHTLY_REPORT_BASE_BRANCH", "development")
         occurrence_base = {

@@ -31,7 +31,8 @@ def _arc_config(
 
     All 5 MySupply archives share the same shape — keyed on `id`, upsert with
     change-detect, no delete detection, gap-free checkpoint via flow_start.
-    Only target_table and non_key_columns vary.
+    Only target_table and non_key_columns vary. `dw_is_deleted` is set only by
+    dqa_arc_remediation, and the merge clears it on any row the extract delivers.
 
     All 5 opt into the single INSERT...SELECT fast path for their
     (empty-target) first load. Safe because MySupply source ``id`` is each
@@ -54,6 +55,7 @@ def _arc_config(
         strategy="upsert",
         update_only_on_change=True,
         detect_deletes=False,
+        revive_soft_deleted=True,
         upstream_is_full_load=False,
         enable_bulk_insert_on_first_load=True,
     )

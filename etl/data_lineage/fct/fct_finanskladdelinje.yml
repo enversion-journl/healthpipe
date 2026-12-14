@@ -31,8 +31,8 @@ dso_lineage:
 
     debet:   { Type: Measure, DataType: DECIMAL(30,12), Source: [sydax.Finans.Finanskladdelinje.Debet] }
     kredit:  { Type: Measure, DataType: DECIMAL(30,12), Source: [sydax.Finans.Finanskladdelinje.Kredit] }
-    dw_timestamp_insert:     { Type: Audit, DataType: DATETIME2(0), Expr: "SYSDATETIME() ved første INSERT" }
-    dw_timestamp_update:     { Type: Audit, DataType: DATETIME2(0), Expr: "SYSDATETIME() ved INSERT (= dw_timestamp_insert) og ved hver UPDATE" }
+    dw_timestamp_insert:     { Type: Audit, DataType: DATETIME2(0), Expr: "SYSUTCDATETIME() ved første INSERT" }
+    dw_timestamp_update:     { Type: Audit, DataType: DATETIME2(0), Expr: "SYSUTCDATETIME() ved INSERT (= dw_timestamp_insert) og ved hver UPDATE" }
 
   Notes:
     - "SOR organisation for reporting: opløses via conceptmap.OkostedToSOR (vw_okosted_to_sor: dw_ek_Okosted → dw_ek_Organisation_target). fct.Finanskladdelinje has no dw_ek_Organisation column."

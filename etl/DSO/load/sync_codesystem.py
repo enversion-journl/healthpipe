@@ -14,6 +14,7 @@ from DSO.load.sync_utils import (
     compare_row_counts,
     sync_table_via_linked_server,
 )
+from utils.sql.business_time import TODAY_DK_SQL
 from utils.sql.write_timestamp import WRITE_TIMESTAMP_UTC
 
 
@@ -238,8 +239,8 @@ def _build_sfi_search_document_refresh_sql() -> str:
             FROM [codesystem].[SFIAliasMember] AS m
             INNER JOIN [codesystem].[SFIAlias] AS a
                 ON a.[alias_code] = m.[alias_code]
-            WHERE a.[active_from] <= CAST(GETDATE() AS DATE)
-              AND (a.[active_to] IS NULL OR a.[active_to] >= CAST(GETDATE() AS DATE))
+            WHERE a.[active_from] <= {TODAY_DK_SQL}
+              AND (a.[active_to] IS NULL OR a.[active_to] >= {TODAY_DK_SQL})
             GROUP BY m.[sfi_code]
         ),
         override_text AS (

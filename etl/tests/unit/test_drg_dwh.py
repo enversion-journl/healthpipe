@@ -15,8 +15,8 @@ import re
 from pathlib import Path
 
 import pytest
-from DSA.SQL.dim.dim_DRGKontaktEgenskaber import ATTRIBUTES as EGENSKABER_ATTRIBUTES
-from DSA.SQL.dim.dim_DRGKontaktEgenskaber import MERGE_SQL as EGENSKABER_MERGE_SQL
+from DSA.SQL.dim.dim_DRGKontakt import ATTRIBUTES as EGENSKABER_ATTRIBUTES
+from DSA.SQL.dim.dim_DRGKontakt import MERGE_SQL as EGENSKABER_MERGE_SQL
 from DSA.SQL.dim.dim_DRGKontaktKlassifikation import ATTRIBUTES as KLASS_DIM_ATTRIBUTES
 from DSA.SQL.dim.dim_DRGKontaktKlassifikation import BESKRIVELSE_REFRESH_SQL, DENORMALISED
 from DSA.SQL.dim.dim_DRGKontaktKlassifikation import MERGE_SQL as KLASS_MERGE_SQL
@@ -77,8 +77,8 @@ def test_klassifikation_clean_code_er_laengde_praefikset():
 # ---------------------------------------------------------------------------
 
 
-def test_dim_egenskaber_ddl_matcher_mappingen():
-    ddl = _ddl_columns("03_dims.sql", "DRGKontaktEgenskaber")
+def test_dim_drgkontakt_ddl_matcher_mappingen():
+    ddl = _ddl_columns("03_dims.sql", "DRGKontakt")
     forventet = [
         "dw_ek_DRGKontakt",
         "clean_code_DRGKontakt",
@@ -148,7 +148,7 @@ def test_dim_merges_bruger_except_change_detection():
         assert "WHEN NOT MATCHED BY SOURCE" not in sql  # dims retirerer aldrig
 
 
-def test_dim_egenskaber_except_daekker_alle_attributter():
+def test_dim_drgkontakt_except_daekker_alle_attributter():
     matched = EGENSKABER_MERGE_SQL.split("WHEN NOT MATCHED")[0]
     for col in EGENSKABER_ATTRIBUTES:
         assert f"src.[{col}]" in matched and f"tgt.[{col}]" in matched
@@ -182,7 +182,7 @@ def test_pre_stg_delta_vindue_omfatter_alle_downstream_ejere():
         Path(__file__).resolve().parents[2] / "DSA" / "SQL" / "staging" / "pre_stg_DRGKontakt.py"
     ).read_text()
     for ejer in (
-        'get_checkpoint("dim", "DRGKontaktEgenskaber")',
+        'get_checkpoint("dim", "DRGKontakt")',
         'get_checkpoint("dim", "DRGKontaktKlassifikation")',
         'get_checkpoint("fct", "DRGKontakt")',
     ):
@@ -243,7 +243,7 @@ def test_assets_er_registreret_med_drg_grupper():
             grupper[spec.key.to_user_string()] = spec.group_name
     assert grupper["map_DRGKontakt"] == "drg_map"
     assert grupper["map_DRGKontaktKlassifikation"] == "drg_map"
-    assert grupper["dim_DRGKontaktEgenskaber"] == "drg_dimension"
+    assert grupper["dim_DRGKontakt"] == "drg_dimension"
     assert grupper["dim_DRGKontaktKlassifikation"] == "drg_dimension"
     assert grupper["fct_DRGKontakt"] == "drg_fact"
 

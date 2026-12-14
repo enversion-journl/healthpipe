@@ -22,6 +22,7 @@ from core.dfm_config import RunModeConfig
 from core.dfm_manager import DfmManager
 from core.resources import MSSQLResource
 from dagster import AssetExecutionContext, AssetKey, MaterializeResult, asset
+from utils.sql.write_timestamp import WRITE_TIMESTAMP_UTC
 
 
 @asset(
@@ -59,7 +60,7 @@ def map_Leverandoervare(
                 context.log.info(f"Unified stg.dim_Leverandoervare has {stg_count} rows")
 
                 cursor.execute(
-                    """
+                    f"""
                 INSERT INTO [map].[Leverandoervare] (
                     bk_kreditor,
                     bk_leverandoer_varenummer,
@@ -71,8 +72,8 @@ def map_Leverandoervare(
                     v.bk_kreditor,
                     v.bk_leverandoer_varenummer,
                     v.clean_code_Leverandoervare,
-                    CAST(SYSDATETIME() AS datetime2(0)),
-                    CAST(SYSDATETIME() AS datetime2(0))
+                    {WRITE_TIMESTAMP_UTC},
+                    {WRITE_TIMESTAMP_UTC}
                 FROM [stg].[dim_Leverandoervare] v
                 WHERE NOT EXISTS (
                     SELECT 1

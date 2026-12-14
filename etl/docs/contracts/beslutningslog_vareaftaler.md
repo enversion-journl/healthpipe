@@ -10,10 +10,12 @@
 
 Se [hovedloggen](beslutningslog_principper.md) for principper og
 læsevejledning. Dækningen her er ERP-sporet ILS → dimensionel model, afgrænset til
-leverandøraftalernes varer og priser (`fct.AftaleVarePris`,
-`dim.Leverandoervare`, `bridge.LeverandoervareILSVare`). Kildesemantikken er
-afklaret med og verificeret af forretningsekspert i Strategisk Indkøb
-(oktober 2026).
+leverandøraftalerne og deres varer, priser og indkøbsstyring (`dim.Aftale`,
+`fct.AftaleVarePris`, `dim.Leverandoervare`, `bridge.LeverandoervareILSVare`,
+`bridge.AftaleLager`).
+Kildesemantikken er afklaret med og verificeret af forretningsekspert i
+Strategisk Indkøb (oktober 2026); afsnittet om indkøbsstyring bygger alene på
+målinger i data.
 
 ## Kildernes rollefordeling
 
@@ -25,6 +27,14 @@ prisrækker medtages som syntetiske dækningsrækker med tom pris
 den har fået sin første prisversion — filtrér på `har_prisversion = 1`, hvis
 man kun vil se rigtige prisversioner (det giver paritet med ILS'
 referencevisning, som ikke kender prisløse linjer).
+
+**`dim.Aftale` bygges fra aftalehovederne i `lafth`, ikke fra `laftd`.** En
+aftale har en række i `dim.Aftale`, så snart ILS har et aftalehoved for den,
+også før eller helt uden varelinjer. Ingen af dimensionens kolonner kommer fra
+varelinjerne. Bygget fra `laftd` ville en aftale uden varelinjer mangle, og en
+indkøbs- eller ordrelinje på den ville få `dw_ek_Aftale = -1`. *Aftager:*
+`dim.Aftale` kan indeholde aftaler, der ikke har rækker i `fct.AftaleVarePris`.
+*Status:* Fastlagt.
 
 **`laftd`'s egne pris-, pakstr- og lvnr-kolonner er historiske levn og
 ignoreres overalt.** Dataprofilering viste, at `laftd.pris##1` kun matcher den
@@ -78,6 +88,14 @@ aftalelinjen, ikke prisversionen. Linjens start bruges fortsat internt som
 `dw_valid_from` på syntetiske rækker. *Aftager:* aftale-attributter læses på
 `dim.Aftale`, ikke på fakten.
 
+**Leverandøren nås via `dim.ILSLeverandoer`.** Fakten bærer
+`dw_ek_ILSLeverandoer`, og leverandørens CVR ligger på
+`dim.ILSLeverandoer.dw_ek_Kreditor` — samme kobling som `fct.Ordre` og
+`fct.Indkoeb` bruger. `dw_ek_Kreditor` er udgået af fakten og af
+`dim.Aftale`. *Aftager:* for analyser på CVR-niveau joines `fct.AftaleVarePris`
+→ `dim.ILSLeverandoer` → `dim.Kreditor`. Se
+`etl/docs/source_systems/ils/ils_leverandoer_kobling_beslutningsnotat.md`.
+
 **`kilder`-kolonnen (slot-provenans) er udgået med fan-out'en.** Behovet for
 at vide, hvilken kildekolonne en række kom fra, fandtes kun så længe slots
 blev vendt ned som rækker. *Aftager:* provenansen er nu strukturel —
@@ -107,3 +125,39 @@ frem for MERGE-reconciliation, fordi grain-skiftet gjorde alle eksisterende
 rækker og map-identiteter forældede, og ERP-sporet alligevel stod foran en
 samlet nulstilling. *Aftager:* `dw_sk`-/`dw_ek`-værdier fra før oktober 2026
 kan ikke sammenlignes med værdier efter genopbygningen.
+
+## Indkøbsstyring (`bridge.AftaleLager`)
+
+Tallene i dette afsnit er målt på staging-arkivet 18. november 2026.
+`arc.ils_lafthsgh` ("Benyttes af") har arkiveret siden 14. juli 2026.
+
+**`arc.ils_lafthsgh` kører uden slettedetektion, fordi ILS ikke sletter
+styringsrækker.** `lafthsgh` indlæses fuldt hver kørsel, så arkivet kunne markere
+rækker, der forsvinder fra kilden, og `bridge.AftaleLager` og
+`dim.Aftale.alle_maa_benytte` ville så følge med, når en styring blev ophævet.
+Arkivet sletter aldrig rækker, så sammenlignes `arc.ils_lafthsgh` med
+`ext.ils_lafthsgh` på `prrowid`, ses alle rækker, ILS har slettet, siden
+arkiveringen startede. Ingen af de 40.945 styringsrækker er forsvundet, selv om
+styringen på aftaler i ILS er redigeret i perioden. Samme sammenligning viser, at
+ILS i perioden har slettet 26 aftaler i `lafth` og rækker i `rekv` og `lev`, så
+sletninger i ILS når frem til udtrækket. *Aftager:* ophæves en styring ved at
+slette rækken i ILS, bliver den stående i `bridge.AftaleLager`, og
+`alle_maa_benytte` forbliver 0. Det er ikke observeret. Målingen udelukker ikke,
+at en bruger fjerner et enkelt sygehus fra en aftale, der stadig findes. Kun 48
+aftaler har styring, så vinduet er smalt, og sammenligningen kan gentages når som
+helst, fordi den dækker hele perioden fra arkiveringens start. *Status:* Fastlagt.
+
+**ILS rydder ikke styringen op, når en aftale slettes.** 38.978 af
+styringsrækkerne (95 %) hører til 1.093 aftaler, som ikke findes i
+`arc.ils_lafth`. De ældste er fra 2009, de nyeste fra september 2025. Kun 48
+aftaler i ILS har styring (1.967 rækker), og ingen af de 26 aftaler, ILS har
+slettet siden juli, havde styring. Styringen overlever altså sin aftale i ILS.
+*Aftager:* arkivet beholder hver aftale, det har set, også når ILS siden sletter
+den. De 1.093 aftaler blev slettet, før arkiveringen af `lafth` startede
+9. juli 2026, så for dem rummer arkivet kun den historiske styring, ikke selve
+aftalen. *Status:* Kendt begrænsning.
+
+**ILS sletter inaktive aftaler, ikke kun udløbne.** Alle 26 aftaler, ILS har
+slettet siden juli, var inaktive (`aktiv = 0`), og 9 af dem havde `slut` efter
+18. november 2026. *Aftager:* en aftale kan forsvinde fra ILS før sin slutdato;
+arkivet og `dim.Aftale` beholder den. *Status:* Fastlagt.

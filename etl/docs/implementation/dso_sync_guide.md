@@ -29,8 +29,8 @@ DSA (Staging DB)                              DSO (Reporting DB)
                                                         |
                                                         v
                                               +------------------------+
-                                              | vw_dim.* / vw_fct.*    |
-                                              | (Security views)       |
+                                              | vw_* (only with a      |
+                                              | reason, see Step 4)    |
                                               +------------------------+
 ```
 
@@ -139,7 +139,7 @@ Add it to the appropriate list in the same file. For a new file, import its list
 
 ### Step 4: Create the view (optional)
 
-If the table needs a view, add the `CREATE OR ALTER VIEW` DDL to the appropriate SQL file under `infrastructure/ddl/views/erp/` or `infrastructure/ddl/views/security/`.
+A synced table gets no view by default: the datamarts read `dim.*` and `fct.*` directly. Add a view only with a reason from section 5 of `docs/basismodel/04_DSO_sync_til_DSO.md`, as `CREATE OR ALTER VIEW` DDL under `infrastructure/ddl/views/{domain}/`.
 
 ### SyncTableConfig Field Reference
 

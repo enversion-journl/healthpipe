@@ -135,8 +135,7 @@ CAREPLAN_CHUNK_STAGE = ChunkedPipelineStage.from_env(
     cleanup_resource_types={"CarePlan"},
 )
 
-# MSSQL caps a statement at 2100 parameters; 999 leaves room and matches the
-# chunking used by the other archive child-row fetches.
+# MSSQL caps a statement at 2100 parameters; 999 leaves room.
 _IN_CLAUSE_CHUNK = 999
 
 # The patient archive, read to group re-issued PATIENT_IDs onto one person.

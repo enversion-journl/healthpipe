@@ -15,10 +15,10 @@ organisation_cs_job = dg.define_asset_job(
     selection=dg.AssetSelection.assets(
         # --- Source extracts + archives for the *-to-SOR codesystems (kept in the
         # job so the daily run builds them from FRESH source data). cs_lager /
-        # cs_rekvirent read the ILS DFM archive (arc.ils_*), so both the DFM extract
-        # (ext.ils_* — fresh 1:1 pull from ILS) and its archive upsert run here. The
-        # same arc.ils_* assets are also maintained by erp_daily_dfm — a harmless
-        # redundant refresh. ---
+        # cs_rekvirent read the ILS DFM archive (arc.ils_*) and cs_okosted the SydAX
+        # one (arc.sydax_omkostningssted_hierarki), so the DFM extracts and their
+        # archive upserts run here. erp_daily_dfm_job runs the same archive assets,
+        # and cs_lager, cs_rekvirent and the Okosted chain as well, for its facts. ---
         "extract_ean_nemhandel",  # cs_ean source (NemHandel)
         "ext_epji_location",  # cs_shakalike source (EPJI location)
         "arc_epji_shakalike",  # cs_shakalike source (EPJI archive)
@@ -30,12 +30,8 @@ organisation_cs_job = dg.define_asset_job(
         "arc_ils_rekv",  # cs_rekvirent source (ILS)
         "ext_ils_rekvgrp",
         "arc_ils_rekvgrp",  # cs_rekvirent source (ILS)
-        # NOTE: cs_okosted sources the SYDAX omkostningssted hierarchy from the DFM
-        # archive (arc.sydax_*), which the sydax_archive group in erp_daily_dfm_job
-        # maintains daily and which always holds the full current-version history.
-        # cs_okosted UPSERTs (no delete) into the persistent codesystem.Okosted*
-        # tables that stg/dim_Okosted read, so a from-scratch rebuild is safe to run
-        # directly after the sydax_archive group — no prerequisite full-load.
+        "ext_sydax_omkostningssted_hierarki",
+        "arc_sydax_omkostningssted_hierarki",  # cs_okosted source (SydAX)
         # Kuraterede conceptmap-CSV'er (eneste mapping-kilde for ERP->SOR)
         "ext_csv_ean_to_sor",
         "ext_csv_lager_to_sor",

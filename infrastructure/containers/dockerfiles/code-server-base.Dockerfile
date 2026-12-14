@@ -22,7 +22,7 @@ FROM --platform=$BUILDPLATFORM python:3.12-slim-bookworm AS lock
 RUN pip install --no-cache-dir uv==0.12.19
 WORKDIR /src
 COPY pyproject.toml uv.lock ./
-RUN uv export --locked --extra dev --no-emit-project --no-emit-package pip \
+RUN uv export --locked --no-emit-project --no-emit-package pip \
     --format requirements-txt -o /requirements.txt
 
 FROM python:3.12-slim-bookworm

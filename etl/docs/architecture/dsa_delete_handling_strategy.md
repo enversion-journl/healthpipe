@@ -67,17 +67,17 @@ WHEN MATCHED THEN
         tgt.Kreditor_Navn = src.Kreditor_Navn,
         ...,
         tgt.dw_is_deleted = 0,  -- Reset flag if row reappears
-        tgt.dw_timestamp_update = CAST(SYSDATETIME() AS datetime2(0))
+        tgt.dw_timestamp_update = CAST(SYSUTCDATETIME() AS datetime2(0))
 
 WHEN NOT MATCHED BY TARGET THEN
     INSERT (dw_ek_Kreditor, Kreditor_Navn, ..., dw_is_deleted, dw_timestamp_insert, dw_timestamp_update)
-    VALUES (src.dw_ek_Kreditor, src.Kreditor_Navn, ..., 0, CAST(SYSDATETIME() AS datetime2(0)), CAST(SYSDATETIME() AS datetime2(0)))
+    VALUES (src.dw_ek_Kreditor, src.Kreditor_Navn, ..., 0, CAST(SYSUTCDATETIME() AS datetime2(0)), CAST(SYSUTCDATETIME() AS datetime2(0)))
 
 -- NEW: Soft-delete rows no longer in source
 WHEN NOT MATCHED BY SOURCE AND tgt.dw_is_deleted = 0 THEN
     UPDATE SET
         tgt.dw_is_deleted = 1,
-        tgt.dw_timestamp_update = CAST(SYSDATETIME() AS datetime2(0));
+        tgt.dw_timestamp_update = CAST(SYSUTCDATETIME() AS datetime2(0));
 ```
 
 Key details:
@@ -243,7 +243,7 @@ WHEN NOT MATCHED BY SOURCE
 THEN
     UPDATE SET
         tgt.dw_is_deleted = 1,
-        tgt.dw_timestamp_update = CAST(SYSDATETIME() AS datetime2(0));
+        tgt.dw_timestamp_update = CAST(SYSUTCDATETIME() AS datetime2(0));
 ```
 
 This catches deletions within recently reprocessed partitions but not in stale partitions. Stale partitions are addressed by Tier 3.

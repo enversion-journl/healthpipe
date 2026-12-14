@@ -630,8 +630,8 @@ def test_ext_create_sql_er_ordret():
         "    [DRG] NVARCHAR(6) NOT NULL,\n"
         "    [BESKRIVELSE] NVARCHAR(500) NULL,\n"
         "    [leverance_dato] DATE NOT NULL,\n"
-        "    [dw_timestamp_insert] DATETIME2(0) NOT NULL DEFAULT GETDATE(),\n"
-        "    [dw_timestamp_update] DATETIME2(0) NOT NULL DEFAULT GETDATE()\n"
+        "    [dw_timestamp_insert] DATETIME2(0) NOT NULL DEFAULT SYSUTCDATETIME(),\n"
+        "    [dw_timestamp_update] DATETIME2(0) NOT NULL DEFAULT SYSUTCDATETIME()\n"
         ");"
     )
 
@@ -643,7 +643,7 @@ def test_ext_create_sql_tager_flere_indledende_linjer():
         [("CPR", 500, False)],
     )
     assert "    [kadence] NVARCHAR(1) NOT NULL,\n    [leverance_tidsstempel]" in sql
-    assert sql.endswith("DEFAULT GETDATE()\n);")
+    assert sql.endswith("DEFAULT SYSUTCDATETIME()\n);")
 
 
 def test_execute_statements_koerer_hvert_udsagn_og_committer():

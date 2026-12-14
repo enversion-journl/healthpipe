@@ -115,6 +115,13 @@ ERP_DIM_CONFIGS = {
         mode="watermark",
         watermark_column="dw_timestamp_update",
     ),
+    "dim_Varemodtagelse": SyncTableConfig(
+        schema="dim",
+        table="Varemodtagelse",
+        primary_key="dw_ek_Varemodtagelse",
+        mode="watermark",
+        watermark_column="dw_timestamp_update",
+    ),
     "dim_Lager": SyncTableConfig(
         schema="dim",
         table="Lager",
@@ -131,7 +138,7 @@ ERP_DIM_CONFIGS = {
     ),
     "dim_EAN": SyncTableConfig(
         schema="dim",
-        table="ean",
+        table="EAN",
         primary_key="dw_ek_EAN",
         mode="watermark",
         watermark_column="dw_timestamp_update",
@@ -218,7 +225,7 @@ ERP_FCT_CONFIGS = {
     "fct_Postering": SyncTableConfig(
         schema="fct",
         table="Postering",
-        primary_key="ref_ledgertrans_id",
+        primary_key="dw_ek_Postering",
         mode="watermark",
         watermark_column="dw_timestamp_update",
     ),
@@ -240,6 +247,27 @@ ERP_FCT_CONFIGS = {
         schema="fct",
         table="Ordre",
         primary_key="dw_ek_Ordre",
+        mode="watermark",
+        watermark_column="dw_timestamp_update",
+    ),
+    "fct_Ordrelinje": SyncTableConfig(
+        schema="fct",
+        table="Ordrelinje",
+        primary_key="dw_ek_Ordrelinje",
+        mode="watermark",
+        watermark_column="dw_timestamp_update",
+    ),
+    "fct_Indkoeb": SyncTableConfig(
+        schema="fct",
+        table="Indkoeb",
+        primary_key="dw_ek_Indkoeb",
+        mode="watermark",
+        watermark_column="dw_timestamp_update",
+    ),
+    "fct_Varemodtagelse": SyncTableConfig(
+        schema="fct",
+        table="Varemodtagelse",
+        primary_key="dw_ek_Varemodtagelse",
         mode="watermark",
         watermark_column="dw_timestamp_update",
     ),
@@ -296,34 +324,6 @@ SHARED_DIMS_MAP_CONFIGS: dict[str, SyncTableConfig] = {
 }
 
 SHARED_DIMS_REF_CONFIGS = {
-    # ref.PatientToBorger: merge on patient_id business key, preserve INT IDENTITY
-    # on dw_ek_Borger so surrogates stay stable across syncs.
-    "ref_patient_borger": SyncTableConfig(
-        schema="ref",
-        table="PatientToBorger",
-        primary_key="patient_id",
-        mode="merge",
-        exclude_columns=["dw_ek_Borger"],
-    ),
-    # ref.Patient_Address_To_Borger: MERGE on (patient_id, address_period_start).
-    # dw_sk_Borger is IDENTITY locally; DSO sync uses merge on business key.
-    "ref_patient_address_borger": SyncTableConfig(
-        schema="ref",
-        table="Patient_Address_To_Borger",
-        primary_key=["patient_id", "address_period_start"],
-        mode="merge",
-        exclude_columns=["dw_sk_Borger"],
-        unique_current_key="patient_id",
-    ),
-    # ref.Organisation: merge on organization_id business key, preserve INT
-    # IDENTITY on dw_ek_Organisation so surrogates stay stable across syncs.
-    "ref_organisation": SyncTableConfig(
-        schema="ref",
-        table="Organisation",
-        primary_key="organization_id",
-        mode="merge",
-        exclude_columns=["dw_ek_Organisation"],
-    ),
     # Manual ILS exclusion list for reelt forbrug. Full snapshot; PK is the
     # raw CleanCode. Orphans keep dw_ek_Rekvirent NULL.
     "ref_RekvirentUndtagelse": SyncTableConfig(
@@ -360,6 +360,22 @@ SHARED_DIMS_DIM_CONFIGS = {
         primary_key="dw_sk_Borger",
         mode="merge",
         unique_current_key="dw_ek_Borger",
+    ),
+    "dim_Personale": SyncTableConfig(
+        schema="dim",
+        table="Personale",
+        primary_key="dw_ek_Personale",
+        mode="watermark",
+        watermark_column="dw_timestamp_update",
+    ),
+    # A row moving to another person or getting dw_is_deleted = 1 is an update that
+    # moves dw_timestamp_update; the bridge never deletes, so the delta catches all.
+    "bridge_PersonaleKonto": SyncTableConfig(
+        schema="bridge",
+        table="PersonaleKonto",
+        primary_key="bk_practitioner_id",
+        mode="watermark",
+        watermark_column="dw_timestamp_update",
     ),
     "dim_Organisation": SyncTableConfig(
         schema="dim",
@@ -410,9 +426,9 @@ SHARED_DIMS_SYNC_CONFIGS = {
 SECURITY_SYNC_CONFIGS = {
     # DPA security model — populated on staging by the AD load
     # script (infrastructure/security/load_healthpipe_ad_to_mssql.py), synced
-    # staging -> DSO here. Both tables are composite-PK without IDENTITY
-    # (sec.RolleDomaene in 04_dpa_tables.sql, sec.RBOrganisation in
-    # 01_tables.sql), so no exclude_columns.
+    # staging -> DSO here. No table has an IDENTITY column (sec.RolleDomaene in
+    # 04_dpa_tables.sql, sec.RBOrganisation in 01_tables.sql, sec.ADGruppe and
+    # sec.ADGruppeMedlem in 06_ad_grupper.sql), so no exclude_columns.
     "sec_rolledomaene": SyncTableConfig(
         schema="sec",
         table="RolleDomaene",
@@ -424,6 +440,18 @@ SECURITY_SYNC_CONFIGS = {
         table="RBOrganisation",
         primary_key=["bruger", "DW_EK_RBOrganisation"],
         mode="truncate_insert",  # Full refresh for security data
+    ),
+    "sec_adgruppe": SyncTableConfig(
+        schema="sec",
+        table="ADGruppe",
+        primary_key=["gruppe"],
+        mode="truncate_insert",
+    ),
+    "sec_adgruppemedlem": SyncTableConfig(
+        schema="sec",
+        table="ADGruppeMedlem",
+        primary_key=["gruppe", "bruger"],
+        mode="truncate_insert",
     ),
 }
 
@@ -1028,9 +1056,9 @@ HAIBA_DM_CONFIGS = {
 # CPR either). The group keys the fact references live in map.DRG*Gruppe; DSO
 # exposes them through the group->code bridges, not a group dimension.
 DRG_SYNC_CONFIGS = {
-    "dim_DRGKontaktEgenskaber": SyncTableConfig(
+    "dim_DRGKontakt": SyncTableConfig(
         schema="dim",
-        table="DRGKontaktEgenskaber",
+        table="DRGKontakt",
         primary_key="dw_ek_DRGKontakt",
         mode="watermark",
         watermark_column="dw_timestamp_update",
@@ -1122,13 +1150,13 @@ DRG_SYNC_CONFIGS = {
 # clean_code_UdredningsretMarkoer is not affected: markoer_noegle is a fresh hash
 # OF the helbredsforloeb key, not the key itself.
 #
-# dim.UdredningsretEgenskaber shares its PK, dw_ek_Udredningsforloeb, with
-# fct.Udredningsforloeb (as DRG's egenskaber dim does with fct.DRGKontakt), so
+# dim.Udredningsforloeb shares its PK, dw_ek_Udredningsforloeb, with
+# fct.Udredningsforloeb (as dim.DRGKontakt does with fct.DRGKontakt), so
 # it syncs on that key and has none of its own.
 UDREDNINGSRET_SYNC_CONFIGS = {
-    "dim_UdredningsretEgenskaber": SyncTableConfig(
+    "dim_Udredningsforloeb": SyncTableConfig(
         schema="dim",
-        table="UdredningsretEgenskaber",
+        table="Udredningsforloeb",
         primary_key="dw_ek_Udredningsforloeb",
         mode="watermark",
         watermark_column="dw_timestamp_update",

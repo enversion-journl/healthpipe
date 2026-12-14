@@ -105,7 +105,7 @@ drg_publish_job = dg.define_asset_job(
     ),
     description=(
         "Rebuild the DRG DSA layer from arc (pre-staging -> staging -> map key "
-        "minting -> code/klassifikation/egenskaber dims + group-key maps and "
+        "minting -> code/klassifikation/DRGKontakt dims + group-key maps and "
         "bridges -> fct) and sync the CPR-free dim/fct/bridge tables to DSO. "
         "Delta-scoped off the DFM checkpoint plus the contacts still at "
         "dw_ek_Borger = -1 (last 14 days), which every run re-resolves against "

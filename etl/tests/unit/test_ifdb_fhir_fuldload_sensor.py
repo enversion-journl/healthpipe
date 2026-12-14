@@ -11,7 +11,8 @@ Bugs these tests catch:
 - a dead run left in STARTED blocks the sensor every morning
 - the request lacks koer_indtil, so the full load runs into the next morning's chain
 - a re-evaluated tick for the same morning run starts the full load twice
-- the sensor switches on by itself after a merge
+- the sensor is stopped after a release, so the full load stops until someone switches it on
+- the sensor switches on by itself on a feature location
 """
 
 from datetime import UTC, datetime, timedelta
@@ -66,8 +67,20 @@ def test_a_successful_morning_chain_starts_one_full_load_with_the_time_budget():
     assert config["max_vinduer"] > 1
 
 
-def test_the_sensor_is_stopped_by_default_and_watches_the_daily_job():
+@pytest.mark.parametrize(
+    ("location", "postfix", "expected"),
+    [
+        ("development", "", dg.DefaultSensorStatus.RUNNING),
+        ("1-1-1", "release-1-1-1", dg.DefaultSensorStatus.RUNNING),
+        ("feature-x", "feature-x", dg.DefaultSensorStatus.STOPPED),
+    ],
+)
+def test_the_sensor_runs_by_default_only_on_long_lived_locations(
+    monkeypatch, location, postfix, expected
+):
+    monkeypatch.setenv("DAGSTER_CODE_LOCATION_NAME", location)
+    monkeypatch.setenv("DAGSTER_BRANCH_POSTFIX", postfix)
     sensor = module.build_ifdb_fhir_fuldload_sensor(ifdb_dfm_daily_job, ifdb_fhir_fuldload_job)
 
-    assert sensor.default_status == dg.DefaultSensorStatus.STOPPED
+    assert sensor.default_status == expected
     assert sensor.job_name == "ifdb_fhir_fuldload_job"

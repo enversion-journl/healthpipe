@@ -14,8 +14,8 @@ exactly once: helbredsforloeb with at least one arc row (live or
 soft-deleted) touched after the checkpoint, plus the borger-recovery branch
 of decision U9 (live fact rows still pointing at dw_ek_Borger = -1). The
 checkpoint is the MIN over the downstream dim/fct owners, mirroring
-pre_stg_DRGKontakt — except that an owner without a checkpoint forces a full
-load (decision U11); a full load has no checkpoint.
+pre_stg_DRGKontakt; an owner without a checkpoint forces a full load
+(decision U11, resolve_min_checkpoint); a full load has no checkpoint.
 
 A helbredsforloeb whose markers are ALL soft-deleted stays in scope and is
 staged with dw_is_deleted = 1 and zero forloeb — that is how the forloeb
@@ -29,7 +29,7 @@ blank gets -2. Only counts are reported.
 """
 
 from core.dfm_config import RunModeConfig
-from core.dfm_manager import DfmManager
+from core.dfm_manager import DfmManager, resolve_min_checkpoint
 from core.resources import MSSQLResource
 from dagster import (
     AssetExecutionContext,
@@ -80,21 +80,13 @@ def pre_stg_Helbredsforloeb(
     # owner that fell behind (failed run) gets its rows re-staged until it
     # catches up — otherwise its members would never be presented again and
     # a fact would point at a dimension without a row.
-    downstream = tuple(
-        dfm.get_checkpoint(schema, table) for schema, table in DOWNSTREAM_CHECKPOINT_EJERE
-    )
-    # Decision U11 (deviates from pre_stg_DRGKontakt, which skips None): an owner
-    # WITHOUT a checkpoint has never completed a run (or failed its first one).
-    # Skipping it would let the other owners' checkpoints shrink the delta
-    # window to "nothing changed", so the lagging owner never sees the rows it
-    # missed and its whole-table control total fails on every run until someone
-    # runs full_load by hand. One full load after a partial failure is the
-    # cheaper failure mode.
-    checkpoint = (
-        None
-        if any(cp is None for cp in downstream)
-        else min(cp for cp in downstream if cp is not None)
-    )
+    # Decision U11: an owner without a checkpoint forces a full load.
+    owner_checkpoints = {
+        f"{schema}.{table}": dfm.get_checkpoint(schema, table)
+        for schema, table in DOWNSTREAM_CHECKPOINT_EJERE
+    }
+    context.log.info("DFM-checkpoints: %s", owner_checkpoints)
+    checkpoint = resolve_min_checkpoint(list(owner_checkpoints.values()))
     if config.mode == "full_load":
         checkpoint = None
 

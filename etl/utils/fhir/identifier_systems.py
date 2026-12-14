@@ -240,13 +240,15 @@ SYSTEM_EPJI_SOURCE_TABLE = "urn:source:epji:source_table"
 # The region's user identity, as the region's own URI. Shared by a person's
 # accounts, so it groups accounts into people and can carry no unique index.
 SYSTEM_REGION_REGIONSID = "http://example.org/BSK/RegionsId"
+# The account's CPR in EPJI's PRACTITIONER_IDENTIFIER. Never posted; only the warehouse reads it.
+SYSTEM_EPJI_CPR = "http://cpr.dk/personregistret"
 # The other systems in EPJI's PRACTITIONER_IDENTIFIER. None becomes an identifier:
 # uniqueid copies EXTERNAL_ID, initials is not unique, and CPR stays in the archive.
 EPJI_UNMAPPED_IDENTIFIER_SYSTEMS = frozenset(
     {
         "http://columnafhir.dk/uniqueid",
         "http://columnafhir.dk/initials",
-        "http://cpr.dk/personregistret",
+        SYSTEM_EPJI_CPR,
     }
 )
 

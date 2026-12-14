@@ -26,6 +26,7 @@ from core.dfm_config import RunModeConfig
 from core.dfm_manager import DfmManager
 from core.etl_thresholds import check_soft_delete_threshold, get_soft_delete_threshold
 from core.resources import MSSQLResource
+from utils.sql.write_timestamp import WRITE_TIMESTAMP_UTC
 
 
 @dg.asset(
@@ -67,7 +68,7 @@ def ref_patient_borger(
                 cp_param = checkpoint or "1900-01-01"
 
                 cursor.execute(
-                    """
+                    f"""
                     MERGE INTO [ref].[PatientToBorger] AS tgt
                     USING (
                         SELECT
@@ -88,8 +89,8 @@ def ref_patient_borger(
                                 dw_is_deleted, dw_timestamp_insert, dw_timestamp_update)
                         VALUES (src.patient_id, src.cpr, src.x_ecpr, src.d_ecpr,
                                 0,
-                                CAST(SYSDATETIME() AS datetime2(0)),
-                                CAST(SYSDATETIME() AS datetime2(0)))
+                                {WRITE_TIMESTAMP_UTC},
+                                {WRITE_TIMESTAMP_UTC})
 
                     WHEN MATCHED AND (
                            ISNULL(tgt.cpr,    '') <> ISNULL(src.cpr,    '')
@@ -102,17 +103,17 @@ def ref_patient_borger(
                             x_ecpr              = src.x_ecpr,
                             d_ecpr              = src.d_ecpr,
                             dw_is_deleted        = 0,
-                            dw_timestamp_update = CAST(SYSDATETIME() AS datetime2(0));
+                            dw_timestamp_update = {WRITE_TIMESTAMP_UTC};
                 """,
                     [cp_param],
                 )
                 merge_affected = cursor.rowcount
 
                 cursor.execute(
-                    """
+                    f"""
                     UPDATE tgt
                     SET dw_is_deleted        = 1,
-                        dw_timestamp_update = CAST(SYSDATETIME() AS datetime2(0))
+                        dw_timestamp_update = {WRITE_TIMESTAMP_UTC}
                     FROM [ref].[PatientToBorger] tgt
                     WHERE tgt.dw_is_deleted = 0
                       AND NOT EXISTS (

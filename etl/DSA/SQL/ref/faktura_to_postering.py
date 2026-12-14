@@ -18,6 +18,7 @@ cross-FKs on fct.Faktura and fct.Postering.
 
 from core.resources import MSSQLResource
 from dagster import AssetExecutionContext, AssetKey, MaterializeResult, asset
+from utils.sql.write_timestamp import WRITE_TIMESTAMP_UTC
 
 
 @asset(
@@ -49,7 +50,7 @@ def ref_faktura_to_postering(
                 """
                 DROP TABLE IF EXISTS #ftp;
                 WITH posting AS (
-                    SELECT p.dw_ek_Postering, p.ref_ledgertrans_id, p.faktura_nr,
+                    SELECT p.dw_ek_Postering, p.bk_ref_ledgertrans_id, p.faktura_nr,
                            p.dw_ek_Kreditor, p.dw_haendelsestidspunkt,
                            -- Normalised invoice number — MUST mirror the clean_code_Faktura
                            -- derivation in pre_stg_Fakturalinje_mysupply / sydax_enriched
@@ -82,7 +83,7 @@ def ref_faktura_to_postering(
                 matched AS (
                     SELECT f.dw_ek_Faktura, pg.dw_ek_Postering,
                            f.dw_ek_Kreditor, f.faktura_nr,
-                           pg.dw_haendelsestidspunkt, pg.ref_ledgertrans_id,
+                           pg.dw_haendelsestidspunkt, pg.bk_ref_ledgertrans_id,
                            f.header_dw_timestamp_update, f.statistic_invoice_header_id
                     FROM faktura f
                     JOIN posting pg
@@ -95,7 +96,7 @@ def ref_faktura_to_postering(
                         ROW_NUMBER() OVER (
                             PARTITION BY dw_ek_Faktura
                             ORDER BY dw_haendelsestidspunkt DESC,
-                                     ref_ledgertrans_id DESC
+                                     bk_ref_ledgertrans_id DESC
                         ) AS rn_post,
                         -- newest faktura per postering: latest MySupply header load
                         -- (header_dw_timestamp_update, statistic_invoice_header_id) — the agreed
@@ -123,7 +124,7 @@ def ref_faktura_to_postering(
             context.log.info("Bridge temp table #ftp built.")
 
             cursor.execute(
-                """
+                f"""
                 MERGE INTO [ref].[FakturaToPostering] AS tgt
                 USING #ftp AS src
                 ON tgt.dw_ek_Faktura = src.dw_ek_Faktura
@@ -141,8 +142,8 @@ def ref_faktura_to_postering(
                         src.is_newest_postering_for_faktura,
                         src.is_newest_faktura_for_postering,
                         0,
-                        CAST(SYSDATETIME() AS datetime2(0)),
-                        CAST(SYSDATETIME() AS datetime2(0))
+                        {WRITE_TIMESTAMP_UTC},
+                        {WRITE_TIMESTAMP_UTC}
                     )
 
                 WHEN MATCHED AND (
@@ -161,13 +162,13 @@ def ref_faktura_to_postering(
                         tgt.faktura_nr      = src.faktura_nr,
                         tgt.dw_is_deleted   = 0,
                         tgt.dw_timestamp_update
-                            = CAST(SYSDATETIME() AS datetime2(0))
+                            = {WRITE_TIMESTAMP_UTC}
 
                 WHEN NOT MATCHED BY SOURCE AND tgt.dw_is_deleted = 0 THEN
                     UPDATE SET
                         tgt.dw_is_deleted        = 1,
                         tgt.dw_timestamp_update
-                            = CAST(SYSDATETIME() AS datetime2(0));
+                            = {WRITE_TIMESTAMP_UTC};
             """
             )
             merge_affected = cursor.rowcount

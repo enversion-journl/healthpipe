@@ -550,10 +550,11 @@ def sfi_genkoersel_nulstilling(
             # usp_dfm_reset (revisionsspor i DFMRunLog, mode='reset') — der
             # findes aldrig et vindue uden checkpoint, så hverken vores eller
             # nattens kørsler kan udløse en fuld arkivlæsning ved et uheld.
-            # Værdien beregnes på SQL-serveren: samme ur som dw_timestamp_update.
+            # Værdien beregnes på SQL-serveren: samme UTC-ur som dw_timestamp_update.
             # Procedurens eksistens er verificeret i preflight D.
             cur.execute(
-                f"SELECT CONVERT(NVARCHAR(23), DATEADD(day, -{int(seed_dage)}, SYSDATETIME()), 121)"
+                "SELECT CONVERT(NVARCHAR(23), "
+                f"DATEADD(day, -{int(seed_dage)}, SYSUTCDATETIME()), 121)"
             )
             seed_vaerdi = cur.fetchone()[0]
             rapport["seed_vaerdi"] = seed_vaerdi

@@ -151,6 +151,7 @@ kan observere fænomenet. Ellers bekræfter den kun sit eget blinde punkt.
 | 5 | [Tværgående](beslutningslog_tvaergaaende.md) | Kodenormalisering, XML-parseren, sletning, identitet, flade tabeller, delta |
 | 6 | [Henvisninger og rekvisitioner](beslutningslog_servicerequest.md) | Status, datoer, historik, behandlere og institutioner, genoptræningsplanens modtagere |
 | 7 | [Lokationer](beslutningslog_location.md) | Hvilken kilde der ejer et Location-felt, slettede SOR-enheder, proveniens |
+| 8 | [Patient](beslutningslog_patient.md) | Navne- og adressebeskyttelse fra CPR og EPJ |
 
 ## Hurtig orientering — de otte ting, der oftest overrasker
 

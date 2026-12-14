@@ -14,10 +14,10 @@ Writes the result to stg.dim_EAN in the staging database.
 
 The ean natural key (clean_code_EAN) is the plain cast of RegningsModtagerID.
 This matches clean_code_EAN_Regningsmodtager on the fact side, so the
-fct.Faktura / fct.Fakturalinje FK -> dim.ean (via map.ean) resolves.
+fct.Faktura / fct.Fakturalinje FK -> dim.EAN (via map.EAN) resolves.
 
 The set of distinct RegningsModtagerID on the header archive is a superset of
-the EANs that reach the facts, so map.ean holds every ean a fact can reference.
+the EANs that reach the facts, so map.EAN holds every ean a fact can reference.
 
 Flat structure (no hierarchy, no SOR ConceptMap).
 """
@@ -64,7 +64,7 @@ def stg_dim_EAN(
 
                 # clean_code_EAN is the plain cast of RegningsModtagerID, byte-identical
                 # to clean_code_EAN_Regningsmodtager on the fact side, so the keys align
-                # when fct.Faktura/fct.Fakturalinje resolve against map.ean.
+                # when fct.Faktura/fct.Fakturalinje resolve against map.EAN.
                 cursor.execute(
                     """
                     SELECT DISTINCT CAST(RegningsModtagerID AS NVARCHAR(200)) AS clean_code_EAN

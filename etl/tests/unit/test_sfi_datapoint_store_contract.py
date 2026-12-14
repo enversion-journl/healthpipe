@@ -334,23 +334,25 @@ class TestDeltaDiscoveryDdlSync:
         audit columns must drop the computed column (and its index) first and
         recreate it afterwards.
         """
+        altered = 0
         for migration in sorted(MIGRATIONS_DIR.glob("*.sql")):
             sql = migration.read_text(encoding="utf-8")
             for table in _DELTA_DISCOVERY_TABLES:
                 alter = re.search(
-                    rf"ALTER TABLE \[fhir\]\.\[{table}\] ALTER COLUMN "
-                    rf"\[dw_timestamp_(?:insert|update)\]",
+                    rf"ALTER TABLE \[?fhir\]?\.\[?{table}\]? ALTER COLUMN "
+                    rf"\[?dw_timestamp_(?:insert|update)\b",
                     sql,
                 )
                 if alter is None:
                     continue
+                altered += 1
                 drop = re.search(
-                    rf"ALTER TABLE \[fhir\]\.\[{table}\] DROP COLUMN "
-                    rf"\[dw_timestamp_effective\]",
+                    rf"ALTER TABLE \[?fhir\]?\.\[?{table}\]? DROP COLUMN "
+                    rf"\[?dw_timestamp_effective\b",
                     sql,
                 )
                 add = re.search(
-                    rf"ALTER TABLE \[fhir\]\.\[{table}\] ADD \[dw_timestamp_effective\]",
+                    rf"ALTER TABLE \[?fhir\]?\.\[?{table}\]? ADD \[?dw_timestamp_effective\b",
                     sql,
                 )
                 assert drop is not None, (
@@ -369,6 +371,7 @@ class TestDeltaDiscoveryDdlSync:
                     f"{migration.name} recreates dw_timestamp_effective on fhir.{table} "
                     "before the ALTER COLUMN instead of after it"
                 )
+        assert altered, "no audit-column ALTER found in any migration — the scan is broken"
 
 
 @pytest.mark.unit

@@ -18,9 +18,6 @@ location rows via ``_fetch_location_data_for_batch`` against arc.ifdb_location.
 No Dagster partitions — checkpoint tracking replaces partition boundaries.
 """
 
-import os
-from collections import defaultdict
-from datetime import datetime
 from typing import Any
 
 import dagster as dg
@@ -33,6 +30,7 @@ from core.resources import (
 from DSA.FHIR.utils.dfm_query import build_fhir_archive_query
 from DSA.FHIR.utils.fhir_checkpoint import advance_fhir_checkpoint
 from DSA.FHIR.utils.fhir_utils import fhir_datetime
+from DSA.FHIR.utils.ifdb.arc_lookup import chunked_in_fetch_grouped
 from DSA.FHIR.utils.ifdb.fhir_posting import (
     post_resources_direct,
     prepare_resources_for_upsert,
@@ -45,8 +43,6 @@ from DSA.FHIR.utils.ifdb.ward_unit_bed import (
     archive_datetime_to_fhir,
     bed_physical_type,
     build_absence_extension,
-    child_affected_encounter_count_sql,
-    child_affected_encounter_ids_sql,
 )
 from DSA.FHIR.utils.reference_resolver import ReferenceFieldConfig, ResolveValuesFn
 from DSA.FHIR.utils.status_mapping import (
@@ -68,32 +64,23 @@ from utils.fhir.identifier_systems import (
     SYSTEM_SOR,
 )
 from utils.fhir.is_deleted_extension import build_is_deleted_extension
+from utils.sql_safety import safe_table_ref, validate_checkpoint_value
 
 BATCH_SIZE = 10_000
 
-# Loft paa antal kontakter, den natlige delta maa traekke ind VIA sengeophold og
-# fravaer -- ikke paa Encounter-deltaet selv. Det er child-vandmaerket, der
-# maales mod, saa en tilbagerulning af Encounter-checkpointet aendrer ikke tallet.
-# Rutinemaessig child-churn er de aktuelt indlagte patienter. Maalt paa dev som
-# kontakter med sengeophold/fravaer startet eller afsluttet pr. kalenderdag
-# (kildens egne datoer -- arkivets dw_timestamp_update baerer kun bulk-dagen):
-# seneste 365 dage median 1.272, p99 1.453, maks 1.480 kontakter pr. dag.
-# Efterslaebet efter et frisk arkiv-load er hele historikken (ca. 915.000
-# kontakter paa dev). Loftet skiller de to med ~35x luft til det maalte maks.
-# Laeses fra env som FHIR-jobbenes _max_concurrent, saa en planlagt bulk kan
-# haeve det uden en kodeaendring.
-CHILD_TOUCHED_ENCOUNTERS_CEILING = int(
-    os.environ.get("FHIR_ENCOUNTER_CHILD_TOUCHED_CEILING", "50000")
-)
-
 # Child-affected-deltaet har sit EGET vandmaerke og maaler ikke paa
-# Encounter-checkpointet, saa en tilbagerulning af checkpointet ikke flytter
-# vaernets tal. Delta- og full_load-koersler rykker det.
+# Encounter-checkpointet. Delta- og full_load-koersler rykker det.
 CHILD_DELTA_WATERMARK_SUBJECT = "Encounter_ChildDelta"
 
-# Nedre graense, naar "alt" skal taelles. Arkivets dw_timestamp_update er altid
+# Child-vandmaerket, naar det ikke er sat. Arkivets dw_timestamp_update er altid
 # nyere, saa den fungerer som epoke uden at skulle kende arkivets aelste raekke.
 _CHILD_EPOCH = "1900-01-01 00:00:00"
+
+CHILD_AFFECTED_ENCOUNTER_TABLES: tuple[str, ...] = (
+    "arc.ifdb_location",
+    "arc.ifdb_encounter_bed_space_history",
+    "arc.ifdb_absence",
+)
 
 _V3_ACT_CODE_SYSTEM = "http://terminology.hl7.org/CodeSystem/v3-ActCode"
 
@@ -489,55 +476,18 @@ def _post_encounters_to_fhir(
     )
 
 
-def _fetch_child_rows_for_batch(
-    encounter_ids: list[str],
-    mssql: MSSQLResource,
-    *,
-    table: str,
-    columns: list[str],
-    extra_where: str = "",
-) -> dict[str, list[dict[str, Any]]]:
-    """Fetch child-archive rows for a batch of encounter OBJECT_IDs."""
-    by_encounter: dict[str, list[dict[str, Any]]] = defaultdict(list)
-    if not encounter_ids:
-        return by_encounter
-
-    col_sql = ", ".join(f"[{col}]" for col in columns)
-    extra = f" {extra_where}" if extra_where else ""
-    chunk_size = 999
-    with mssql.get_connection() as conn:
-        cursor = conn.cursor()
-        try:
-            for i in range(0, len(encounter_ids), chunk_size):
-                chunk = encounter_ids[i : i + chunk_size]
-                placeholders = ", ".join(f"'{eid.replace(chr(39), chr(39) * 2)}'" for eid in chunk)
-                query = (
-                    f"SELECT {col_sql} FROM {table} "
-                    f"WHERE [dw_is_deleted] = 0 "
-                    f"{extra}"
-                    f"AND [OBJECT_ID] IN ({placeholders})"
-                )
-                cursor.execute(query)
-                result_columns = [desc[0] for desc in cursor.description]
-                for row in cursor.fetchall():
-                    row_dict = dict(zip(result_columns, row, strict=False))
-                    by_encounter[str(row_dict["OBJECT_ID"])].append(row_dict)
-        finally:
-            cursor.close()
-    return by_encounter
-
-
 def _fetch_location_data_for_batch(
     encounter_ids: list[str],
     mssql: MSSQLResource,
 ) -> dict[str, list[dict[str, Any]]]:
     """Fetch department-stay rows from arc.ifdb_location for a batch of IDs."""
-    return _fetch_child_rows_for_batch(
+    return chunked_in_fetch_grouped(
         encounter_ids,
-        mssql,
-        table="[arc].[ifdb_location]",
+        table="arc.ifdb_location",
         columns=["OBJECT_ID", "LOCATION_SORCODE", "PERIOD_START", "PERIOD_END"],
-        extra_where="AND [LOCATION_SORCODE] IS NOT NULL ",
+        where_column="OBJECT_ID",
+        mssql=mssql,
+        key_fn=lambda row: None if row["LOCATION_SORCODE"] is None else str(row["OBJECT_ID"]),
     )
 
 
@@ -546,10 +496,9 @@ def _fetch_bed_space_data_for_batch(
     mssql: MSSQLResource,
 ) -> dict[str, list[dict[str, Any]]]:
     """Fetch bed-space history rows for a batch of encounter IDs."""
-    return _fetch_child_rows_for_batch(
+    return chunked_in_fetch_grouped(
         encounter_ids,
-        mssql,
-        table="[arc].[ifdb_encounter_bed_space_history]",
+        table="arc.ifdb_encounter_bed_space_history",
         columns=[
             "OBJECT_ID",
             "BED_ID",
@@ -557,7 +506,9 @@ def _fetch_bed_space_data_for_batch(
             "PERIOD_START_REGISTRATION",
             "PERIOD_END_REGISTRATION",
         ],
-        extra_where="AND [BED_ID] IS NOT NULL ",
+        where_column="OBJECT_ID",
+        mssql=mssql,
+        key_fn=lambda row: None if row["BED_ID"] is None else str(row["OBJECT_ID"]),
     )
 
 
@@ -566,10 +517,9 @@ def _fetch_absence_data_for_batch(
     mssql: MSSQLResource,
 ) -> dict[str, list[dict[str, Any]]]:
     """Fetch absence rows for a batch of encounter IDs."""
-    return _fetch_child_rows_for_batch(
+    return chunked_in_fetch_grouped(
         encounter_ids,
-        mssql,
-        table="[arc].[ifdb_absence]",
+        table="arc.ifdb_absence",
         columns=[
             "OBJECT_ID",
             "PERIOD_START",
@@ -578,114 +528,15 @@ def _fetch_absence_data_for_batch(
             "TYPE_CODE",
             "TYPE_TEXT",
         ],
+        where_column="OBJECT_ID",
+        mssql=mssql,
+        key_fn=lambda row: str(row["OBJECT_ID"]),
     )
 
 
 # ---------------------------------------------------------------------------
 # Single DFM Asset — fetch batches, transform, post
 # ---------------------------------------------------------------------------
-
-
-def _child_affected_encounter_count(checkpoint: str, mssql: MSSQLResource) -> int:
-    """Distinct encounters the child-affected delta would re-emit."""
-    with mssql.get_connection() as conn:
-        cursor = conn.cursor()
-        try:
-            cursor.execute(child_affected_encounter_count_sql(checkpoint))
-            row = cursor.fetchone()
-        finally:
-            cursor.close()
-    return int(row[0]) if row and row[0] is not None else 0
-
-
-def _guard_child_affected_delta(
-    context: dg.AssetExecutionContext,
-    checkpoint: str | None,
-    config: RunModeConfig,
-    mssql: MSSQLResource,
-    child_watermark: str | None = None,
-    child_watermark_mode: str | None = None,
-) -> None:
-    """Afvis et child-delta, der i virkeligheden er efterslaebet.
-
-    Unionen i ``_build_encounter_query`` traekker enhver kontakt ind, hvis
-    sengeophold eller fravaer er aendret efter child-vandmaerket. Uden
-    vandmaerke er det hele historikken; med vandmaerke er det normalt nogle
-    tusinde om dagen. Over loftet er child-arkiverne flyttet langt mere end en
-    nats churn -- typisk en genindlaesning -- og saa skal historikken tages
-    bevidst med via en nulstilling. Fejl tidligt med tallet og vejen videre.
-
-    Undtagelsen er en BEVIDST nulstilling til epoken: er vandmaerket sat til
-    1900 med meta.usp_dfm_reset (last_mode = 'reset'), skal hele historikken
-    med i det ordinaere delta, og et genindlaest arkiv kan ikke laegge mere
-    til. En delvis nulstilling (fx et par dage tilbage) faar INGEN undtagelse:
-    genindlaeses arkivet, foer den koeres, ville den ellers genposte hele
-    historikken -- praecis det, loftet skal stoppe. Deltaet saetter
-    vandmaerket med last_mode = delta bagefter, og saa gaelder loftet igen.
-    """
-    if config.mode != "delta" or not checkpoint:
-        return
-    if not child_watermark:
-        # Intet vandmaerke: hele historikken staar som uhaandteret, og deltaet
-        # maa ikke tage den.
-        samlet = _child_affected_encounter_count(_CHILD_EPOCH, mssql)
-        raise dg.Failure(
-            description=(
-                f"Child-deltaet har intet vandmaerke endnu: {samlet:,} kontakter "
-                "staar som uhaandterede. Vandmaerket saettes af migrationen "
-                "20260929_fhir_encounter_child_delta_reset, som full_infrastructure_setup "
-                "koerer ved deploy -- er den koert, tager naeste ordinaere koersel "
-                "hele historikken med. Alternativt: dfm_reset med "
-                f"schema_name=fhir_server, table_name={CHILD_DELTA_WATERMARK_SUBJECT}, "
-                f"new_value='{_CHILD_EPOCH}'. Runbooken staar i "
-                "data_lineage/fhir/fhir_encounter_bed_space.yml."
-            ),
-        )
-    affected = _child_affected_encounter_count(child_watermark, mssql)
-    if child_watermark_mode == "reset" and _er_epoke(child_watermark):
-        context.log.info(
-            f"Child-vandmaerket er nulstillet til {child_watermark} med "
-            f"meta.usp_dfm_reset (last_mode=reset): {affected:,} kontakter beroert "
-            "via sengeophold/fravaer tages med i deltaet. Loftet gaelder ikke en "
-            "bevidst nulstilling; det gaelder igen fra naeste koersel."
-        )
-        return
-    if affected <= CHILD_TOUCHED_ENCOUNTERS_CEILING:
-        context.log.info(
-            f"{affected:,} kontakter beroert via sengeophold/fravaer siden "
-            f"child-vandmaerket {child_watermark} -- tages med i deltaet"
-        )
-        return
-    raise dg.Failure(
-        description=(
-            f"{affected:,} kontakter er beroert via sengeophold/fravaer siden "
-            f"child-vandmaerket {child_watermark}; loftet er "
-            f"{CHILD_TOUCHED_ENCOUNTERS_CEILING:,}. Det er ikke Encounter-deltaet, "
-            "der er for stort -- det er child-arkiverne, der har flyttet sig langt "
-            "mere end en nats churn, typisk fordi de er genindlaest (archive_merge "
-            "staempler dw_timestamp_update = SYSDATETIME() ved INSERT). Er det "
-            "tilfaeldet og skal historikken med, saa goer det bevidst: dfm_reset med "
-            f"schema_name=fhir_server, table_name={CHILD_DELTA_WATERMARK_SUBJECT}, "
-            f"new_value='{_CHILD_EPOCH}' -- en nulstilling passerer vaernet een gang. "
-            "Er det en planlagt bulk, kan loftet ogsaa haeves med "
-            "FHIR_ENCOUNTER_CHILD_TOUCHED_CEILING. "
-            "Runbook: data_lineage/fhir/fhir_encounter_bed_space.yml."
-        ),
-    )
-
-
-def _er_epoke(vaerdi: str | None) -> bool:
-    """Er vandmaerket nulstillet helt tilbage til epoken (1900-01-01)?
-
-    Taaler de former, usp_dfm_reset kan faa: med og uden klokkeslaet og
-    broekdele af sekunder.
-    """
-    if not vaerdi:
-        return False
-    try:
-        return datetime.fromisoformat(str(vaerdi).strip()[:19]) == datetime(1900, 1, 1)
-    except ValueError:
-        return False
 
 
 def _skal_rykke_child_vandmaerke(
@@ -698,7 +549,7 @@ def _skal_rykke_child_vandmaerke(
     laeser dem ikke, saa den maa hverken flytte vandmaerket eller bruge en
     nulstilling op. Inden for de to: rykke, naar der er hentet noget -- og efter
     en nulstilling ogsaa ved nul hentede, ellers bliver last_mode staaende paa
-    'reset', og undtagelsen i vaernet gaelder ogsaa naeste nat.
+    'reset', og naeste koersel melder child_watermark_reset igen.
     """
     if not config.should_advance_checkpoint or config.mode not in ("delta", "full_load"):
         return False
@@ -731,6 +582,24 @@ def _child_watermark_mode(mssql: MSSQLResource) -> str | None:
     return str(row[0]) if row and row[0] is not None else None
 
 
+def child_affected_encounter_ids_sql(checkpoint: str) -> str:
+    """UNION of OBJECT_ID from the Encounter child archives after ``checkpoint``.
+
+    No ``dw_is_deleted`` filter: a newly soft-deleted child row must still
+    re-process the encounter so its location and extension lists are rewritten.
+    """
+    validate_checkpoint_value(checkpoint)
+    safe_cp = checkpoint.replace("'", "''")
+    parts = [
+        (
+            f"SELECT [OBJECT_ID] FROM {safe_table_ref(table)} "
+            f"WHERE [dw_timestamp_update] > '{safe_cp}'"
+        )
+        for table in CHILD_AFFECTED_ENCOUNTER_TABLES
+    ]
+    return " UNION ".join(parts)
+
+
 def _build_encounter_query(
     checkpoint: str | None,
     config: RunModeConfig,
@@ -744,16 +613,16 @@ def _build_encounter_query(
     leave deleted encounters active in Aidbox forever — the source delete would
     silently never propagate.
 
-    In delta mode the query also unions OBJECT_IDs from bed-space history and
-    absence whose archive timestamp moved — "berørte kontakter". Den union
-    måler på ``child_watermark``, IKKE på Encounter-checkpointet. Er vandmærket
-    ikke sat, falder unionen bort, og ``_guard_child_affected_delta`` afviser
-    deltaet, før forespørgslen køres. The LOCATION
-    child-delta hole is left as a separate task.
+    In delta mode the query also unions OBJECT_IDs from department stays,
+    bed-space history and absence whose archive timestamp moved — "berørte
+    kontakter". Den union måler på ``child_watermark``, IKKE på
+    Encounter-checkpointet. Er vandmærket ikke sat, måler den fra epoken.
     """
     child_predicate = None
-    if config.mode == "delta" and checkpoint and child_watermark:
-        child_predicate = f"[OBJECT_ID] IN ({child_affected_encounter_ids_sql(child_watermark)})"
+    if config.mode == "delta" and checkpoint:
+        child_predicate = (
+            f"[OBJECT_ID] IN ({child_affected_encounter_ids_sql(child_watermark or _CHILD_EPOCH)})"
+        )
     return build_fhir_archive_query(
         "arc.ifdb_encounter",
         checkpoint,
@@ -881,14 +750,6 @@ def fhir_server_encounter_dfm(
         child_watermark = dfm.get_checkpoint("fhir_server", CHILD_DELTA_WATERMARK_SUBJECT)
         child_watermark_mode = (
             _child_watermark_mode(mssql_target_staging) if child_watermark else None
-        )
-        _guard_child_affected_delta(
-            context,
-            run_ctx.checkpoint,
-            config,
-            mssql_target_staging,
-            child_watermark=child_watermark,
-            child_watermark_mode=child_watermark_mode,
         )
         query = _build_encounter_query(run_ctx.checkpoint, config, child_watermark=child_watermark)
         context.log.info(

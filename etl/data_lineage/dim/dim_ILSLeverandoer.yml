@@ -13,7 +13,7 @@ dso_lineage:
   SCD: type1
 
   SourceSystems:
-    - ils: [dbo.lev]
+    - ils: [dbo.lev, dbo.zz_oper]
 
   Columns:
     dw_ek_ILSLeverandoer:      { Type: PK, DataType: INT }
@@ -31,7 +31,7 @@ dso_lineage:
     standard_leveringsdage:    { DataType: INT, Source: [ils.dbo.lev.deflevdage], Description: "Leverandoerens standardleveringstid i dage (ILS 'Norm. lev.dage'). Ikke at forveksle med aftalens lafth.deflevdage eller lagerets lgr.deflevdage (dim.Lager.standard_leveringsdage)" }
     dw_ek_Dato_oprettet:       { Type: FK, DataType: INT, Source: [ils.dbo.lev.oprdto] }
     dato_tid_oprettet:         { DataType: DATETIME2, Source: [ils.dbo.lev.oprdto, ils.dbo.lev.oprtid], Expr: "oprdto + oprtid sekunder" }
-    opr_bruger:                { DataType: NVARCHAR(50), Source: [ils.dbo.lev.oprbruger], Description: "UPPER af init" }
+    dw_ek_ILSBruger_oprettet_af: { Type: FK, DataType: INT, FK-Target: dim.ILSBruger, Source: [ils.dbo.lev.oprbruger, ils.dbo.zz_oper.bd_init, ils.dbo.zz_oper.bd_oprid], Description: "Brugeren, der oprettede leverandøren; slås op på initialer og ellers bruger-id i zz_oper, og uden match peger den på en udledt bruger (er_udledt = 1). -1 når værdien er tom, over 6 tegn (herunder CPR-numre) eller en liste. Ændres brugeren i zz_oper, følger nøglen med ved næste kørsel, fordi dimensionen opløser alle rækker i hver kørsel." }
     dw_ek_Dato_ajourfoert:     { Type: FK, DataType: INT, Source: [ils.dbo.lev.sysdato] }
     dato_tid_ajourfoert:       { DataType: DATETIME2, Source: [ils.dbo.lev.sysdato, ils.dbo.lev.sysklk], Expr: "sysdato + sysklk sekunder" }
-    ajourfoert_bruger:         { DataType: NVARCHAR(50), Source: [ils.dbo.lev.bruger], Description: "UPPER af init" }
+    dw_ek_ILSBruger_ajourfoert_af: { Type: FK, DataType: INT, FK-Target: dim.ILSBruger, Source: [ils.dbo.lev.bruger, ils.dbo.zz_oper.bd_init, ils.dbo.zz_oper.bd_oprid], Description: "Brugeren, der senest ajourførte leverandøren; slås op på initialer og ellers bruger-id i zz_oper, og uden match peger den på en udledt bruger (er_udledt = 1). -1 når værdien er tom, over 6 tegn (herunder CPR-numre) eller en liste. Ændres brugeren i zz_oper, følger nøglen med ved næste kørsel, fordi dimensionen opløser alle rækker i hver kørsel." }

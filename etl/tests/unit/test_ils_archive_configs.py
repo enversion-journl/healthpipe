@@ -12,38 +12,6 @@ import pytest
 
 pytestmark = pytest.mark.unit
 
-EXPECTED_TABLES = {
-    # Pattern A — full load (15)
-    "ils_vareart",
-    "ils_varegrp",
-    "ils_varetype",
-    "ils_varetype2",
-    "ils_projekt",
-    "ils_moms",
-    "ils_lev",
-    "ils_sgh",
-    "ils_lgr",
-    "ils_rekv",
-    "ils_rekvgrp",
-    "ils_postdi",
-    "ils_lafth",
-    "ils_lafthsgh",
-    "ils_zz_oper",
-    # Pattern B — delta on sysdato (8)
-    "ils_laftdpris",
-    "ils_laftdstam",
-    "ils_laftd",
-    "ils_udlev",
-    "ils_lgrvare",
-    "ils_pmdm",
-    "ils_indkfak",
-    "ils_ordh",
-    # Pattern C — manual exclusion list (1)
-    "ils_rekvundtagne",
-    # Pattern D — append-only log, delta on Dato (1)
-    "ils_changelog",
-}
-
 PATTERN_A_TABLES = {
     "ils_vareart",
     "ils_varegrp",
@@ -60,16 +28,6 @@ PATTERN_A_TABLES = {
     "ils_lafth",
     "ils_lafthsgh",
     "ils_zz_oper",
-}
-PATTERN_DELTA_TABLES = {
-    "ils_laftdpris",
-    "ils_laftdstam",
-    "ils_laftd",
-    "ils_udlev",
-    "ils_lgrvare",
-    "ils_pmdm",
-    "ils_indkfak",
-    "ils_ordh",
 }
 PATTERN_C_TABLES = {"ils_rekvundtagne"}
 PATTERN_D_TABLES = {"ils_changelog"}
@@ -90,11 +48,6 @@ def ils_dfm_archive_assets():
     from DSI.mssql.archive.ils_archive_configs import ils_dfm_archive_assets
 
     return ils_dfm_archive_assets
-
-
-def test_extract_configs_cover_25_tables(ils_dfm_extract_configs):
-    targets = {c.target_table for c in ils_dfm_extract_configs}
-    assert targets == EXPECTED_TABLES
 
 
 def test_full_load_tables_carry_no_delta_machinery(ils_dfm_extract_configs):
@@ -123,7 +76,6 @@ def test_delta_tables_use_sysdato_and_read_checkpoint_from_arc(ils_dfm_extract_c
     for c in ils_dfm_extract_configs:
         if c.is_full_load or c.target_table in PATTERN_D_TABLES:
             continue
-        assert c.target_table in PATTERN_DELTA_TABLES, c.target_table
         assert c.delta_column == "sysdato", c.target_table
         assert c.checkpoint_type == "datetime", c.target_table
         assert c.checkpoint_from is not None, c.target_table
@@ -142,10 +94,6 @@ def test_changelog_extract_looks_back_over_day_grain_dato(ils_dfm_extract_config
 def test_extract_source_schema_is_dbo(ils_dfm_extract_configs):
     for c in ils_dfm_extract_configs:
         assert c.source_schema == "dbo", c.target_table
-
-
-def test_archive_assets_are_25(ils_dfm_archive_assets):
-    assert len(ils_dfm_archive_assets) == 25
 
 
 def test_archive_assets_all_in_ils_archive_group(ils_dfm_archive_assets):

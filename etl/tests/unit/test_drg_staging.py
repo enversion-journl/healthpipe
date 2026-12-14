@@ -23,6 +23,7 @@ from DSA.SQL.staging.drg_staging_sql import (
     UOPLOEST_LOOKBACK_DAGE,
     build_delta_scope_sql,
     build_forloeb_kontroltotal_sql,
+    build_pre_stg_batch,
     build_pre_stg_sql,
     build_sor_coverage_sql,
     build_stg_dim_sql,
@@ -31,6 +32,7 @@ from DSA.SQL.staging.drg_staging_sql import (
     create_borger_cpr_lookup_tables_sql,
     create_organisation_sor_lookup_table_sql,
 )
+from utils.sql.write_timestamp import WRITE_TIMESTAMP_UTC
 
 pytestmark = pytest.mark.unit
 
@@ -55,7 +57,7 @@ def test_clean_code_skelner_leverancetyper():
     uden leverancetype i koden ville et delt uuid dele dedup-partition, og
     den ene kontakt ville blive kasseret lydloest."""
     assert clean_code_sql("DRG") != clean_code_sql("DRGPSYK")
-    sql = build_pre_stg_sql(None)
+    sql = build_pre_stg_sql(delta=False)
     assert "'DRGKONTAKT_DRG_'" in sql
     assert "'DRGKONTAKT_DRGPSYK_'" in sql
 
@@ -75,7 +77,7 @@ def test_ingen_cpr_kolonne_i_pre_kolonnesaettet():
 
 
 def test_pre_sql_resolver_borger_men_stager_aldrig_cpr():
-    sql = build_pre_stg_sql(None)
+    sql = build_pre_stg_sql(delta=False)
     # CPR bruges KUN i join-/CASE-udtryk — aldrig som selvstaendig staged kolonne
     assert "AS [dw_ek_Borger]" in sql
     assert "AS [borger_opslag]" in sql
@@ -98,13 +100,13 @@ def test_borger_opslag_bruger_tidligere_cpr_som_fallback():
     lookup = create_borger_cpr_lookup_tables_sql()
     assert "[cpr_nummer]" in lookup and "[tidligere_cpr]" in lookup
     assert "MIN([dw_ek_Borger])" in lookup  # deterministisk kollaps over T2-raekker
-    sql = build_pre_stg_sql(None)
+    sql = build_pre_stg_sql(delta=False)
     # fallback-raekkefoelgen: primaer foer tidligere_cpr foer -1
     assert "COALESCE(b.[dw_ek_Borger], bt.[dw_ek_Borger], -1)" in sql
 
 
 def test_borger_sentinel_tom_cpr_er_minus_2():
-    sql = build_pre_stg_sql(None)
+    sql = build_pre_stg_sql(delta=False)
     assert "THEN -2" in sql  # N/A ved tom/NULL CPR
     assert "'tom'" in sql and "'ukendt'" in sql and "'tidligere_cpr'" in sql
 
@@ -115,7 +117,7 @@ def test_borger_sentinel_tom_cpr_er_minus_2():
 
 
 def test_delta_scope_daekker_alle_boernetabeller_og_forloeb():
-    sql = build_delta_scope_sql("2026-08-27T00:00:00")
+    sql = build_delta_scope_sql()
     for table in (
         "drg_diagnose",
         "drg_diagnose_tillaeg",
@@ -134,8 +136,8 @@ def test_delta_scope_daekker_alle_boernetabeller_og_forloeb():
 
 
 def test_delta_filter_rammer_kontakt_boern_og_forloeb():
-    sql = build_pre_stg_sql("2026-08-27T00:00:00")
-    assert "k.[dw_timestamp_update] > '2026-08-27T00:00:00'" in sql
+    sql = build_pre_stg_sql(delta=True)
+    assert "k.[dw_timestamp_update] > @since" in sql
     assert "#delta_kontakt" in sql and "#delta_forloeb" in sql
     # forloebs-delta joiner paa den rigtige noegle pr. leverancetype
     assert "df.[forloeb_noegle] = k.[sygehusforloeb_noegle]" in sql
@@ -143,9 +145,9 @@ def test_delta_filter_rammer_kontakt_boern_og_forloeb():
 
 
 def test_fuld_load_har_intet_delta_filter():
-    assert build_delta_scope_sql(None) == ""
-    sql = build_pre_stg_sql(None)
+    sql = build_pre_stg_batch(delta=False)
     assert "#delta_kontakt" not in sql
+    assert "@since" not in sql and "?" not in sql
     # Fuld load laeser hele arc alligevel, saa -1-scopet er overfloedigt der.
     assert "#uoploest_borger" not in sql
 
@@ -179,16 +181,18 @@ def test_uoploest_scope_har_en_nedre_graense_paa_to_uger():
     assert f"DAY, -{UOPLOEST_LOOKBACK_DAGE}," in sql
     assert "[dw_timestamp_update] >= DATEADD(" in sql
     # Uret er factens skrivetidspunkt, ikke arkivets eller checkpointets.
-    assert "SYSDATETIME()" in sql
+    assert WRITE_TIMESTAMP_UTC in sql
 
 
-def test_uoploest_scope_er_sin_egen_batch():
-    """mssql-python taber en fejl efter en saetning med row count, og
-    delta-scopet aabner med to SELECT ... INTO — derfor egen batch."""
-    delta = build_delta_scope_sql("2026-08-27T00:00:00")
+def test_delta_scope_og_select_into_er_een_batch_uden_row_counts():
+    """Checkpointet er en bundet parameter, saa batchen koerer i sp_executesql,
+    og dens temp-tabeller lever kun i den — scope og SELECT INTO deler batch.
+    SET NOCOUNT ON: mssql-python taber en fejl efter en saetning med row count."""
+    sql = build_pre_stg_batch(delta=True)
 
-    assert "#uoploest_borger" not in delta
-    assert "INSERT INTO #uoploest_borger" in build_unresolved_borger_scope_sql()
+    assert sql.startswith("SET NOCOUNT ON;")
+    assert sql.index("INTO #delta_kontakt") < sql.index("INTO [stg].[pre_DRGKontakt]")
+    assert sql.index("INSERT INTO #uoploest_borger") < sql.index("INTO [stg].[pre_DRGKontakt]")
 
 
 def test_uoploest_scope_taaler_at_facten_ikke_findes_endnu():
@@ -209,7 +213,7 @@ def test_uoploest_scope_taaler_at_facten_ikke_findes_endnu():
 def test_delta_filter_gen_stager_uoploeste_kontakter_i_begge_grene():
     """Baade somatik og psyk skal med — en psyk-kontakt paa -1 er lige saa
     permanent som en somatisk."""
-    sql = build_pre_stg_sql("2026-08-27T00:00:00")
+    sql = build_pre_stg_sql(delta=True)
 
     assert sql.count("FROM #uoploest_borger ub") == 2
     # Joinet gaar paa forretningsnoeglen, ikke paa dw_ek: pre_stg kender kun
@@ -217,10 +221,11 @@ def test_delta_filter_gen_stager_uoploeste_kontakter_i_begge_grene():
     assert "ub.[clean_code] =" in sql
 
 
-def test_checkpoint_vaerdi_escapes():
-    sql = build_delta_scope_sql("2026' OR 1=1 --")
-    assert "2026' OR 1=1" not in sql
-    assert "2026'' OR 1=1 --" in sql
+def test_checkpointet_er_en_bundet_parameter():
+    """Checkpointet flettes aldrig ind i SQL'en; det bindes som @since."""
+    sql = build_pre_stg_batch(delta=True)
+    assert sql.count("?") == 1
+    assert "DECLARE @since DATETIME2(7) = ?;" in sql
 
 
 # ---------------------------------------------------------------------------
@@ -229,7 +234,7 @@ def test_checkpoint_vaerdi_escapes():
 
 
 def test_dedup_partitionerer_paa_clean_code_med_deterministisk_orden():
-    sql = build_pre_stg_sql(None)
+    sql = build_pre_stg_sql(delta=False)
     assert "PARTITION BY [clean_code_DRGKontakt]" in sql
     assert "ORDER BY [dw_timestamp_update] DESC, [kontakt_uuid] ASC" in sql
     assert "WHERE [rn] = 1" in sql
@@ -304,7 +309,7 @@ def test_psyk_faar_null_for_somatik_kolonner_og_omvendt():
 
 
 def test_begge_brancher_stager_praecis_samme_kolonnesaet():
-    sql = build_pre_stg_sql(None)
+    sql = build_pre_stg_sql(delta=False)
     for name in PRE_COLUMN_NAMES:
         assert sql.count(f"AS [{name}]") == 2, f"{name} skal staa i begge UNION-grene"
 
@@ -435,7 +440,7 @@ def test_cpr_joines_uden_trunkerende_laengdecast():
     """CAST(cpr AS NVARCHAR(10)) ville stille trunkere en defekt 11+-tegns
     vaerdi og kunne fejl-matche en anden persons noegle. En for lang vaerdi
     skal bare ikke matche (-1)."""
-    sql = build_pre_stg_sql(None)
+    sql = build_pre_stg_sql(delta=False)
     # leverance-siden af borger-joinet maa aldrig laengdecastes
     assert "b.[cpr] = LTRIM(RTRIM(" in sql and "bt.[cpr] = LTRIM(RTRIM(" in sql
     assert "b.[cpr] = CAST(" not in sql and "bt.[cpr] = CAST(" not in sql
@@ -505,7 +510,7 @@ def test_kontroltotal_sammenligner_null_sikkert():
 def test_pre_stg_stager_eksplicit_kolonneliste():
     """SELECT * ville stage hjaelpekolonner (rn) og goere tabellens form
     afhaengig af subquery-detaljer; kolonnelisten afledes af mappingen."""
-    sql = build_pre_stg_sql(None)
+    sql = build_pre_stg_sql(delta=False)
     assert "ALTER TABLE" not in sql
     ydre = sql.split("INTO")[0]
     assert "[clean_code_DRGKontakt]" in ydre and "[rn]" not in ydre

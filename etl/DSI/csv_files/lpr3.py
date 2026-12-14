@@ -56,6 +56,7 @@ from DSI.csv_files.lpr3_datasets import (
     SourceColumn,
     extract_groups,
 )
+from utils.business_time import DW_TIMEZONE
 
 DELIVERY_UNIT = delivery_unit("lpr3", "1083")
 MANIFEST_TABLE = "lpr3_leverance_manifest"
@@ -631,7 +632,7 @@ def lpr3_leverance_alder(lpr3_share: FileShareResource):
     archives = discover_archives(lpr3_share.root())
     if not archives:
         raise ValueError("No LPR3 deliveries found")
-    age = (date.today() - archives[-1].timestamp.date()).days
+    age = (datetime.now(DW_TIMEZONE).date() - archives[-1].timestamp.date()).days
     if age > MAX_DELIVERY_AGE_DAYS:
         raise ValueError(
             f"Newest LPR3 delivery is {age} days old; maximum is {MAX_DELIVERY_AGE_DAYS}"

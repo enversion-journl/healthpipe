@@ -34,16 +34,13 @@ from core.dfm_config import RunModeConfig
 from core.dfm_manager import DfmManager
 from core.resources import MSSQLResource
 from dagster import AssetExecutionContext, AssetKey, MaterializeResult, asset
-from utils.sql.tax_id_sql import (
-    sql_cvr_cleancode_from_column,
-    sql_cvr_cleancode_from_juridisk_enhed,
-    sql_ils_kreditor_cleancode,
-)
+from utils.sql.tax_id_sql import sql_cvr_cleancode_from_column, sql_ils_kreditor_cleancode
+from utils.sql.write_timestamp import WRITE_TIMESTAMP_UTC
 
 # CleanCode formulas — shared with stg_dim_Kreditor via utils.sql.tax_id_sql.
 # ILS_CC is NULL for giro = 'Person' rows, so a person's name/address never
 # lands in the *_ils columns of a member SydAX or MySupply also holds.
-SYDAX_CC = sql_cvr_cleancode_from_juridisk_enhed("k.JuridiskEnhed")
+SYDAX_CC = sql_cvr_cleancode_from_column("k.JuridiskEnhed")
 ILS_CC = sql_ils_kreditor_cleancode("lev.se_nr")
 MYSUPPLY_CC = sql_cvr_cleancode_from_column("m.LeverandorCVR")
 
@@ -259,7 +256,7 @@ def _build_resolve_sql(checkpoint: str | None) -> str:
     """
 
 
-MERGE_SQL = """
+MERGE_SQL = f"""
     MERGE [dim].[Kreditor] AS tgt
     USING #Kreditor_Attributes AS src
     ON tgt.dw_ek_Kreditor = src.dw_ek_Kreditor
@@ -287,7 +284,7 @@ MERGE_SQL = """
             tgt.dw_source_sydax = src.dw_source_sydax,
             tgt.dw_source_ils = src.dw_source_ils,
             tgt.dw_source_mysupply = src.dw_source_mysupply,
-            tgt.dw_timestamp_update = CAST(SYSDATETIME() AS datetime2(0))
+            tgt.dw_timestamp_update = {WRITE_TIMESTAMP_UTC}
 
     WHEN NOT MATCHED BY TARGET THEN
         INSERT (
@@ -310,7 +307,7 @@ MERGE_SQL = """
             src.postnummer, src.postnummer_ils, src.postnummer_mysupply,
             src.kontakt, src.valutakode,
             src.dw_source_sydax, src.dw_source_ils, src.dw_source_mysupply,
-            CAST(SYSDATETIME() AS datetime2(0))
+            {WRITE_TIMESTAMP_UTC}
         );
 """
 

@@ -41,6 +41,7 @@ from DSI.oracle.ifdb_extract import (
     BOM_IFDB_AFTALERESSOURCEDELTAGER_COLUMNS,
     BOM_IFDB_ORGENHED_SOR_COLUMNS,
     BOM_IFDB_PATIENTINFO_COLUMNS,
+    BOM_IFDB_RESSOURCE_COLUMNS,
     CARE_DISCHARGE_REPORT_COLUMNS,
     CARE_DISCHARGE_REPORT_EXTRACT_CONFIG,
     CARE_DISCHARGE_REPORT_RECEIVER_COLUMNS,
@@ -133,9 +134,10 @@ LOCATION_ARCHIVE_CONFIG = ArchiveMergeConfig(
     # window, so NOT MATCHED BY SOURCE would soft-delete nearly the whole
     # archive on every run. A location row deleted upstream (IFDB.LOCATION has
     # no delete flag to read) is instead retired by the operator-triggered
-    # dqa_arc_ifdb_vanished_cleanup; source_archive_reconciliation counts the backlog
+    # dqa_arc_remediation; source_archive_reconciliation counts the backlog
     # weekly as vanished_not_marked_deleted.
     detect_deletes=False,
+    revive_soft_deleted=True,
     soft_delete_column="dw_is_deleted",
     upstream_is_full_load=False,
 )
@@ -478,9 +480,10 @@ PAS_DIAGNOSE_ENCOUNTER_REF_ARCHIVE_CONFIG = ArchiveMergeConfig(
     strategy="upsert",
     update_only_on_change=True,
     # Delta-extract: NOT MATCHED BY SOURCE ville soft-delete alt uden for
-    # vinduet. Ingen source_delete_column findes heller, så child-raekker
-    # retireres aldrig — ryd op med full_load via period_orchestrator.
+    # vinduet. Ingen source_delete_column findes heller, så child-raekker, der
+    # forsvinder fra kilden, retireres af dqa_arc_remediation.
     detect_deletes=False,
+    revive_soft_deleted=True,
     # ext holds a join-delta slice, not a full snapshot.
     upstream_is_full_load=False,
     enable_bulk_insert_on_first_load=True,
@@ -507,9 +510,10 @@ PAS_DIAGNOSE_TILLAEGSKODE_ARCHIVE_CONFIG = ArchiveMergeConfig(
     strategy="upsert",
     update_only_on_change=True,
     # Delta-extract: NOT MATCHED BY SOURCE ville soft-delete alt uden for
-    # vinduet. Ingen source_delete_column findes heller, så child-raekker
-    # retireres aldrig — ryd op med full_load via period_orchestrator.
+    # vinduet. Ingen source_delete_column findes heller, så child-raekker, der
+    # forsvinder fra kilden, retireres af dqa_arc_remediation.
     detect_deletes=False,
+    revive_soft_deleted=True,
     # ext holds a join-delta slice, not a full snapshot.
     upstream_is_full_load=False,
     enable_bulk_insert_on_first_load=True,
@@ -536,6 +540,7 @@ PAS_DIAGNOSE_HENVISNING_REF_ARCHIVE_CONFIG = ArchiveMergeConfig(
     # skal derfor markere dem slettet. Den fælles MERGE-motor slår automatisk
     # dette fra for delta/period/ids og ved et udtræk med nul rækker.
     detect_deletes=True,
+    revive_soft_deleted=True,
     # ext holds a join-delta slice, not a full snapshot.
     upstream_is_full_load=False,
     enable_bulk_insert_on_first_load=True,
@@ -688,9 +693,10 @@ AKTIVITETSUDFOERELSE_SPECIALE_ARCHIVE_CONFIG = ArchiveMergeConfig(
     strategy="upsert",
     update_only_on_change=True,
     # Delta-extract: NOT MATCHED BY SOURCE ville soft-delete alt uden for
-    # vinduet. Ingen source_delete_column findes heller, så child-raekker
-    # retireres aldrig — ryd op med full_load via period_orchestrator.
+    # vinduet. Ingen source_delete_column findes heller, så child-raekker, der
+    # forsvinder fra kilden, retireres af dqa_arc_remediation.
     detect_deletes=False,
+    revive_soft_deleted=True,
     # ext holds a join-delta slice, not a full snapshot.
     upstream_is_full_load=False,
     enable_bulk_insert_on_first_load=True,
@@ -746,9 +752,10 @@ HENVISNING_HISTORIK_ARCHIVE_CONFIG = ArchiveMergeConfig(
     strategy="upsert",
     update_only_on_change=True,
     # Delta extract → NOT MATCHED BY SOURCE would soft-delete every row outside
-    # the window. No source delete flag exists either, so history rows are
-    # never retired (same as arc_epikrise_modtager_ifdb).
+    # the window. No source delete flag exists either, so history rows that
+    # vanish from the source are retired by dqa_arc_remediation.
     detect_deletes=False,
+    revive_soft_deleted=True,
     # Safe here: no source_delete_column, and the merge key is the source's
     # own primary key, so ext rows are unique on it.
     enable_bulk_insert_on_first_load=True,
@@ -767,6 +774,7 @@ REFERRALINFORMATION_ARCHIVE_CONFIG = ArchiveMergeConfig(
     strategy="upsert",
     update_only_on_change=True,
     detect_deletes=False,
+    revive_soft_deleted=True,
     enable_bulk_insert_on_first_load=True,
 )
 
@@ -2001,6 +2009,30 @@ BOM_IFDB_AFTALE_ARCHIVE_CONFIG = ArchiveMergeConfig(
 )
 
 # ---------------------------------------------------------------------------
+# BOM_IFDB: RESSOURCE archive config
+# FULL LOAD
+# ---------------------------------------------------------------------------
+
+_BOM_IFDB_RESSOURCE_MERGE_KEY = ("RESSOURCEOID",)
+_BOM_IFDB_RESSOURCE_NON_KEY = tuple(
+    c for c in BOM_IFDB_RESSOURCE_COLUMNS if c not in _BOM_IFDB_RESSOURCE_MERGE_KEY
+)
+
+BOM_IFDB_RESSOURCE_ARCHIVE_CONFIG = ArchiveMergeConfig(
+    source_schema="ext",
+    source_table="bom_ifdb_ressource",
+    target_schema="arc",
+    target_table="bom_ifdb_ressource",
+    merge_keys=_BOM_IFDB_RESSOURCE_MERGE_KEY,
+    non_key_columns=_BOM_IFDB_RESSOURCE_NON_KEY,
+    strategy="upsert",
+    update_only_on_change=True,
+    detect_deletes=True,
+    upstream_is_full_load=True,
+)
+
+
+# ---------------------------------------------------------------------------
 # BOM_IFDB: AFTALERESSOURCEDELTAGER archive config
 # Join-delta slice (windowed through AFTALE.LASTMODIFIED), so the MERGE can
 # never see removals: participant links routinely disappear in the source
@@ -2008,7 +2040,7 @@ BOM_IFDB_AFTALE_ARCHIVE_CONFIG = ArchiveMergeConfig(
 # row is re-attached on every future re-transform. Retirement therefore runs
 # out-of-band: the table is a DQA arc-subject, so the weekly
 # source_archive_reconciliation counts the backlog (vanished_not_marked_deleted) and
-# the operator-triggered dqa_arc_ifdb_vanished_cleanup soft-deletes it.
+# the operator-triggered dqa_arc_remediation soft-deletes it.
 # ---------------------------------------------------------------------------
 
 _BOM_IFDB_AFTALERESSOURCEDELTAGER_MERGE_KEY = ("OID",)
@@ -2027,8 +2059,9 @@ BOM_IFDB_AFTALERESSOURCEDELTAGER_ARCHIVE_CONFIG = ArchiveMergeConfig(
     update_only_on_change=True,
     # A delta slice must never drive NOT MATCHED BY SOURCE, and the source has
     # no delete flag. Removed participants are retired by
-    # dqa_arc_ifdb_vanished_cleanup (see the block comment above).
+    # dqa_arc_remediation (see the block comment above).
     detect_deletes=False,
+    revive_soft_deleted=True,
     enable_bulk_insert_on_first_load=True,
 )
 
@@ -2036,7 +2069,8 @@ BOM_IFDB_AFTALERESSOURCEDELTAGER_ARCHIVE_CONFIG = ArchiveMergeConfig(
 # BOM_IFDB: PATIENTINFO archive config
 # Delta on LASTMODIFIED (decision 2026-08-11, data minimisation): no nightly
 # full copy of the person register. Accepted trade-off: hard-deleted source
-# rows linger in arc with dw_is_deleted=0 (the CPR fallback is key-based).
+# rows linger in arc with dw_is_deleted=0 until dqa_arc_remediation
+# soft-deletes them (the CPR fallback is key-based).
 # ---------------------------------------------------------------------------
 
 _BOM_IFDB_PATIENTINFO_MERGE_KEY = ("PATIENTINFOOID",)
@@ -2054,6 +2088,7 @@ BOM_IFDB_PATIENTINFO_ARCHIVE_CONFIG = ArchiveMergeConfig(
     strategy="upsert",
     update_only_on_change=True,
     detect_deletes=False,
+    revive_soft_deleted=True,
 )
 
 
@@ -2143,6 +2178,45 @@ def arc_bom_ifdb_aftale(
             config,
             source_table="ext.bom_ifdb_aftale",
             target_table="arc.bom_ifdb_aftale",
+        )
+    )
+
+
+@dg.asset(
+    name="arc_bom_ifdb_ressource",
+    group_name="ifdb_archive",
+    compute_kind="mssql",
+    deps=[dg.AssetKey(["ext_bom_ifdb_ressource"])],
+    tags={
+        "domain": "ifdb",
+        "layer": "archive",
+        "source": "bom_ifdb",
+        "entity": "ressource",
+    },
+    description=("MERGE upsert ext.bom_ifdb_ressource → arc.bom_ifdb_ressource (full load)."),
+)
+def arc_bom_ifdb_ressource(
+    context: dg.AssetExecutionContext,
+    mssql_target_staging: MSSQLResource,
+    config: RunModeConfig,
+) -> dg.MaterializeResult:
+    """UPSERT ext → arc for BOM_IFDB RESSOURCE."""
+    result = execute_archive_merge(
+        context, mssql_target_staging, BOM_IFDB_RESSOURCE_ARCHIVE_CONFIG, config
+    )
+
+    context.log.info(
+        f"MERGEd {result.row_count} rows into arc.bom_ifdb_ressource "
+        f"(inserted: {result.rows_inserted}, updated: {result.rows_updated}); "
+        f"checkpoint → {result.new_checkpoint}"
+    )
+
+    return dg.MaterializeResult(
+        metadata=build_archive_metadata(
+            result,
+            config,
+            source_table="ext.bom_ifdb_ressource",
+            target_table="arc.bom_ifdb_ressource",
         )
     )
 
@@ -2387,8 +2461,9 @@ ENCOUNTER_BED_SPACE_HISTORY_ARCHIVE_CONFIG = ArchiveMergeConfig(
     # ext rummer kun de sengeraekker, hvis kontakt flyttede sig inde i
     # delta-vinduet, saa NOT MATCHED BY SOURCE ville soft-slette naesten hele
     # arkivet ved hver koersel. Samme afvejning som arc.ifdb_location: en raekke
-    # slettet i kilden pensioneres i stedet af dqa_arc_ifdb_vanished_cleanup.
+    # slettet i kilden pensioneres i stedet af dqa_arc_remediation.
     detect_deletes=False,
+    revive_soft_deleted=True,
     soft_delete_column="dw_is_deleted",
     upstream_is_full_load=False,
     # Kilden har INGEN primaernoegle i Oracle — merge_keys er en grain vi
@@ -2651,6 +2726,7 @@ ifdb_archive_assets = [
     arc_rehabilitation_plan_receiver_ifdb,
     arc_bom_ifdb_orgenhed_sor,
     arc_bom_ifdb_aftale,
+    arc_bom_ifdb_ressource,
     arc_bom_ifdb_aftaleressourcedeltager,
     arc_bom_ifdb_patientinfo,
     arc_diagnose_ifdb,

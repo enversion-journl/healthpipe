@@ -223,7 +223,7 @@ WHERE IFDB_MODIFICATION_DATETIME > TO_DATE('2026-10-05 09:20:11', 'YYYY-MM-DD HH
   AND IFDB_MODIFICATION_DATETIME <= TO_DATE('2026-10-05 13:34:23', 'YYYY-MM-DD HH24:MI:SS')
 ```
 
-The archive merge sets its checkpoint to the ceiling the extract read, and the next run compares that checkpoint with the delta column. The ceiling, the delta column and the upper-bound column must therefore follow one clock. A ceiling column on another clock than the delta column splits or repeats the source's load cycles; `tests/unit/test_ifdb_delta_ceilings.py` rejects it for IFDB. Most IFDB extracts set `upper_bound_column` to their delta column anyway, because DQA's archive reconciliation (`dqa/config/arc_subjects.py`) reads it to bound its own window.
+The archive merge sets its checkpoint to the ceiling the extract read, and the next run compares that checkpoint with the delta column. The ceiling, the delta column and the upper-bound column must therefore follow one clock. A ceiling column on another clock than the delta column splits or repeats the source's load cycles; `tests/unit/test_ifdb_delta_ceilings.py` rejects it for IFDB. Most IFDB extracts set `upper_bound_column` to their delta column anyway, because DQA's archive reconciliation (`dqa/config/arc_common.py`) reads it to bound its own window.
 
 ### flow_start_from (upper-bound value source)
 

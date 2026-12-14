@@ -9,6 +9,103 @@ example from 1.0.8 to 1.0.9.
 
 ## [Unreleased]
 
+## [1.3.0] - 2026-12-14
+
+### Added
+
+- `fct.Ordrelinje` from ILS (order lines from `dbo.ordvare`).
+- `fct.Varemodtagelse` and `dim.Varemodtagelse` from ILS (goods receipts from
+  `dbo.ordvlev`).
+- `fct.Indkoeb` from ILS (posted invoice lines from `dbo.indkob`).
+- `dim.Personale` and `bridge.PersonaleKonto` from EPJI and SilkeborgData. A person is
+  the EPJ accounts that share a region ID, or one account that no group collects.
+- `sec.ADGruppe` and `sec.ADGruppeMedlem` with the AD groups and their members. The DSO
+  sync copies them.
+- The IFDB archive also loads the `RESSOURCE` table from BOM IFDB.
+- `dim.SHAK`, `dim.SHAKAlike` and `dim.Okosted` have hierarchy columns
+  `kode_niveau<n>` and `navn_niveau<n>`.
+- The FHIR tables have the column `populationsansvar` (population responsibility).
+  `fhir.Encounter_Location` and `fhir.Encounter_BedSpace` also have `dw_ek_Borger`,
+  `dw_sk_Borger` and `dw_ek_Organisation`. `fhir.Bed` has `dw_ek_Organisation`.
+- `dim.ILSBruger` also has derived users (`er_udledt = 1`): user values on the ILS
+  transactions that are not initials or a user ID in `zz_oper`.
+- `MSSQL_TRUST_SERVER_CERTIFICATE` and `LDAP_TLS_VALIDATE` / `LDAP_TLS_CA_FILE` control
+  the certificate validation for SQL Server and LDAP.
+- DQA reconciles the MySupply archive with the source, and it can replay and soft-delete
+  archive gaps for MSSQL sources. DQA also reconciles `fhir.CarePlan_Activity` and checks
+  the dw keys of the FHIR tables.
+- The archive accepts a date column and its own delete values in `source_delete_column`.
+- Ruff checks for server-local time (`DTZ003`, `DTZ005`, `DTZ011`), also in a
+  pre-commit hook.
+- The devcontainer can sign commits with the SSH key of the developer. Signing is off
+  by default. Set `GIT_COMMIT_SIGNING=true` in `.devcontainer/.env` to switch it on.
+
+### Changed
+
+- **Breaking:** `dim.UdredningsretEgenskaber` is now `dim.Udredningsforloeb`, and
+  `dim.DRGKontaktEgenskaber` is now `dim.DRGKontakt`. The migration renames the tables
+  and keeps the rows. Change each query that uses the old names.
+- **Breaking:** The ILS user columns are now keys to `dim.ILSBruger`. Change each query
+  that reads the old columns:
+  - `dim.ILSLeverandoer`: `opr_bruger` and `ajourfoert_bruger` become
+    `dw_ek_ILSBruger_oprettet_af` and `dw_ek_ILSBruger_ajourfoert_af`.
+  - `dim.ILSVare`: `opr_bruger` and `opr_bruger_navn` become
+    `dw_ek_ILSBruger_oprettet_af`.
+  - `dim.Aftale`: `bruger` becomes `dw_ek_ILSBruger_ajourfoert_af`.
+  - `dim.Ordre` no longer has `ordre_oprettet_af`, `ajourfoert_bruger`,
+    `dato_tid_ajourfoert`, `dw_ek_Dato_ajourfoert`, `dw_ek_ILSBruger_oprettet_af` and
+    `ilsbruger_match_kilde`. `fct.Ordre` has `dw_ek_ILSBruger_oprettet_af`,
+    `dw_ek_ILSBruger_ajourfoert_af`, `dato_tid_ajourfoert` and `dw_ek_Dato_ajourfoert`.
+  - `dim.Vareudlevering` no longer has `bruger`. `fct.Vareudlevering` has
+    `dw_ek_ILSBruger_ajourfoert_af`, `dato_tid_ajourfoert` and `dw_ek_Dato_ajourfoert`.
+- **Breaking:** `dim.Aftale` and `fct.AftaleVarePris` replace `dw_ek_Kreditor` with
+  `dw_ek_ILSLeverandoer`. `fct.Vareudlevering` also has `dw_ek_ILSLeverandoer`.
+  `dim.Aftale` loads only from the agreement headers (`dbo.lafth`, `dbo.lafthsgh`), not
+  from `dbo.laftd` and `dbo.lev`.
+- **Breaking:** `fct.Postering` renames `ref_ledgertrans_id` to `bk_ref_ledgertrans_id`,
+  and its primary key is now `dw_ek_Postering`. `dim.Postering` no longer has
+  `ref_ledgertrans_id`.
+- **Breaking:** `dim.AfdelingLagerbeholdningEgenskaber` and
+  `dim.LagerbeholdningEgenskaber` no longer have `lnr`.
+- **Breaking:** `dim.Borger` has one row for each change in population responsibility
+  for a citizen with name and address protection, not one row for each address period.
+  Population responsibility follows the municipality of the version, also for protected
+  citizens.
+- **Breaking:** A migration drops the ERP views on DSO, except
+  `vw_fct.Vareudlevering_ReeltForbrug` and `vw_dim.Dato`, and the function
+  `sec.BeskytDimLeverandoervare_v1`. Other migrations drop `vw_fct.Ordrelinje` and
+  `vw_fhir.Patient_Address`. Read the tables or make your own views.
+- **Breaking:** DSO no longer has `ref.PatientToBorger`, `ref.Patient_Address_To_Borger`,
+  `ref.PatientIdentity`, `ref.Organisation`, `ref.FakturaToPostering`,
+  `ref.KMDFakturalinjeUNSPSCMatch` and `ref.FakturalinjeMatchKeys`. The DSO sync no longer
+  copies them. Use the dimensions.
+- `dim.ean` is now `dim.EAN`.
+- `fhir.Encounter_Location` has rows only for ward stays. The next run is a full load
+  that marks the other rows deleted.
+- The next run of `dim.ILSBruger` reads all candidates, because a migration resets its
+  checkpoint.
+- The OS2mo delivery uses the new file format with 7 columns. OS2mo ends a code that is
+  no longer in the file, and opens it again when it comes back. `OS2MO_FILE_STORE`
+  selects the file store (`EXPORTS` or `INSIGHTS`).
+- The SDS Udredningsret ingest runs at 04:15, not at 02:00, so it loads a delivery in
+  the night that it arrives.
+- The practitioner job also builds `dim.Personale`.
+- The technical timestamps (`dw_timestamp_*`, checkpoints, archive and load logs) are
+  in UTC. On a server in Danish time, new rows are one to two hours earlier than before.
+  The migrations do not change the existing rows.
+- The CPR load reads a full extract after a change extract of the same production date.
+- `dim.Borger` gets changes in `fhir.Patient` also when the ref tables do not change.
+- `fhir.Encounter` follows the changes in `arc.ifdb_location`.
+- The KMD UNSPSC match makes rows in a delta run, and fails when it cannot.
+- All sources and facts clean the CVR number for `clean_code_Kreditor` in the same way.
+- The full-load sensor starts by itself after a release.
+- The NemHandel extract fails when the NemHandel API fails.
+- The HAIBA file type is not case-sensitive.
+- The AD load stops for approval when its guard blocks a change.
+- The ERP and organisation jobs build the code systems and maps that they read.
+- The code-server image does not contain the development tools.
+- Dependabot does not update Black, because a new major version changes the code format.
+
 ## [1.2.0] - 2026-11-06
 
 ### Added
@@ -490,7 +587,8 @@ example from 1.0.8 to 1.0.9.
 
 - First public release.
 
-[Unreleased]: https://github.com/enversion-journl/healthpipe/compare/v1.2.0...HEAD
+[Unreleased]: https://github.com/enversion-journl/healthpipe/compare/v1.3.0...HEAD
+[1.3.0]: https://github.com/enversion-journl/healthpipe/compare/v1.2.0...v1.3.0
 [1.2.0]: https://github.com/enversion-journl/healthpipe/compare/v1.1.1...v1.2.0
 [1.1.1]: https://github.com/enversion-journl/healthpipe/compare/v1.1.0...v1.1.1
 [1.1.0]: https://github.com/enversion-journl/healthpipe/compare/v1.0.8...v1.1.0

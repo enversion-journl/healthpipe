@@ -25,6 +25,7 @@ from core.dfm_config import RunModeConfig
 from core.dfm_manager import DfmManager
 from core.resources import MSSQLResource
 from dagster import AssetExecutionContext, AssetKey, MaterializeResult, asset
+from utils.sql.write_timestamp import WRITE_TIMESTAMP_UTC
 
 
 @asset(
@@ -109,7 +110,7 @@ def dim_Leverandoervare(
                 )
 
                 cursor.execute(
-                    """
+                    f"""
                 MERGE [dim].[Leverandoervare] AS tgt
                 USING #Leverandoervare_Attributes AS src
                 ON tgt.dw_ek_Leverandoervare = src.dw_ek_Leverandoervare
@@ -122,7 +123,7 @@ def dim_Leverandoervare(
                         tgt.varenavn_mysupply = src.varenavn_mysupply,
                         tgt.dw_source_mysupply = src.dw_source_mysupply,
                         tgt.dw_source_ils = src.dw_source_ils,
-                        tgt.dw_timestamp_update = CAST(SYSDATETIME() AS datetime2(0))
+                        tgt.dw_timestamp_update = {WRITE_TIMESTAMP_UTC}
 
                 WHEN NOT MATCHED BY TARGET THEN
                     INSERT (
@@ -132,7 +133,7 @@ def dim_Leverandoervare(
                     VALUES (
                         src.dw_ek_Leverandoervare, src.cvr, src.varenummer_kreditor, src.varenavn,
                         src.varenavn_mysupply, src.dw_source_mysupply,
-                        src.dw_source_ils, CAST(SYSDATETIME() AS datetime2(0))
+                        src.dw_source_ils, {WRITE_TIMESTAMP_UTC}
                     );
                     """
                 )

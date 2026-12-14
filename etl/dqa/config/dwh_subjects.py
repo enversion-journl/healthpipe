@@ -64,6 +64,9 @@ _FACTS: list[tuple[str, str]] = [
     ("dwh_postering", "fct.Postering"),
     ("dwh_vareudlevering", "fct.Vareudlevering"),
     ("dwh_ordre", "fct.Ordre"),
+    ("dwh_ordrelinje", "fct.Ordrelinje"),
+    ("dwh_indkoeb", "fct.Indkoeb"),
+    ("dwh_varemodtagelse", "fct.Varemodtagelse"),
     ("dwh_finanskladdelinje", "fct.Finanskladdelinje"),
     ("dwh_budget", "fct.Budget"),
 ]
@@ -77,7 +80,19 @@ _SENTINEL_MAX_RATES: dict[str, float | dict[str, float]] = {
     "fct.Faktura": 0.5,
     "fct.Postering": {"DW_EK_Finanskladdelinje": 0.8, "DW_EK_Faktura": 0.8},
     "fct.Fakturalinje": 0.5,
-    "fct.Vareudlevering": 0.5,
+    # dw_ek_ILSLeverandoer and dw_ek_Leverandoervare need udlev.lnr, which ILS leaves
+    # blank on ~70 % of delivery lines (measured 2026-11-16) -- both are left uncapped,
+    # observability-only. The other FK columns keep the provisional 0.5.
+    "fct.Vareudlevering": {
+        "dw_ek_ILSVare": 0.5,
+        "dw_ek_UNSPSC": 0.5,
+        "dw_ek_Lager": 0.5,
+        "dw_ek_Rekvirent": 0.5,
+        "dw_ek_Dato_vareudlevering": 0.5,
+        "dw_ek_Dato_udloeb": 0.5,
+        "dw_ek_Dato_postering": 0.5,
+        "dw_ek_Dato_aflevering": 0.5,
+    },
     "fct.Finanskladdelinje": 0.5,
     "fct.Budget": 0.5,
     # Udredningsret marker fact: markers without an F_ID resolve to -1 by design
@@ -194,6 +209,18 @@ _DIM_ILSBRUGER = DqaSubject(
     ),
 )
 
+# bridge.PersonaleKonto: every live row's dw_ek_Personale must exist in dim.Personale.
+# Deleted rows are out of scope.
+_BRIDGE_PERSONALEKONTO = DqaSubject(
+    name="dwh_bridge_personalekonto",
+    track=Track.DWH,
+    table="bridge.PersonaleKonto",
+    resource_key=_RES,
+    identity_column="bk_practitioner_id",
+    deleted_column="dw_is_deleted",
+    checks=(*referential_specs("bridge.PersonaleKonto", cadence=Cadence.WEEKLY),),
+)
+
 # dim.Borger: the Type 2 invariants and the CPR register's delivery age. Every check
 # counts; none has examples_sql, because the offending key would be a personal number.
 _BORGER_VERSIONS = "FROM [dim].[Borger] WHERE [dw_sk_Borger] > 0"
@@ -285,5 +312,5 @@ _DIM_BORGER = DqaSubject(
 DWH_SUBJECTS: list[DqaSubject] = (
     [_fact(name, table) for name, table in _FACTS]
     + [_bridge(name, table) for name, table in _BRIDGES]
-    + [_DIM_ILSBRUGER, _DIM_BORGER]
+    + [_DIM_ILSBRUGER, _BRIDGE_PERSONALEKONTO, _DIM_BORGER]
 )

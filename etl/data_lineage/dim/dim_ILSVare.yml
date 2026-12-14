@@ -16,7 +16,7 @@ dso_lineage:
 
   Columns:
     dw_ek_ILSVare:        { Type: PK, DataType: INT }
-    clean_code_ILSVare:    { DataType: NVARCHAR(100), Source: [ils.dbo.vare.vnr], Expr: "'ILSVARE_' + UPPER(TRIM(vnr))" }
+    clean_code_ILSVare:    { DataType: NVARCHAR(100), Source: [ils.dbo.vare.vnr], Expr: "'ILSVARE_' + UPPER(REPLACE(vnr, ' ', ''))" }
     varenummer:            { DataType: NVARCHAR(100), Source: [ils.dbo.vare.vnr] }
     varenavn:              { DataType: NVARCHAR(MAX), Source: [ils.dbo.vare.navn] }
     varenavn2:             { DataType: NVARCHAR(MAX), Source: [ils.dbo.vare.navn2] }
@@ -46,8 +46,7 @@ dso_lineage:
     faelles_varenummer:     { DataType: NVARCHAR(100), Source: [ils.dbo.vare.faelvnr] }
     ean_varenummer:        { DataType: NVARCHAR(100), Source: [ils.dbo.vare.ean_vnr] }
     billede:               { DataType: NVARCHAR(MAX), Source: [ils.dbo.vare.billed] }
-    opr_bruger:             { DataType: NVARCHAR(50), Source: [ils.dbo.vare.oprbruger], Description: "UPPER af init" }
-    opr_bruger_navn:        { DataType: NVARCHAR(255), Source: [ils.dbo.zz_oper.bd_navn], Description: "Fuldt navn via join zz_oper.bd_init = vare.oprbruger" }
+    dw_ek_ILSBruger_oprettet_af: { Type: FK, DataType: INT, FK-Target: dim.ILSBruger, Source: [ils.dbo.vare.oprbruger, ils.dbo.zz_oper.bd_init, ils.dbo.zz_oper.bd_oprid], Description: "Brugeren, der oprettede varen; slås op på initialer og ellers bruger-id i zz_oper, og uden match peger den på en udledt bruger (er_udledt = 1). -1 når værdien er tom, over 6 tegn (herunder CPR-numre) eller en liste. En delta-kørsel opløser kun de rækker, den genindlæser." }
     weblink:               { DataType: NVARCHAR(MAX), Source: [ils.dbo.vare.billedli] }
     maa_ikke_lukkes:         { DataType: NVARCHAR(50), Source: [ils.dbo.vare.ejlukkes] }
     hygiejne:              { DataType: NVARCHAR(50), Source: [ils.dbo.vare.steril] }

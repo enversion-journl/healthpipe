@@ -14,19 +14,23 @@ from __future__ import annotations
 
 import json
 import pathlib
+import re
 
 import pytest
 from core.dfm_config import RunModeConfig
-from dagster import AssetKey, Failure
+from dagster import AssetKey
+from DSA.FHIR.Encounter import Encounter_IFDB_dfm
 from DSA.FHIR.Encounter.Encounter_IFDB_dfm import (
+    CHILD_AFFECTED_ENCOUNTER_TABLES,
     CHILD_DELTA_WATERMARK_SUBJECT,
-    CHILD_TOUCHED_ENCOUNTERS_CEILING,
     _build_encounter_query,
     _child_watermark_mode,
-    _er_epoke,
-    _guard_child_affected_delta,
+    _fetch_absence_data_for_batch,
+    _fetch_bed_space_data_for_batch,
+    _fetch_location_data_for_batch,
     _skal_rykke_child_vandmaerke,
     _transform_encounters_to_fhir,
+    child_affected_encounter_ids_sql,
     fhir_server_encounter_dfm,
 )
 from DSA.FHIR.Location.Location_IFDB_Bed_dfm import (
@@ -51,7 +55,6 @@ from DSA.FHIR.SqlOnFhir.WardUnitBed_dfm import (
     sof_ward_unit_dfm,
 )
 from DSA.FHIR.utils.ifdb.ward_unit_bed import (
-    CHILD_AFFECTED_ENCOUNTER_TABLES,
     CODE_LOCATION_PHYSICAL_TYPE_BED,
     KAPACITET_TYPE_DISPONIBLE,
     KAPACITET_TYPE_NORMEREDE,
@@ -60,8 +63,6 @@ from DSA.FHIR.utils.ifdb.ward_unit_bed import (
     build_absence_extension,
     build_admenhed_extension,
     build_capacity_identifier_value,
-    child_affected_encounter_count_sql,
-    child_affected_encounter_ids_sql,
     fold_latest_bed_rows,
     parse_antal,
 )
@@ -110,15 +111,16 @@ class _Ctx:
 
 
 class _FakeCursor:
-    def __init__(self, count: int) -> None:
-        self._count = count
-        self.executed: list[str] = []
+    def __init__(self, columns: tuple[str, ...], rows: list[tuple]) -> None:
+        self.description = [(c,) for c in columns]
+        self._rows = rows
+        self.executed: list[tuple[str, list]] = []
 
-    def execute(self, sql: str, *args: object) -> None:
-        self.executed.append(sql)
+    def execute(self, sql: str, params: object = None) -> None:
+        self.executed.append((sql, list(params or [])))
 
-    def fetchone(self) -> tuple[int]:
-        return (self._count,)
+    def fetchall(self) -> list[tuple]:
+        return self._rows
 
     def close(self) -> None:
         return None
@@ -139,10 +141,10 @@ class _FakeConn:
 
 
 class _FakeMssql:
-    """Staging resource that answers the child-affected COUNT with a fixed size."""
+    """Staging resource that records each query and serves the same rows to all of them."""
 
-    def __init__(self, count: int) -> None:
-        self.cursor = _FakeCursor(count)
+    def __init__(self, columns: tuple[str, ...], rows: list[tuple]) -> None:
+        self.cursor = _FakeCursor(columns, rows)
 
     def get_connection(self) -> _FakeConn:
         return _FakeConn(self.cursor)
@@ -189,7 +191,7 @@ class TestGrainProtection:
 
     def test_encounter_location_view_excludes_bd(self) -> None:
         view = _load_view("encounter_location_view")
-        foreach = [block.get("forEachOrNull") for block in view["select"]]
+        foreach = [block.get("forEach") for block in view["select"]]
         assert any(
             item and "physicalType.coding.where(code='bd').exists().not()" in item
             for item in foreach
@@ -635,6 +637,31 @@ class TestEncounterEnrichment:
         assert enc.status != "onleave"
 
 
+class TestEncounterChildFetch:
+    @pytest.mark.parametrize(
+        "fetch, filter_column",
+        [
+            (_fetch_location_data_for_batch, "LOCATION_SORCODE"),
+            (_fetch_bed_space_data_for_batch, "BED_ID"),
+            (_fetch_absence_data_for_batch, None),
+        ],
+    )
+    def test_ids_are_bound_and_rows_without_the_filter_column_are_dropped(
+        self, fetch, filter_column
+    ) -> None:
+        mssql = _FakeMssql(
+            ("OBJECT_ID", "LOCATION_SORCODE", "BED_ID"),
+            [("E'1", "S1", None), ("E'1", None, "B1")],
+        )
+        out = fetch(["E'1"], mssql)
+        ((sql, params),) = mssql.cursor.executed
+        assert params == ["E'1"]
+        assert "E'" not in sql
+        assert len(out["E'1"]) == (1 if filter_column else 2)
+        if filter_column:
+            assert all(row[filter_column] is not None for row in out["E'1"])
+
+
 class TestBerorteKontakterSql:
     def test_delta_unions_child_object_ids(self) -> None:
         checkpoint = "2025-06-01 00:00:00"
@@ -651,37 +678,40 @@ class TestBerorteKontakterSql:
         assert "arc.ifdb_absence" in flattened
         assert checkpoint in child_sql
         assert "UNION" in child_sql
-        assert CHILD_AFFECTED_ENCOUNTER_TABLES == (
-            "arc.ifdb_encounter_bed_space_history",
-            "arc.ifdb_absence",
-        )
+
+    def test_every_child_archive_the_transform_reads_is_in_the_delta(self) -> None:
+        """A child archive outside the delta never re-transforms the encounter it changes."""
+        fetchers = [
+            fetch
+            for name, fetch in vars(Encounter_IFDB_dfm).items()
+            if name.startswith("_fetch_") and name.endswith("_for_batch")
+        ]
+        assert fetchers, "found no child fetchers: the scan is broken"
+        for fetch in fetchers:
+            mssql = _FakeMssql(("OBJECT_ID",), [])
+            fetch(["E1"], mssql)
+            ((sql, _params),) = mssql.cursor.executed
+            match = re.search(r"\bFROM\s+(\S+)", sql, re.IGNORECASE)
+            assert match, sql
+            table = match.group(1).replace("[", "").replace("]", "")
+            assert table in CHILD_AFFECTED_ENCOUNTER_TABLES, (fetch.__name__, table)
 
     def test_full_load_does_not_union_children(self) -> None:
         sql = _build_encounter_query(None, RunModeConfig(mode="full_load"))
         assert "UNION" not in sql
         assert "ifdb_absence" not in sql
 
-    def test_count_sql_wraps_the_same_union(self) -> None:
-        checkpoint = "2025-06-01 00:00:00"
-        count_sql = child_affected_encounter_count_sql(checkpoint)
-        assert child_affected_encounter_ids_sql(checkpoint) in count_sql
-        assert "COUNT(*)" in count_sql
-
 
 class TestChildVandmaerke:
-    """Child-deltaet maaler paa sit eget vandmaerke, ikke paa Encounter-checkpointet.
+    """Child-deltaet maaler paa sit eget vandmaerke, ikke paa Encounter-checkpointet."""
 
-    Uden det laaser mekanismerne hinanden: efter deploy matcher unionen hele
-    historikken, vaernet fejler koerslen, og fordi koerslen fejler rykker
-    checkpointet ikke -- saa vaernet beregner det samme i morgen. For evigt.
-    """
-
-    def test_uden_vandmaerke_ingen_child_union(self) -> None:
+    def test_uden_vandmaerke_maaler_unionen_fra_epoken(self) -> None:
         sql = _build_encounter_query(
             "2025-06-01 00:00:00", RunModeConfig(mode="delta"), child_watermark=None
         )
-        assert "UNION" not in sql
-        assert "ifdb_absence" not in sql
+        child_del = sql.split("OR [OBJECT_ID] IN")[1]
+        assert "1900-01-01 00:00:00" in child_del
+        assert "2025-06-01 00:00:00" not in child_del
 
     def test_unionen_maaler_paa_vandmaerket_ikke_checkpointet(self) -> None:
         sql = _build_encounter_query(
@@ -698,149 +728,6 @@ class TestChildVandmaerke:
     def test_vandmaerket_har_eget_navn(self) -> None:
         assert CHILD_DELTA_WATERMARK_SUBJECT == "Encounter_ChildDelta"
         assert CHILD_DELTA_WATERMARK_SUBJECT != "Encounter"
-
-
-class TestChildAffectedCeiling:
-    """The first delta after the child archives load matches the whole history.
-
-    archive_merge stamps dw_timestamp_update = SYSDATETIME() on INSERT, so the
-    union is not "fremadrettet berigelse" but the entire backlog. The guard
-    keeps that sweep out of a nightly run whose checkpoint would move past it.
-    """
-
-    checkpoint = "2025-06-01 00:00:00"
-
-    def test_uden_vandmaerke_afvises_hele_historikken(self) -> None:
-        """Er efterslaebet ikke afviklet, maa deltaet ikke tage det."""
-        ctx, mssql = _Ctx(), _FakeMssql(915_070)
-        with pytest.raises(Failure) as excinfo:
-            _guard_child_affected_delta(
-                ctx,
-                self.checkpoint,
-                RunModeConfig(mode="delta"),
-                mssql,
-                child_watermark=None,
-            )
-        beskrivelse = str(excinfo.value.description)
-        assert "915,070" in beskrivelse
-        assert "20260929_fhir_encounter_child_delta_reset" in beskrivelse
-        assert "dfm_reset" in beskrivelse
-
-    def test_routine_delta_passes_and_logs_the_size(self) -> None:
-        ctx, mssql = _Ctx(), _FakeMssql(1_200)
-        _guard_child_affected_delta(
-            ctx,
-            self.checkpoint,
-            RunModeConfig(mode="delta"),
-            mssql,
-            child_watermark=self.checkpoint,
-        )
-        assert any("1,200" in msg for msg in ctx.log.infos), ctx.log.infos
-        assert not ctx.log.warnings
-
-    def test_backlog_sweep_is_refused_with_its_size(self) -> None:
-        ctx = _Ctx()
-        mssql = _FakeMssql(CHILD_TOUCHED_ENCOUNTERS_CEILING + 1)
-        with pytest.raises(Failure) as excinfo:
-            _guard_child_affected_delta(
-                ctx,
-                self.checkpoint,
-                RunModeConfig(mode="delta"),
-                mssql,
-                child_watermark=self.checkpoint,
-            )
-        description = str(excinfo.value.description)
-        assert f"{CHILD_TOUCHED_ENCOUNTERS_CEILING + 1:,}" in description
-        # Beskeden skal sige, hvad koden goer: kontakter beroert VIA child-
-        # arkiverne -- ikke "Encounter-deltaet er for stort".
-        assert "sengeophold/fravaer" in description
-        assert "dfm_reset" in description, "den vanlige vej til at tage historikken med"
-        assert "FHIR_ENCOUNTER_CHILD_TOUCHED_CEILING" in description
-
-    def test_bevidst_nulstilling_passerer_loftet(self) -> None:
-        """Et vandmaerke sat med meta.usp_dfm_reset er vejen til at tage alt med.
-
-        last_mode = 'reset' er en logget, bevidst handling -- ikke den
-        utilsigtede flodboelge fra et genindlaest arkiv, som loftet skal fange.
-        """
-        ctx = _Ctx()
-        mssql = _FakeMssql(927_745)
-        _guard_child_affected_delta(
-            ctx,
-            self.checkpoint,
-            RunModeConfig(mode="delta"),
-            mssql,
-            child_watermark="1900-01-01 00:00:00",
-            child_watermark_mode="reset",
-        )
-        assert any("927,745" in m and "usp_dfm_reset" in m for m in ctx.log.infos), ctx.log.infos
-
-    def test_delvis_nulstilling_over_loftet_afvises(self) -> None:
-        """Undtagelsen gaelder kun epoken.
-
-        Nulstiller nogen til et par dage tilbage, og arkivet genindlaeses foer
-        naeste koersel, ville undtagelsen ellers lade hele historikken passere --
-        praecis det, loftet skal stoppe.
-        """
-        ctx = _Ctx()
-        mssql = _FakeMssql(CHILD_TOUCHED_ENCOUNTERS_CEILING + 1)
-        with pytest.raises(Failure):
-            _guard_child_affected_delta(
-                ctx,
-                self.checkpoint,
-                RunModeConfig(mode="delta"),
-                mssql,
-                child_watermark="2026-09-20 00:00:00",
-                child_watermark_mode="reset",
-            )
-
-    @pytest.mark.parametrize(
-        "vaerdi, forventet",
-        [
-            ("1900-01-01 00:00:00", True),
-            ("1900-01-01", True),
-            ("1900-01-01 00:00:00.000", True),
-            ("1900-01-02 00:00:00", False),
-            ("2026-09-20 00:00:00", False),
-            ("", False),
-            (None, False),
-            ("ikke-en-dato", False),
-        ],
-    )
-    def test_epoken_genkendes_i_de_former_usp_dfm_reset_kan_faa(self, vaerdi, forventet) -> None:
-        assert _er_epoke(vaerdi) is forventet
-
-    def test_almindeligt_vandmaerke_over_loftet_afvises_stadig(self) -> None:
-        """Kun 'reset' aabner; et fremrykket vandmaerke (last_mode = delta) goer ikke."""
-        ctx = _Ctx()
-        mssql = _FakeMssql(CHILD_TOUCHED_ENCOUNTERS_CEILING + 1)
-        with pytest.raises(Failure):
-            _guard_child_affected_delta(
-                ctx,
-                self.checkpoint,
-                RunModeConfig(mode="delta"),
-                mssql,
-                child_watermark=self.checkpoint,
-                child_watermark_mode="delta",
-            )
-
-    def test_guard_is_silent_outside_delta(self) -> None:
-        ctx, mssql = _Ctx(), _FakeMssql(10**9)
-        _guard_child_affected_delta(
-            ctx,
-            self.checkpoint,
-            RunModeConfig(mode="full_load"),
-            mssql,
-            child_watermark=self.checkpoint,
-        )
-        _guard_child_affected_delta(
-            ctx,
-            None,
-            RunModeConfig(mode="delta"),
-            mssql,
-            child_watermark=self.checkpoint,
-        )
-        assert mssql.cursor.executed == []
 
 
 class TestKapacitetModellering:
@@ -1064,10 +951,10 @@ class TestArkivDedup:
 
 
 class TestChildVandmaerkeFremrykning:
-    """Hvornaar child-vandmaerket maa rykke -- reglen, der goer undtagelsen til een koersel."""
+    """Hvornaar child-vandmaerket maa rykke."""
 
     def test_nulstilling_med_nul_hentede_rykker(self) -> None:
-        """Ellers bliver last_mode staaende paa 'reset', og loftet er slaaet fra."""
+        """Ellers bliver last_mode staaende paa 'reset'."""
         assert _skal_rykke_child_vandmaerke(RunModeConfig(mode="delta"), 0, "reset")
 
     def test_almindelig_delta_med_nul_hentede_rykker_ikke(self) -> None:
@@ -1186,9 +1073,6 @@ class TestChildDeltaNulstilling:
         from DSA.FHIR.Encounter import Encounter_IFDB_dfm as modul
 
         assert f"''{modul._CHILD_EPOCH}''" in self._sql()
-        assert _er_epoke(
-            modul._CHILD_EPOCH
-        ), "vaernets undtagelse skal genkende migrationens vaerdi"
 
     def test_fejler_hoejt_hvis_tilstanden_findes_men_proceduren_mangler(self) -> None:
         sql = self._sql()
@@ -1203,19 +1087,22 @@ class TestChildDeltaNulstilling:
 class TestChildGrainReconcile:
     """Without the reconcile the child-affected delta buys nothing.
 
-    A removed bed stay or absence simply stops being emitted; only the
-    reconcile retires the row that fhir.Encounter_BedSpace / _Absence still
-    holds.
+    A removed department stay, bed stay or absence simply stops being emitted;
+    only the reconcile retires the row that fhir.Encounter_Location /
+    _BedSpace / _Absence still holds.
     """
 
-    @pytest.mark.parametrize("view", ["encounter_bed_space_view", "encounter_absence_view"])
-    def test_child_views_retire_stale_rows(self, view: str) -> None:
-        cfg = SOF_RESOURCE_CONFIGS[view]
-        assert cfg.get("child_grain_reconcile") is True
-        # Reconcile marks every live row for the parent deleted before the
-        # MERGE; without resurrect the surviving rows stay flagged.
-        assert cfg.get("resurrect_soft_deleted") is True
-        assert cfg["id_column"] == "encounter_id"
+    def test_child_views_retire_stale_rows(self) -> None:
+        child_views = {
+            name: cfg
+            for name, cfg in SOF_RESOURCE_CONFIGS.items()
+            if cfg.get("resource_table") == "encounter"
+            and cfg["primary_keys"] != [cfg["id_column"]]
+        }
+        assert child_views, "found no Encounter child views: the scan is broken"
+        for name, cfg in child_views.items():
+            assert cfg.get("child_grain_reconcile") is True, name
+            assert cfg["id_column"] == "encounter_id", name
 
 
 class TestPipelineRegistration:

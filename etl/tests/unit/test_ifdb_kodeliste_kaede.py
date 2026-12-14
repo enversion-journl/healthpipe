@@ -24,6 +24,7 @@ from DSA.CodeSystem.ifdb.ifdb import (
     byg_ifdb_kodelister,
 )
 from DSA.CodeSystem.utils import codesystem_table_name
+from tests.utils.ddl_text import read_ddl
 
 ETL = Path(__file__).resolve().parents[2]
 VIEWS = ETL / "DSA/FHIR/SqlOnFhir/view_definitions"
@@ -167,10 +168,10 @@ def test_byggeren_afviser_en_kode_med_flere_tekster():
 def test_kodesystemets_navn_peger_paa_de_tabeller_ddl_opretter():
     # Navnet slaas op i et register; en manglende nøgle opdages ellers foerst,
     # naar assettet koerer mod databasen.
-    ddl = (ETL / "infrastructure/ddl/tables/codesystem/01_codesystem_tables.sql").read_text()
+    ddl = read_ddl(ETL / "infrastructure/ddl/tables/codesystem/01_codesystem_tables.sql")
     for kind in ("concept", "properties"):
         tabel = codesystem_table_name(CODESYSTEM_NAVN, kind)
-        assert f"[codesystem].[{tabel}]" in ddl, f"DDL opretter ikke {tabel}"
+        assert re.search(rf"CREATE TABLE codesystem\.{tabel}\b", ddl), f"DDL opretter ikke {tabel}"
     assert codesystem_table_name(CODESYSTEM_NAVN, "concept") == "IFDBConcept"
 
 

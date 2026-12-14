@@ -10,6 +10,10 @@ dso_lineage:
   Domain: [ERP]
   Description: "Finanskladdelinje-dimension (journal line) fra SydAX"
   Grain: "Én række pr. finanskladdelinje (ref_ledgertrans_id)"
+  Privacy: >
+    beskrivelse er brugerindtastet fritekst fra SydAX og kan derfor indeholde
+    personfølsomme oplysninger (navne/CPR). Basismodellen maskerer ikke feltet;
+    maskering er datamartens ansvar.
 
   SourceSystems:
     - sydax: [Finans.Finanskladdelinje, Finans.Finanstransaktionstype]
@@ -23,5 +27,5 @@ dso_lineage:
     transaktionstypenummer:  { DataType: INT, Source: [sydax.Finans.Finanstransaktionstype.Transaktionstypenummer] }
     transaktionstypetekst:   { DataType: NVARCHAR(1000), Source: [sydax.Finans.Finanstransaktionstype.Transaktionstypetekst] }
     maskinnummer:            { DataType: NVARCHAR(5), Source: [sydax.Finans.Finanskladdelinje.Maskinnummer] }
-    dw_timestamp_insert:     { Type: Audit, DataType: DATETIME2(0), Expr: "SYSDATETIME() ved første INSERT" }
-    dw_timestamp_update:     { Type: Audit, DataType: DATETIME2(0), Expr: "SYSDATETIME() ved INSERT (= dw_timestamp_insert) og ved hver UPDATE" }
+    dw_timestamp_insert:     { Type: Audit, DataType: DATETIME2(0), Expr: "SYSUTCDATETIME() ved første INSERT" }
+    dw_timestamp_update:     { Type: Audit, DataType: DATETIME2(0), Expr: "SYSUTCDATETIME() ved INSERT (= dw_timestamp_insert) og ved hver UPDATE" }

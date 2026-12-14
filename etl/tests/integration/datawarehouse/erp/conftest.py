@@ -51,7 +51,6 @@ ERP_SESSION_ASSET_KEYS = [
     # Pre-staging assets (Layer 0)
     "erp/pre_stg_Fakturalinje_mysupply",
     "erp/pre_stg_Postering_sydax",
-    "erp/pre_stg_Vareaftaler_ils",
     "erp/pre_stg_Leverandoervare_ILSVare_delta_entiteter",
     # Dimension staging assets (Layer 1)
     "erp/stg_dim_Kreditor",

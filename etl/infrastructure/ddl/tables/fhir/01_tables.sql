@@ -68,7 +68,7 @@ CREATE TABLE [fhir].[Patient] (
     [father_ssn] NVARCHAR(10) NULL,
     -- Privacy / context flags
     [address_protection] BIT NOT NULL CONSTRAINT [DF_Patient_address_protection] DEFAULT 0,
-    -- Municipality of the current address; kept when name and address are masked.
+    -- Municipality of the current address; NULL when name and address are masked.
     [municipality_code] NVARCHAR(8) NULL,
     [discretion_flag] BIT NULL,
     [medcom_test_person] BIT NULL,
@@ -196,6 +196,7 @@ BEGIN
         [dw_ek_Borger] INT NOT NULL CONSTRAINT [DF_Encounter_dw_ek_Borger] DEFAULT -1,
         [dw_sk_Borger] INT NOT NULL CONSTRAINT [DF_Encounter_dw_sk_Borger] DEFAULT -1,
         [dw_ek_Organisation] INT NOT NULL CONSTRAINT [DF_Encounter_dw_ek_Organisation] DEFAULT -1,
+        [populationsansvar] NVARCHAR(50) NULL,
         CONSTRAINT [PK_FHIR_Encounter] PRIMARY KEY CLUSTERED ([encounter_id])
     ) ON [PRIMARY];
 
@@ -219,8 +220,8 @@ GO
 
 -- ============================================================================
 -- Encounter Location (from encounter_location_view)
--- Note: forEachOrNull: location produces one row per location per encounter.
--- Encounters without locations get one row with empty location_id.
+-- Note: forEach: location produces one row per location per encounter.
+-- Encounters without locations get no live row.
 -- A patient can visit the same location multiple times within one encounter
 -- (e.g. ward A → operating room → ward A), so location_period_start is
 -- part of the PK to distinguish separate stays.
@@ -247,17 +248,20 @@ CREATE TABLE [fhir].[Encounter_Location] (
     -- Added by ddl/migrations/20260629_fhir_encounter_location_add_is_deleted.sql.
     -- Soft-delete flag (0 = live, 1 = deleted). Warehouse-managed: the parent
     -- resource carries urn:fhir:isDeleted, but this view grain does not
-    -- project the field -- it is set only by dqa_fhir_server_cleanup when the
-    -- parent is hard-deleted in Aidbox, and cleared on MERGE match
+    -- project the field. Child-grain reconcile sets it to 1 for a stay that
+    -- disappears from a changed parent, dqa_fhir_server_cleanup sets it when
+    -- the parent is hard-deleted in Aidbox, and a MERGE match clears it
     -- (resurrect_soft_deleted).
-    -- NOTE the limit: `= 0` means "not marked by cleanup" -- NOT "still
-    -- exists under the parent". A row that disappears from a still-live
-    -- parent, or whose parent is IFDB-tombstoned (isDeleted=1) but still in
-    -- Aidbox, stays at 0. Child-grain reconcile (see Patient_Address) is not
-    -- enabled here.
+    -- NOTE the limit: a row whose parent is IFDB-tombstoned (isDeleted=1)
+    -- but still in Aidbox stays at 0.
     [dw_is_deleted] INT NOT NULL CONSTRAINT [DF_Encounter_Location_dw_is_deleted] DEFAULT 0,
     [dw_timestamp_insert] DATETIME2 NOT NULL CONSTRAINT [DF_Encounter_Location_dw_timestamp_insert] DEFAULT SYSUTCDATETIME(),
     [dw_timestamp_update] DATETIME2 NOT NULL CONSTRAINT [DF_Encounter_Location_dw_timestamp_update] DEFAULT SYSUTCDATETIME(),
+    -- Set by fhir_dw_keys_encounter_location, not by SoF. Last, as on a migrated table.
+    [dw_ek_Borger] INT NOT NULL CONSTRAINT [DF_Encounter_Location_dw_ek_Borger] DEFAULT -1,
+    [dw_sk_Borger] INT NOT NULL CONSTRAINT [DF_Encounter_Location_dw_sk_Borger] DEFAULT -1,
+    [dw_ek_Organisation] INT NOT NULL CONSTRAINT [DF_Encounter_Location_dw_ek_Organisation] DEFAULT -1,
+    [populationsansvar] NVARCHAR(50) NULL,
     PRIMARY KEY CLUSTERED (
         [encounter_id],
         [location_id],
@@ -311,6 +315,7 @@ BEGIN
         [dw_ek_Borger] INT NOT NULL CONSTRAINT [DF_DocumentReference_dw_ek_Borger] DEFAULT -1,
         [dw_sk_Borger] INT NOT NULL CONSTRAINT [DF_DocumentReference_dw_sk_Borger] DEFAULT -1,
         [dw_ek_Organisation] INT NOT NULL CONSTRAINT [DF_DocumentReference_dw_ek_Organisation] DEFAULT -1,
+        [populationsansvar] NVARCHAR(50) NULL,
         CONSTRAINT [PK_FHIR_DocumentReference] PRIMARY KEY CLUSTERED ([documentreference_id])
     ) ON [PRIMARY];
 
@@ -790,6 +795,7 @@ BEGIN
         [dw_ek_Borger] INT NOT NULL CONSTRAINT [DF_EpisodeOfCare_dw_ek_Borger] DEFAULT -1,
         [dw_sk_Borger] INT NOT NULL CONSTRAINT [DF_EpisodeOfCare_dw_sk_Borger] DEFAULT -1,
         [dw_ek_Organisation] INT NOT NULL CONSTRAINT [DF_EpisodeOfCare_dw_ek_Organisation] DEFAULT -1,
+        [populationsansvar] NVARCHAR(50) NULL,
         CONSTRAINT [PK_FHIR_EpisodeOfCare] PRIMARY KEY CLUSTERED ([episode_of_care_id])
     ) ON [PRIMARY];
 
@@ -947,6 +953,7 @@ CREATE TABLE [fhir].[CarePlan] (
     [dw_ek_Borger] INT NOT NULL CONSTRAINT [DF_CarePlan_dw_ek_Borger] DEFAULT -1,
     [dw_sk_Borger] INT NOT NULL CONSTRAINT [DF_CarePlan_dw_sk_Borger] DEFAULT -1,
     [dw_ek_Organisation] INT NOT NULL CONSTRAINT [DF_CarePlan_dw_ek_Organisation] DEFAULT -1,
+    [populationsansvar] NVARCHAR(50) NULL,
     CONSTRAINT [PK_FHIR_CarePlan] PRIMARY KEY CLUSTERED ([careplan_id])
 ) ON [PRIMARY];
 
@@ -992,6 +999,7 @@ BEGIN
         [dw_ek_Borger] INT NOT NULL CONSTRAINT [DF_CarePlan_Activity_dw_ek_Borger] DEFAULT -1,
         [dw_sk_Borger] INT NOT NULL CONSTRAINT [DF_CarePlan_Activity_dw_sk_Borger] DEFAULT -1,
         [dw_ek_Organisation] INT NOT NULL CONSTRAINT [DF_CarePlan_Activity_dw_ek_Organisation] DEFAULT -1,
+        [populationsansvar] NVARCHAR(50) NULL,
         CONSTRAINT [PK_FHIR_CarePlan_Activity] PRIMARY KEY CLUSTERED ([ifdb_eventmarker_id])
     ) ON [PRIMARY];
 
@@ -1095,6 +1103,7 @@ CREATE TABLE [fhir].[ServiceRequest] (
     [dw_sk_Borger] INT NOT NULL CONSTRAINT [DF_ServiceRequest_dw_sk_Borger] DEFAULT -1,
     [dw_ek_Organisation_henvist_til] INT NOT NULL CONSTRAINT [DF_ServiceRequest_dw_ek_Organisation_henvist_til] DEFAULT -1,
     [dw_ek_Organisation_henvist_fra] INT NOT NULL CONSTRAINT [DF_ServiceRequest_dw_ek_Organisation_henvist_fra] DEFAULT -1,
+    [populationsansvar] NVARCHAR(50) NULL,
     CONSTRAINT [PK_FHIR_ServiceRequest] PRIMARY KEY CLUSTERED ([service_request_id])
 ) ON [PRIMARY];
 
@@ -1942,6 +1951,7 @@ BEGIN
         [dw_ek_Borger] INT NOT NULL CONSTRAINT [DF_Appointment_dw_ek_Borger] DEFAULT -1,
         [dw_sk_Borger] INT NOT NULL CONSTRAINT [DF_Appointment_dw_sk_Borger] DEFAULT -1,
         [dw_ek_Organisation] INT NOT NULL CONSTRAINT [DF_Appointment_dw_ek_Organisation] DEFAULT -1,
+        [populationsansvar] NVARCHAR(50) NULL,
         CONSTRAINT [PK_FHIR_Appointment] PRIMARY KEY CLUSTERED ([appointment_id])
     ) ON [PRIMARY];
 
@@ -2084,6 +2094,8 @@ BEGIN
         [created_at] DATETIME2 NULL,
         [dw_timestamp_insert] DATETIME2 NOT NULL CONSTRAINT [DF_Bed_dw_timestamp_insert] DEFAULT SYSUTCDATETIME(),
         [dw_timestamp_update] DATETIME2 NOT NULL CONSTRAINT [DF_Bed_dw_timestamp_update] DEFAULT SYSUTCDATETIME(),
+        -- Set by fhir_dw_keys_bed, not by SoF. Last, as on a migrated table.
+        [dw_ek_Organisation] INT NOT NULL CONSTRAINT [DF_Bed_dw_ek_Organisation] DEFAULT -1,
         CONSTRAINT [PK_FHIR_Bed] PRIMARY KEY CLUSTERED ([bed_id])
     ) ON [PRIMARY];
 
@@ -2121,6 +2133,11 @@ BEGIN
         [created_at] DATETIME2 NULL,
         [dw_timestamp_insert] DATETIME2 NOT NULL CONSTRAINT [DF_Encounter_BedSpace_dw_timestamp_insert] DEFAULT SYSUTCDATETIME(),
         [dw_timestamp_update] DATETIME2 NOT NULL CONSTRAINT [DF_Encounter_BedSpace_dw_timestamp_update] DEFAULT SYSUTCDATETIME(),
+        -- Set by fhir_dw_keys_encounter_bed_space, not by SoF. Last, as on a migrated table.
+        [dw_ek_Borger] INT NOT NULL CONSTRAINT [DF_Encounter_BedSpace_dw_ek_Borger] DEFAULT -1,
+        [dw_sk_Borger] INT NOT NULL CONSTRAINT [DF_Encounter_BedSpace_dw_sk_Borger] DEFAULT -1,
+        [dw_ek_Organisation] INT NOT NULL CONSTRAINT [DF_Encounter_BedSpace_dw_ek_Organisation] DEFAULT -1,
+        [populationsansvar] NVARCHAR(50) NULL,
         PRIMARY KEY CLUSTERED (
             [encounter_id],
             [location_id],
@@ -2204,7 +2221,8 @@ BEGIN
         -- urn:source:silkeborgdata:afloest_cpr extension. Filled for 4 of 53.129
         -- persons. It is an extension and not a second SYSTEM_CPR identifier
         -- because the identifier lookup reads only the first per system. The
-        -- superseded number also owns its own row here, with active = 0.
+        -- superseded number also owns its own row here, with active = 0 and
+        -- dw_is_deleted = 1.
         [identifier_cpr_previous] NVARCHAR(10) NULL,
         -- The EPJ account's staff code (urn:source:ifdb:staff), the value IFDB
         -- carries in practitioner_id on fhir.Observation, fhir.Procedure,

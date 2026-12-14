@@ -7,7 +7,7 @@
 """SQL builders for the DRG staging chain.
 
 Pure functions building the SQL for pre_stg_DRGKontakt, stg_fct_DRGKontakt
-and stg_dim_DRGKontaktEgenskaber — kept out of the asset modules so the SQL
+and stg_dim_DRGKontakt — kept out of the asset modules so the SQL
 is unit-testable without a database (the HAIBA dm pattern).
 
 Key decisions, written down once:
@@ -58,14 +58,18 @@ from DSA.SQL.staging.drg_kontakt_kolonner import (
     clean_code_sql,
     klassifikation_clean_code_sql,
 )
+from utils.sql.write_timestamp import WRITE_TIMESTAMP_UTC
 
 PRE_TABLE = "[stg].[pre_DRGKontakt]"
 FCT_TABLE = "[stg].[fct_DRGKontakt]"
-DIM_TABLE = "[stg].[dim_DRGKontaktEgenskaber]"
+DIM_TABLE = "[stg].[dim_DRGKontakt]"
 
 UNKNOWN_BORGER = -1
 NA_BORGER = -2
 UNKNOWN_ORGANISATION = -1
+
+# A local variable is not sniffed; RECOMPILE lets the optimizer see the @since value.
+_RECOMPILE = "\nOPTION (RECOMPILE)"
 
 # Lower bound of the -1 re-resolution scope; see build_unresolved_borger_scope_sql.
 UOPLOEST_LOOKBACK_DAGE = 14
@@ -86,22 +90,16 @@ _CHILD_TABLES = (
 )
 
 
-def build_delta_scope_sql(checkpoint: str | None) -> str:
-    """Temp sets of contacts/forloeb touched since the checkpoint.
+def build_delta_scope_sql() -> str:
+    """Temp sets of contacts/forloeb touched since the checkpoint ``@since``.
 
-    Empty string when there is no checkpoint (full load: no filter at all).
-    The checkpoint value comes from meta.DFMState (system-generated ISO
-    datetime), escaped defensively anyway. Run
-    ``build_unresolved_borger_scope_sql`` alongside — it is the other half of
-    the delta window.
+    Delta only, and only inside build_pre_stg_batch, which declares the bound
+    ``@since``. ``build_unresolved_borger_scope_sql`` is the other half of the
+    delta window.
     """
-    if checkpoint is None:
-        return ""
-    cp = "'" + str(checkpoint).replace("'", "''") + "'"
-
     child_selects = [
         f"SELECT [takstsystem], [kontakt_uuid] FROM [arc].[{table}] "
-        f"WHERE [dw_timestamp_update] > {cp}"
+        "WHERE [dw_timestamp_update] > @since"
         for table in _CHILD_TABLES
     ]
     union = "\n    UNION\n    ".join(child_selects)
@@ -111,7 +109,7 @@ SELECT DISTINCT [takstsystem], [kontakt_uuid]
 INTO #delta_kontakt
 FROM (
     {union}
-) AS aendrede_boern;
+) AS aendrede_boern{_RECOMPILE};
 CREATE UNIQUE CLUSTERED INDEX [IX_delta_kontakt]
     ON #delta_kontakt([takstsystem], [kontakt_uuid]);
 
@@ -120,11 +118,11 @@ SELECT [takstsystem], [forloeb_noegle]
 INTO #delta_forloeb
 FROM (
     SELECT [takstsystem], [ind_kontakt_uuid] AS [forloeb_noegle]
-    FROM [arc].[drg_sghforlob] WHERE [dw_timestamp_update] > {cp}
+    FROM [arc].[drg_sghforlob] WHERE [dw_timestamp_update] > @since
     UNION
     SELECT [takstsystem], [foerste_kontakt_uuid]
-    FROM [arc].[drgpsyk_forloeb] WHERE [dw_timestamp_update] > {cp}
-) AS aendrede_forloeb;
+    FROM [arc].[drgpsyk_forloeb] WHERE [dw_timestamp_update] > @since
+) AS aendrede_forloeb{_RECOMPILE};
 CREATE UNIQUE CLUSTERED INDEX [IX_delta_forloeb]
     ON #delta_forloeb([takstsystem], [forloeb_noegle]);
 
@@ -147,10 +145,10 @@ def build_unresolved_borger_scope_sql() -> str:
     than the window need mode=full_load. -2 (blank CPR) is excluded —
     unresolvable by construction, not pending.
 
-    Kept out of the delta-scope batch on purpose: mssql-python loses an error
-    raised after a statement that produced a row count (the ddl_loader
-    migration bug), and that batch opens with two SELECT ... INTO — appended
-    there, a failing INSERT would leave the temp table quietly empty.
+    Runs inside build_pre_stg_batch under SET NOCOUNT ON: mssql-python loses
+    an error raised after a statement that produced a row count (the
+    ddl_loader migration bug), and without row counts a failing INSERT here
+    fails the batch instead of leaving the temp table quietly empty.
     """
     return f"""
 DROP TABLE IF EXISTS #uoploest_borger;
@@ -169,20 +167,19 @@ IF OBJECT_ID(N'[fct].[DRGKontakt]', N'U') IS NOT NULL
           AND [dw_is_deleted] = 0
           AND [clean_code_DRGKontakt] IS NOT NULL
           AND [dw_timestamp_update] >= DATEADD(
-                  DAY, -{UOPLOEST_LOOKBACK_DAGE}, CAST(SYSDATETIME() AS datetime2(0)));
+                  DAY, -{UOPLOEST_LOOKBACK_DAGE}, {WRITE_TIMESTAMP_UTC});
     ');
 """
 
 
-def _delta_where(checkpoint: str | None, forloeb_key_sql: str, clean_code_expr: str) -> str:
+def _delta_where(delta: bool, forloeb_key_sql: str, clean_code_expr: str) -> str:
     """Per-branch delta predicate: contact itself, a child, its forloeb, or
     still unresolved against dim.Borger (the -1 re-resolution scope)."""
-    if checkpoint is None:
+    if not delta:
         return ""
-    cp = "'" + str(checkpoint).replace("'", "''") + "'"
     return f"""
   AND (
-    k.[dw_timestamp_update] > {cp}
+    k.[dw_timestamp_update] > @since
     OR EXISTS (SELECT 1 FROM #delta_kontakt dk
                WHERE dk.[takstsystem] = k.[takstsystem]
                  AND dk.[kontakt_uuid] = k.[KONTAKT_VAERDI])
@@ -194,7 +191,7 @@ def _delta_where(checkpoint: str | None, forloeb_key_sql: str, clean_code_expr: 
   )"""
 
 
-def _pre_branch(leverancetype: str, checkpoint: str | None) -> str:
+def _pre_branch(leverancetype: str, delta: bool) -> str:
     """One UNION ALL branch of the pre_stg SELECT (somatik or psyk)."""
     arc_table = "[arc].[drg_kontakt]" if leverancetype == "DRG" else "[arc].[drgpsyk_kontakt]"
     forloeb_key = "k.[sygehusforloeb_noegle]" if leverancetype == "DRG" else "k.[forloeb_noegle]"
@@ -224,10 +221,10 @@ def _pre_branch(leverancetype: str, checkpoint: str | None) -> str:
     -- another person's CPR. An overlong value simply finds no match (-1).
     LEFT JOIN #borger_current_cpr AS b ON b.[cpr] = LTRIM(RTRIM({cpr}))
     LEFT JOIN #borger_previous_cpr AS bt ON bt.[cpr] = LTRIM(RTRIM({cpr}))
-    WHERE 1 = 1{_delta_where(checkpoint, forloeb_key, clean_code_sql(leverancetype))}"""
+    WHERE 1 = 1{_delta_where(delta, forloeb_key, clean_code_sql(leverancetype))}"""
 
 
-def build_pre_stg_sql(checkpoint: str | None) -> str:
+def build_pre_stg_sql(*, delta: bool) -> str:
     """DROP + SELECT INTO stg.pre_DRGKontakt (both delivery types, deduped).
 
     Soft-deleted contacts ARE included (dw_is_deleted carried through) so
@@ -260,18 +257,37 @@ FROM (
                ORDER BY [dw_timestamp_update] DESC, [kontakt_uuid] ASC
            ) AS [rn]
     FROM (
-{_pre_branch("DRG", checkpoint)}
+{_pre_branch("DRG", delta)}
     UNION ALL
-{_pre_branch("DRGPSYK", checkpoint)}
+{_pre_branch("DRGPSYK", delta)}
     ) AS samlet
 ) AS ranked
-WHERE [rn] = 1;
+WHERE [rn] = 1{_RECOMPILE if delta else ""};
 
 CREATE UNIQUE CLUSTERED INDEX [IX_pre_DRGKontakt_PK]
     ON {PRE_TABLE}([clean_code_DRGKontakt]);
 CREATE NONCLUSTERED INDEX [IX_pre_DRGKontakt_forloeb]
     ON {PRE_TABLE}([leverancetype], [takstsystem], [forloeb_noegle]);
 """
+
+
+def build_pre_stg_batch(*, delta: bool) -> str:
+    """The whole pre_stg run as ONE batch; in delta, the checkpoint is its only parameter.
+
+    The driver runs a parameterised batch through sp_executesql, and the temp sets it
+    creates (#delta_kontakt, #delta_forloeb, #uoploest_borger) only live until it
+    returns, so the scope and the SELECT INTO that uses it share a batch. The borger
+    lookup tables are created before it, on the same connection.
+    """
+    parts = ["SET NOCOUNT ON;"]
+    if delta:
+        parts += [
+            "DECLARE @since DATETIME2(7) = ?;",
+            build_delta_scope_sql(),
+            build_unresolved_borger_scope_sql(),
+        ]
+    parts.append(build_pre_stg_sql(delta=delta))
+    return "\n".join(parts)
 
 
 def build_stg_fct_sql() -> str:
@@ -466,7 +482,7 @@ SELECT
 
 
 def build_stg_dim_sql() -> str:
-    """DROP + SELECT INTO stg.dim_DRGKontaktEgenskaber from pre.
+    """DROP + SELECT INTO stg.dim_DRGKontakt from pre.
 
     Shares grain and clean_code with stg_fct — the fact and its transaction
     dimension must describe the same rows — and reads pre only, never arc. Kommune/regions-NAMES are deliberately absent:
@@ -487,7 +503,7 @@ SELECT
 INTO {DIM_TABLE}
 FROM {PRE_TABLE} AS p;
 
-CREATE UNIQUE CLUSTERED INDEX [IX_dim_DRGKontaktEgenskaber_PK]
+CREATE UNIQUE CLUSTERED INDEX [IX_dim_DRGKontakt_PK]
     ON {DIM_TABLE}([clean_code_DRGKontakt]);
 """
 

@@ -187,7 +187,7 @@ python -m scripts.validate_erp_grain --partition-key 2025-01-15
 
 ## FHIR-referencekonvention
 
-FHIR-tabeller bruger ikke `dw_ek_`-mønstret. Et eksplicit `FK-Target` vinder; ellers udledes relationen automatisk fra `{ressource}_id`-navngivningen:
+Et eksplicit `FK-Target` vinder; ellers udledes relationen automatisk fra `{ressource}_id`-navngivningen:
 
 - `patient_id` → `fhir.Patient`
 - `encounter_id` → `fhir.Encounter`
@@ -197,6 +197,8 @@ FHIR-tabeller bruger ikke `dw_ek_`-mønstret. Et eksplicit `FK-Target` vinder; e
 Selvreferencerende kolonner (fx `patient_id` i `fhir.Patient`) og kildesystem-ID'er (`ifdb_*`) springes over. Kolonner der ikke matcher en eksisterende FHIR-tabel ignoreres; et `FK-Target` uden en matchende FHIR-tabel logger en advarsel.
 
 FHIR-kolonner behøver ikke `Type: FK` — relationen udledes automatisk.
+
+**dw-nøglerne på fhir-tabellerne** (`dw_ek_Borger`, `dw_sk_Borger`, `dw_ek_Organisation[_<rolle>]`) er undtagelsen: de markeres `Type: FK` og følger DWH-sporets navngivning, så `dw_ek_<Dim>[_<rolle>]` peger på `dim.<Dim>.dw_ek_<Dim>`, og `dw_sk_<Dim>` på `dim.<Dim>.dw_sk_<Dim>`. DQA's ugentlige referencetjek på dw-nøglerne bygges ud fra dem, så en dw-nøglekolonne uden `Type: FK` mister sit tjek.
 
 ## Identifier-system URIs in FhirPath (RETIRED `%name` convention)
 
@@ -246,7 +248,7 @@ angiv **den** i `Source`. Brug evt. `Expr` til at beskrive selve afledningen.
 cvr: { Source: [map.Leverandoervare.bk_kreditor] }
 
 # ✅ Korrekt — peger på kildesystem-kolonnerne, afledning i Expr:
-cvr: { Source: [mysupply.dbo.metadata.LeverandorCVR, ils.dbo.lev.se_nr], Expr: "'CVR_' + cvr (DK-præfiks trimmet)" }
+cvr: { Source: [mysupply.dbo.metadata.LeverandorCVR, ils.dbo.lev.se_nr], Expr: "'CVR_' + cvr uden mellemrum, bindestreger og landepræfiks" }
 ```
 
 **Undtagelse — entitetsnøgler:** `dw_ek_*`-nøgler genereres i map-laget og har ingen

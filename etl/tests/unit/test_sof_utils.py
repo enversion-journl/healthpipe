@@ -40,6 +40,7 @@ from DSA.FHIR.utils.sql_on_fhir.sof_utils import (
     next_sof_slice_bound,
     sof_slice_settings,
 )
+from utils.sql.write_timestamp import WRITE_TIMESTAMP_UTC
 
 # =============================================================================
 # MERGE SQL Generation
@@ -251,7 +252,7 @@ def test_questionnaire_response_key_normalization_sql_is_scoped_and_version_awar
     assert "ELSE NULL" in sql
     # An in-place content fixup must refresh the audit timestamp, otherwise the
     # change is invisible to the dw_timestamp_effective-based SFI delta discovery.
-    assert "[dw_timestamp_update] = CAST(SYSDATETIME() AS datetime2(0))" in sql
+    assert f"[dw_timestamp_update] = {WRITE_TIMESTAMP_UTC}" in sql
 
 
 # =============================================================================
@@ -281,7 +282,8 @@ class TestSofResourceConfigs:
 
     def test_encounter_location_null_sentinels_cover_all_pk_nullable_cols(self):
         """Both location_id and location_period_start must have NULL sentinels
-        since they participate in the PK but can be NULL from forEachOrNull."""
+        since they participate in the PK; location_period_start is NULL when the
+        source start is missing or does not parse."""
         cfg = SOF_RESOURCE_CONFIGS["encounter_location_view"]
         assert "location_id" in cfg["null_sentinel_columns"]
         assert "location_period_start" in cfg["null_sentinel_columns"]
@@ -365,96 +367,6 @@ class TestApplyNullSentinels:
 
 
 # =============================================================================
-# Pre-MERGE Validation & Dedup
-# =============================================================================
-
-
-@pytest.mark.unit
-@pytest.mark.skip(
-    reason="validate_required_columns and deduplicate_by_pk were removed from sof_utils"
-)
-class TestPreMergeGuards:
-    """Test defensive checks before MERGE for Encounter_Location."""
-
-    def test_validate_required_columns_raises_when_location_has_no_period_start(self):
-        rows = [
-            {
-                "encounter_id": "E-1",
-                "location_id": "LOC-1",
-                "location_period_start": "",
-            }
-        ]
-
-        with pytest.raises(
-            ValueError, match="Data validation failed for \\[fhir\\]\\.\\[Encounter_Location\\]"
-        ):
-            validate_required_columns(  # noqa: F821
-                rows,
-                trigger_column="location_id",
-                required_columns=["location_period_start"],
-                table_name="Encounter_Location",
-            )
-
-    def test_validate_required_columns_allows_for_each_or_null_fallback_row(self):
-        rows = [
-            {
-                "encounter_id": "E-1",
-                "location_id": "",
-                "location_period_start": "",
-            }
-        ]
-
-        validate_required_columns(  # noqa: F821
-            rows,
-            trigger_column="location_id",
-            required_columns=["location_period_start"],
-            table_name="Encounter_Location",
-        )
-
-    def test_deduplicate_by_pk_keeps_row_with_latest_tiebreak(self):
-        rows = [
-            {
-                "encounter_id": "E-1",
-                "location_id": "L-1",
-                "location_period_start": "2026-02-10T08:00:00",
-                "location_period_end": "2026-02-10T10:00:00",
-                "last_updated": "2026-02-10T10:01:00",
-                "created_at": "2026-02-10T08:00:00",
-            },
-            {
-                "encounter_id": "E-1",
-                "location_id": "L-1",
-                "location_period_start": "2026-02-10T08:00:00",
-                "location_period_end": "2026-02-10T12:00:00",
-                "last_updated": "2026-02-10T12:01:00",
-                "created_at": "2026-02-10T08:00:00",
-            },
-            {
-                "encounter_id": "E-1",
-                "location_id": "L-2",
-                "location_period_start": "2026-02-10T09:00:00",
-                "location_period_end": "2026-02-10T11:00:00",
-                "last_updated": "2026-02-10T11:01:00",
-                "created_at": "2026-02-10T09:00:00",
-            },
-        ]
-
-        deduped, dropped = deduplicate_by_pk(  # noqa: F821
-            rows,
-            primary_keys=["encounter_id", "location_id", "location_period_start"],
-        )
-
-        assert dropped == 1
-        assert len(deduped) == 2
-        kept = [
-            r
-            for r in deduped
-            if r["location_id"] == "L-1" and r["location_period_start"] == "2026-02-10T08:00:00"
-        ][0]
-        assert kept["location_period_end"] == "2026-02-10T12:00:00"
-
-
-# =============================================================================
 # Encounter_Location PK Collision Simulation
 # =============================================================================
 
@@ -468,7 +380,7 @@ class TestEncounterLocationPkCollisions:
       Oracle IFDB.LOCATION (OBJECT_ID, LOCATION_CODE, PERIOD_START, PERIOD_END)
       -> FHIR Encounter.location[] (one EncounterLocation per IFDB row)
       -> Reference resolution: LOCATION_CODE -> Location UUID (same code = same UUID)
-      -> SOF ViewDefinition: forEachOrNull flattens to one row per location entry
+      -> SOF ViewDefinition: forEach flattens to one row per location entry
       -> Rows arrive at the SoF staging MERGE path as rows with keys:
         encounter_id, location_id, location_period_start, location_period_end,
         location_status, last_updated, created_at
@@ -587,23 +499,6 @@ class TestEncounterLocationPkCollisions:
         assert self._has_collisions(
             rows, self.NEW_PK
         ), "NULL sentinel rows collide -- expected for ETL error case"
-
-    def test_scenario_encounter_without_locations(self):
-        """Encounter with no locations gets one row from forEachOrNull
-        where location_id is NULL (sentinel -> '').
-
-        Source trace: IFDB.ENCOUNTER exists but IFDB.LOCATION has no rows
-        for that OBJECT_ID. SOF forEachOrNull produces one row with all
-        location columns NULL.
-        """
-        rows = [
-            self._make_row("E-001", None, None),
-        ]
-        apply_null_sentinels(rows, ["location_id", "location_period_start"])
-
-        assert rows[0]["location_id"] == ""
-        assert rows[0]["location_period_start"] == ""
-        assert not self._has_collisions(rows, self.NEW_PK)
 
     def test_merge_sql_update_semantics_with_new_pk(self):
         """When a location stay is updated (e.g. period_end changes from NULL

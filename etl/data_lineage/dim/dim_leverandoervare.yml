@@ -16,10 +16,9 @@ dso_lineage:
     og må ALDRIG indgå i denne dimension.
     Fakturalinje-fritekst fra MySupply persisteres i varenavn/varenavn_mysupply, og
     varenummer_kreditor kan være CPR-formateret. Disse felter kan derfor indeholde
-    personfølsomme oplysninger (CPR). Adgang styres kolonnebegrænset i vw_dim.Leverandoervare: brugere uden rolle i
-    sec.RolleDomaene (Sikkerhedsdomaene DPA_ERP) ser ingen rækker; Rolle 'K'
-    maskerer fritekstfelter ([MASKERET]); Rolle 'U' viser klartekst. Rene
-    varenavne hentes via dim.ILSVare (koblet via bridge.LeverandoervareILSVare) / vw_dim.ILSVare.
+    personfølsomme oplysninger (CPR). Basismodellen maskerer ikke felterne;
+    maskering er datamartens ansvar. Rene varenavne hentes via dim.ILSVare
+    (koblet via bridge.LeverandoervareILSVare).
 
   SourceSystems:
     - mysupply: [dbo.statistic_invoice_line, dbo.metadata]

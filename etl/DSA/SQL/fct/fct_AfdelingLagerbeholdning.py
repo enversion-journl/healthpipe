@@ -15,6 +15,7 @@ import dagster as dg
 from core.dfm_config import RunModeConfig
 from core.dfm_manager import DfmManager
 from core.resources import MSSQLResource
+from utils.sql.write_timestamp import WRITE_TIMESTAMP_UTC
 
 RESOLVE_SQL = """
 DROP TABLE IF EXISTS #AfdelingLagerbeholdning_Resolved;
@@ -50,7 +51,7 @@ LEFT JOIN [map].[AfdelingLagerbeholdningEgenskaber] me
     ON me.clean_code_AfdelingLagerbeholdningEgenskaber = stg.clean_code_AfdelingLagerbeholdningEgenskaber;
 """
 
-MERGE_SQL = """
+MERGE_SQL = f"""
 MERGE [fct].[AfdelingLagerbeholdning] AS tgt
 USING #AfdelingLagerbeholdning_Resolved AS src
 ON tgt.[dw_ek_AfdelingLagerbeholdning] = src.[dw_ek_AfdelingLagerbeholdning]
@@ -67,7 +68,7 @@ WHEN MATCHED THEN UPDATE SET
     tgt.[dato_tid_snapshot] = src.[dato_tid_snapshot],
     tgt.[antal] = src.[antal],
     tgt.[dw_is_deleted] = 0,
-    tgt.[dw_timestamp_update] = CAST(SYSDATETIME() AS datetime2(0))
+    tgt.[dw_timestamp_update] = {WRITE_TIMESTAMP_UTC}
 
 WHEN NOT MATCHED BY TARGET THEN INSERT (
     [dw_ek_AfdelingLagerbeholdning], [dw_ek_Lager],
@@ -82,8 +83,8 @@ WHEN NOT MATCHED BY TARGET THEN INSERT (
     src.[dw_ek_AfdelingLagerbeholdningEgenskaber],
     src.[dw_ek_Dato_snapshot], src.[dw_ek_Dato_udloeb], src.[dato_tid_udloeb],
     src.[dato_tid_snapshot], src.[antal], 0,
-    CAST(SYSDATETIME() AS datetime2(0)),
-    CAST(SYSDATETIME() AS datetime2(0))
+    {WRITE_TIMESTAMP_UTC},
+    {WRITE_TIMESTAMP_UTC}
 )
 
 WHEN NOT MATCHED BY SOURCE
@@ -93,7 +94,7 @@ WHEN NOT MATCHED BY SOURCE
     )
 THEN UPDATE SET
     tgt.[dw_is_deleted] = 1,
-    tgt.[dw_timestamp_update] = CAST(SYSDATETIME() AS datetime2(0));
+    tgt.[dw_timestamp_update] = {WRITE_TIMESTAMP_UTC};
 """
 
 
@@ -160,7 +161,7 @@ def fct_AfdelingLagerbeholdning(
                 merged = cursor.rowcount
                 conn.commit()
 
-                cursor.execute("DROP TABLE IF EXISTS #AfdLagerbeh_Resolved;")
+                cursor.execute("DROP TABLE IF EXISTS #AfdelingLagerbeholdning_Resolved;")
                 cursor.execute("UPDATE STATISTICS [fct].[AfdelingLagerbeholdning];")
 
                 cursor.execute(

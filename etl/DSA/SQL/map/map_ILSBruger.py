@@ -16,8 +16,9 @@ from core.dfm_config import RunModeConfig
 from core.dfm_manager import DfmManager
 from core.resources import MSSQLResource
 from dagster import AssetExecutionContext, AssetKey, MaterializeResult, asset
+from utils.sql.write_timestamp import WRITE_TIMESTAMP_UTC
 
-INSERT_SQL = """
+INSERT_SQL = f"""
     INSERT INTO [map].[ILSBruger] (
         clean_code_ILSBruger,
         dw_timestamp_insert,
@@ -25,8 +26,8 @@ INSERT_SQL = """
     )
     SELECT
         source.clean_code_ILSBruger,
-        CAST(SYSDATETIME() AS datetime2(0)),
-        CAST(SYSDATETIME() AS datetime2(0))
+        {WRITE_TIMESTAMP_UTC},
+        {WRITE_TIMESTAMP_UTC}
     FROM [stg].[dim_ILSBruger] source
     WHERE source.clean_code_ILSBruger IS NOT NULL
       AND NOT EXISTS (

@@ -12,11 +12,10 @@ After ref.FakturaToPostering is (re)built each run, this pass copies the
 
   fct.Postering.dw_ek_Faktura  ← newest faktura header for the postering
 
-The reverse link — the newest posting/account for an invoice — is NOT stored on
-fct.Faktura (finding 2.2: no fact-to-fact FK on the invoice facts). It is exposed
-at query time via vw_fct.Faktura / vw_fct.Fakturalinje, which join the newest
-posting through this same bridge (on dw_ek_Faktura) and surface
-DW_EK_Kontoplan_Postering. Account-weighted measures aggregate fct.Postering.
+The reverse link — from an invoice to its postings — is NOT stored on fct.Faktura
+(finding 2.2: no fact-to-fact FK on the invoice facts). A reader finds an invoice's
+postings by joining fct.Postering on dw_ek_Faktura. Account-weighted measures
+aggregate fct.Postering.
 
 Two-part:
   1. REFRESH — set dw_ek_Faktura to the bridge's current newest where it differs.
@@ -30,6 +29,7 @@ watermark (dw_timestamp_update) bumps only on real change (idempotent).
 
 from core.resources import MSSQLResource
 from dagster import AssetExecutionContext, MaterializeResult, asset
+from utils.sql.write_timestamp import WRITE_TIMESTAMP_UTC
 
 
 @asset(
@@ -52,10 +52,10 @@ def fct_apply_faktura_postering_relations(
         cursor = conn.cursor()
         try:
             cursor.execute(
-                """
+                f"""
                 UPDATE p
                 SET p.dw_ek_Faktura      = b.dw_ek_Faktura,
-                    p.dw_timestamp_update = CAST(SYSDATETIME() AS datetime2(0))
+                    p.dw_timestamp_update = {WRITE_TIMESTAMP_UTC}
                 FROM [fct].[Postering] p
                 JOIN [ref].[FakturaToPostering] b
                   ON b.dw_ek_Postering = p.dw_ek_Postering
@@ -68,10 +68,10 @@ def fct_apply_faktura_postering_relations(
 
             # DEMOTE: reset to -1 when the match no longer exists in the bridge.
             cursor.execute(
-                """
+                f"""
                 UPDATE p
                 SET p.dw_ek_Faktura      = -1,
-                    p.dw_timestamp_update = CAST(SYSDATETIME() AS datetime2(0))
+                    p.dw_timestamp_update = {WRITE_TIMESTAMP_UTC}
                 FROM [fct].[Postering] p
                 WHERE p.dw_ek_Faktura <> -1
                   AND NOT EXISTS (

@@ -44,6 +44,7 @@ from core.dfm_source import http_source
 from core.resources import HTTPDownloadResource, MSSQLResource
 from dagster import AssetExecutionContext
 from dateutil.parser import parse as _dateutil_parse
+from utils.business_time import DW_TIMEZONE
 
 logger = logging.getLogger(__name__)
 
@@ -283,8 +284,8 @@ def _write_to_ext_table(
                 col_defs.append(f"[{col}] NVARCHAR(100) NOT NULL")
             else:
                 col_defs.append(f"[{col}] NVARCHAR(500) NULL")
-        col_defs.append("[dw_timestamp_insert] DATETIME2(0) NOT NULL DEFAULT GETDATE()")
-        col_defs.append("[dw_timestamp_update] DATETIME2(0) NOT NULL DEFAULT GETDATE()")
+        col_defs.append("[dw_timestamp_insert] DATETIME2(0) NOT NULL DEFAULT SYSUTCDATETIME()")
+        col_defs.append("[dw_timestamp_update] DATETIME2(0) NOT NULL DEFAULT SYSUTCDATETIME()")
 
         ddl = f"CREATE TABLE [ext].[sks_register] (\n    {','.join(col_defs)}\n)"
         cursor.execute(ddl)
@@ -383,7 +384,7 @@ def extract_sks_register(
 
         newest_by_code, classifications_by_code = _deduplicate_newest(records)
 
-        today = date.today()
+        today = datetime.now(DW_TIMEZONE).date()
         ext_rows = _build_ext_rows(newest_by_code, classifications_by_code, today, context)
 
         if not ext_rows:

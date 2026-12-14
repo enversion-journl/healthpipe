@@ -42,9 +42,11 @@ import requests
 
 __all__ = [
     "DEFAULT_FILE_STORE",
+    "FILE_STORES",
     "OS2moClient",
     "OS2moConfigurationError",
     "build_graphql_url",
+    "validate_file_store",
 ]
 
 # The pinned OS2mo GraphQL version — the one the contract with Magenta names.
@@ -57,9 +59,10 @@ _VERSION_RE = re.compile(r"^v\d+$")
 # mutation batch cannot start with a token that dies mid-flight.
 TOKEN_EXPIRY_MARGIN_SEC = 60
 
-# Where an uploaded file lands in OS2mo's file storage. INSERTS is the store
-# OS2mo's own importers read from; EXPORTS is where OS2mo writes its exports.
-DEFAULT_FILE_STORE = "INSERTS"
+# The members of OS2mo's FileStore enum in the pinned schema. Overridable per
+# deployment through OS2MO_FILE_STORE.
+FILE_STORES = ("EXPORTS", "INSIGHTS")
+DEFAULT_FILE_STORE = "EXPORTS"
 
 UPLOAD_FILE = """
 mutation Os2moUploadFile($file_store: FileStore!, $file: Upload!, $force: Boolean!) {
@@ -109,6 +112,19 @@ def build_graphql_url(base_url: str | None, graphql_version: str | None) -> str:
     return f"{base_url.rstrip('/')}/graphql/{version}"
 
 
+def validate_file_store(file_store: str | None) -> str:
+    """The file store, if it is a member of OS2mo's FileStore enum.
+
+    Raises:
+        OS2moConfigurationError: for any other value.
+    """
+    if file_store is None or file_store not in FILE_STORES:
+        raise OS2moConfigurationError(
+            f"OS2MO_FILE_STORE must be one of {', '.join(FILE_STORES)}, got {file_store!r}."
+        )
+    return file_store
+
+
 class OS2moClient:
     """A thin, retrying GraphQL client for OS2mo.
 
@@ -123,6 +139,7 @@ class OS2moClient:
         client_id: str | None,
         client_secret: str | None,
         realm_url: str | None = None,
+        file_store: str | None = DEFAULT_FILE_STORE,
         timeout_sec: int = 120,
         max_retries: int = 3,
         retry_backoff_sec: float = 0.5,
@@ -131,6 +148,7 @@ class OS2moClient:
         self._base_url = base_url
         self._graphql_version = graphql_version
         self._realm_url = realm_url
+        self._file_store = file_store
         self._discovered_token_url: str | None = None
         self._client_id = client_id
         self._client_secret = client_secret
@@ -149,6 +167,11 @@ class OS2moClient:
     def graphql_url(self) -> str:
         """The pinned endpoint. Raises OS2moConfigurationError if unusable."""
         return build_graphql_url(self._base_url, self._graphql_version)
+
+    @property
+    def file_store(self) -> str:
+        """The store uploads land in. Raises OS2moConfigurationError if unknown."""
+        return validate_file_store(self._file_store)
 
     def _resolve_token_url(self) -> str:
         """The token endpoint, read from Keycloak's own discovery document.
@@ -443,10 +466,9 @@ class OS2moClient:
         self,
         filename: str,
         content: bytes,
-        file_store: str = DEFAULT_FILE_STORE,
         force: bool = True,
     ) -> dict[str, Any]:
-        """Upload one file through OS2mo's ``upload_file`` mutation.
+        """Upload one file to :attr:`file_store` through OS2mo's ``upload_file`` mutation.
 
         Sent as a GraphQL multipart request (the graphql-multipart-request-spec
         that OS2mo's Strawberry server implements): the ``operations`` part
@@ -463,7 +485,7 @@ class OS2moClient:
         operations = json.dumps(
             {
                 "query": UPLOAD_FILE,
-                "variables": {"file_store": file_store, "file": None, "force": force},
+                "variables": {"file_store": self.file_store, "file": None, "force": force},
             }
         )
         file_map = json.dumps({"0": ["variables.file"]})

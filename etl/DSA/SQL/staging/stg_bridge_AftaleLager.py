@@ -41,6 +41,7 @@ from dagster import (
     RetryPolicy,
     asset,
 )
+from DSA.SQL.common.ils_aftale_clean_code import sql_clean_code_aftale
 
 
 def _build_staging_sql() -> str:
@@ -48,7 +49,7 @@ def _build_staging_sql() -> str:
 
     sgh-split (spec Section B, verbatim): sygehus = 2 tegn naar praefiks
     '55', ellers 4 tegn; lager = resten naar LEN(sgh) > 4, ellers NULL.
-    clean_code_Aftale bruger samme udtryk som stg_fct_AftaleVarePris_ils.
+    clean_code_Aftale bygges med sql_clean_code_aftale, som map.Aftale.
 
     clean_code_Lager: den KANONISKE map.Lager-noegle er IKKE
     pre_stg_Vareudlevering_ils's bare 'LGR_'-udtryk (det er dead code) —
@@ -65,7 +66,7 @@ def _build_staging_sql() -> str:
     lager.py naar der ikke findes en sgh_codes[sgh]-foraelder) resolver
     naturligt til -1 via applierens LEFT JOIN-fallback.
     """
-    return """
+    return f"""
     -- Grain: en raekke pr. (lnr, aftale, sgh), deduplikeret paa nyeste
     -- sysdato/prrowid DESC. PARTITION BY matcher den NORMALISEREDE noegle
     -- (UPPER + REPLACE-space for lnr/aftale, jf. clean_code_Aftale-udtrykket
@@ -82,7 +83,7 @@ def _build_staging_sql() -> str:
         sygehus,
         lager,
         -- Sygehus-niveau-fallback: naar sgh ikke baerer et lager-led, resolves
-        -- mod codesystemets SGH_{sygehus}-koncept (findes i map.Lager som
+        -- mod codesystemets SGH_{{sygehus}}-koncept (findes i map.Lager som
         -- hierarki-foraelder). dw_ek_Lager er dermed blandet granularitet —
         -- lager IS NULL paa raekken markerer sygehus-niveauet eksplicit.
         CASE WHEN lager IS NOT NULL
@@ -94,8 +95,7 @@ def _build_staging_sql() -> str:
     INTO [stg].[bridge_AftaleLager]
     FROM (
         SELECT
-            'AFTALE_' + UPPER(LTRIM(RTRIM(CAST(lnr AS NVARCHAR(100))))) + '_'
-                + UPPER(LTRIM(RTRIM(REPLACE(CAST(aftale AS NVARCHAR(100)), ' ', '')))) AS clean_code_Aftale,
+            {sql_clean_code_aftale()} AS clean_code_Aftale,
             LTRIM(RTRIM(sgh)) AS sgh_raw,
             CASE WHEN LEFT(LTRIM(RTRIM(sgh)), 2) = '55' THEN '55'
                  ELSE LEFT(LTRIM(RTRIM(sgh)), 4) END AS sygehus,

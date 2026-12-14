@@ -18,9 +18,9 @@
 -- dw_ek_Udredningsforloeb from map.Udredningsforloeb, so a redelivery that
 -- renumbers SDS' F_ID updates the same row.
 --
--- There is NO dw_ek_UdredningsretEgenskaber column: the transaction dimension
--- dim.UdredningsretEgenskaber shares this PK (as fct.DRGKontakt and
--- dim.DRGKontaktEgenskaber do), so every descriptive attribute joins on the
+-- There is NO separate dimension key: the transaction dimension
+-- dim.Udredningsforloeb shares this PK (as fct.DRGKontakt and
+-- dim.DRGKontakt do), so every descriptive attribute joins on the
 -- fact's own key.
 --
 -- dw_ek_Helbredsforloeb is a grouping key minted in map.Helbredsforloeb and

@@ -114,7 +114,7 @@ def reconcile_window(context: Any, config: RunModeConfig) -> dg.MaterializeResul
             "source_filter",
             "flow_start_bound_column",
             "flow_start_state",
-            "capture_replay",
+            "capture_remediation",
         ):
             params.pop(key, None)
 

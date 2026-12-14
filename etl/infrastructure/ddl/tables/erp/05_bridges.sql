@@ -76,7 +76,7 @@ BEGIN
     EXEC('
         INSERT INTO [bridge].[LeverandoervareILSVare] (
             [dw_ek_Leverandoervare], [dw_ek_ILSVare], [dw_is_deleted], [dw_timestamp_insert]
-        ) VALUES (-1, -1, 0, CAST(SYSDATETIME() AS DATETIME2))
+        ) VALUES (-1, -1, 0, CAST(SYSUTCDATETIME() AS DATETIME2))
     ');
 END
 GO

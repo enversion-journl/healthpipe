@@ -57,7 +57,7 @@ def _materialize_sync_result(
     name="dso_sync_dim_aftale",
     group_name="erp_dso_sync",
     compute_kind="mssql",
-    deps=["dim_Aftale"],
+    deps=["dim_Aftale", "dso_sync_dim_ilsbruger"],
     tags={"domain": "erp", "layer": "dso_sync", "type": "dimension"},
     description="Sync dim.Aftale from staging to DSO database",
 )
@@ -75,7 +75,7 @@ def dso_sync_dim_aftale(
     name="dso_sync_dim_ilsleverandoer",
     group_name="erp_dso_sync",
     compute_kind="mssql",
-    deps=["dim_ILSLeverandoer"],
+    deps=["dim_ILSLeverandoer", "dso_sync_dim_ilsbruger"],
     tags={"domain": "erp", "layer": "dso_sync", "type": "dimension"},
     description="Sync dim.ILSLeverandoer from staging to DSO database",
 )
@@ -217,7 +217,7 @@ def dso_sync_dim_vareudlevering(
     name="dso_sync_dim_ordre",
     group_name="erp_dso_sync",
     compute_kind="mssql",
-    deps=["dim_Ordre", "dso_sync_dim_ilsbruger"],
+    deps=["dim_Ordre"],
     tags={"domain": "erp", "layer": "dso_sync", "type": "dimension"},
     description="Sync dim.Ordre from staging to DSO database",
 )
@@ -228,6 +228,24 @@ def dso_sync_dim_ordre(
 ) -> dg.MaterializeResult:
     return _materialize_sync_result(
         context, mssql_target_dso, mssql_source_staging, "dim_Ordre", ERP_DIM_CONFIGS
+    )
+
+
+@dg.asset(
+    name="dso_sync_dim_varemodtagelse",
+    group_name="erp_dso_sync",
+    compute_kind="mssql",
+    deps=["dim_Varemodtagelse"],
+    tags={"domain": "erp", "layer": "dso_sync", "type": "dimension"},
+    description="Sync dim.Varemodtagelse from staging to DSO database",
+)
+def dso_sync_dim_varemodtagelse(
+    context: dg.AssetExecutionContext,
+    mssql_target_dso: MSSQLResource,
+    mssql_source_staging: MSSQLResource,
+) -> dg.MaterializeResult:
+    return _materialize_sync_result(
+        context, mssql_target_dso, mssql_source_staging, "dim_Varemodtagelse", ERP_DIM_CONFIGS
     )
 
 
@@ -371,7 +389,7 @@ def dso_sync_dim_rekvirent(
     compute_kind="mssql",
     deps=["dim_EAN"],
     tags={"domain": "erp", "layer": "dso_sync", "type": "dimension"},
-    description="Sync dim.ean from staging to DSO database",
+    description="Sync dim.EAN from staging to DSO database",
 )
 def dso_sync_dim_ean(
     context: dg.AssetExecutionContext,
@@ -520,7 +538,7 @@ def dso_sync_dim_AfdelingLagerbeholdningEgenskaber(
     name="dso_sync_dim_ilsvare",
     group_name="erp_dso_sync",
     compute_kind="mssql",
-    deps=["dim_ILSVare"],
+    deps=["dim_ILSVare", "dso_sync_dim_ilsbruger"],
     tags={"domain": "erp", "layer": "dso_sync", "type": "dimension"},
     description="Sync dim.ILSVare from staging to DSO database",
 )
@@ -640,6 +658,46 @@ def dso_sync_dim_shakalike(
     )
 
 
+@dg.asset(
+    name="dso_sync_dim_personale",
+    group_name="personale_dso_sync",
+    compute_kind="mssql",
+    deps=["dim_Personale", "dso_infra_shared_dimensions"],
+    tags={"domain": "personale", "layer": "dso_sync", "type": "dimension"},
+    description="Sync dim.Personale from staging to DSO database",
+)
+def dso_sync_dim_personale(
+    context: dg.AssetExecutionContext,
+    mssql_target_dso: MSSQLResource,
+    mssql_source_staging: MSSQLResource,
+) -> dg.MaterializeResult:
+    return _materialize_sync_result(
+        context, mssql_target_dso, mssql_source_staging, "dim_Personale", SHARED_DIMS_DIM_CONFIGS
+    )
+
+
+@dg.asset(
+    name="dso_sync_bridge_personalekonto",
+    group_name="personale_dso_sync",
+    compute_kind="mssql",
+    deps=["bridge_PersonaleKonto", "dso_sync_dim_personale", "dso_infra_shared_dimensions"],
+    tags={"domain": "personale", "layer": "dso_sync", "type": "bridge"},
+    description="Sync bridge.PersonaleKonto from staging to DSO database",
+)
+def dso_sync_bridge_personalekonto(
+    context: dg.AssetExecutionContext,
+    mssql_target_dso: MSSQLResource,
+    mssql_source_staging: MSSQLResource,
+) -> dg.MaterializeResult:
+    return _materialize_sync_result(
+        context,
+        mssql_target_dso,
+        mssql_source_staging,
+        "bridge_PersonaleKonto",
+        SHARED_DIMS_DIM_CONFIGS,
+    )
+
+
 all_dso_sync_dim_assets = [
     dso_sync_dim_aftale,
     dso_sync_dim_ilsleverandoer,
@@ -649,6 +707,7 @@ all_dso_sync_dim_assets = [
     dso_sync_dim_leverandoervare,
     dso_sync_dim_kontoplan,
     dso_sync_dim_ordre,
+    dso_sync_dim_varemodtagelse,
     dso_sync_dim_vareudlevering,
     dso_sync_dim_faktura,
     dso_sync_dim_fakturalinje,
@@ -670,4 +729,6 @@ all_dso_sync_dim_assets = [
     dso_sync_dim_okosted,
     dso_sync_dim_shak,
     dso_sync_dim_shakalike,
+    dso_sync_dim_personale,
+    dso_sync_bridge_personalekonto,
 ]

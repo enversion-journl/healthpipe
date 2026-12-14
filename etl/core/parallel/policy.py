@@ -27,8 +27,8 @@ def env_int(name: str, default: int, *, minimum: int = 0) -> int:
     return max(minimum, cast(int, value))
 
 
-def env_bool(name: str, default: bool = False) -> bool:
-    """Read bool-ish env var values with a safe default fallback."""
+def env_bool(name: str, default: bool = False, strict: bool = False) -> bool:
+    """Read bool-ish env var values; an unknown value returns default, or raises when strict."""
     raw = os.environ.get(name)
     if raw is None or raw == "":
         return default
@@ -37,6 +37,8 @@ def env_bool(name: str, default: bool = False) -> bool:
         return True
     if normalized in {"0", "false", "no", "n", "off"}:
         return False
+    if strict:
+        raise ValueError(f"{name} has an unknown boolean value: {raw!r}")
     return default
 
 

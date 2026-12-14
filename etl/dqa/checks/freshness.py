@@ -12,8 +12,8 @@ expected group has no watermark at all. This is the "did the source stop
 delivering" signal that no row-level check can give: a feed that silently
 stops leaves every other check green while the data quietly ages.
 
-The age is computed server-side (DATEDIFF against SYSDATETIME()) so the check
-follows the database clock, not the pod's.
+The age is computed server-side (DATEDIFF against the Danish date) so the check
+follows the database, not the pod's clock, and a day ends at Danish midnight.
 
 params:
     watermark_column: str             -- date/datetime column to take MAX of (required)
@@ -32,6 +32,7 @@ from __future__ import annotations
 from dqa.checks.helpers import get_conn, split_table
 from dqa.model import CheckOutcome
 from dqa.registry import register_check
+from utils.sql.business_time import TODAY_DK_SQL
 
 
 @register_check("freshness")
@@ -54,7 +55,7 @@ def freshness(context, subject, spec, resources) -> CheckOutcome:
             if group_column:
                 cur.execute(
                     f"SELECT [{group_column}], "
-                    f"DATEDIFF(day, MAX([{column}]), SYSDATETIME()) "
+                    f"DATEDIFF(day, MAX([{column}]), {TODAY_DK_SQL}) "
                     f"FROM [{schema}].[{table}]{where_clause} "
                     f"GROUP BY [{group_column}]"
                 )
@@ -64,7 +65,7 @@ def freshness(context, subject, spec, resources) -> CheckOutcome:
                 ages = {str(g): int(age) for g, age in cur.fetchall() if age is not None}
             else:
                 cur.execute(
-                    f"SELECT DATEDIFF(day, MAX([{column}]), SYSDATETIME()) "
+                    f"SELECT DATEDIFF(day, MAX([{column}]), {TODAY_DK_SQL}) "
                     f"FROM [{schema}].[{table}]{where_clause}"
                 )
                 row = cur.fetchone()

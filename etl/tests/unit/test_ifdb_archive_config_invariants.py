@@ -51,6 +51,7 @@ import pytest
 from core.dfm_config import ArchiveMergeConfig
 from DSI.oracle import ifdb_archive
 from DSI.oracle.ifdb_extract import IFDB_EXTRACT_CONFIGS
+from tests.utils.ddl_text import read_ddl
 
 pytestmark = pytest.mark.unit
 
@@ -170,14 +171,18 @@ def test_delete_detektion_kraever_et_fuldt_snapshot(arc):
 
 
 def _ddl_text() -> str:
-    return "\n".join(p.read_text() for p in sorted(_DDL_DIR.glob("*.sql")))
+    return "\n".join(read_ddl(p) for p in sorted(_DDL_DIR.glob("*.sql")))
 
 
 def _ddl_block(ddl: str, table: str) -> str | None:
-    marker = f"CREATE TABLE [arc].[{table}]"
-    if marker not in ddl:
+    dele = re.split(rf"CREATE TABLE arc\.{re.escape(table)}\b", ddl, maxsplit=1)
+    if len(dele) == 1:
         return None
-    return ddl.split(marker, 1)[1].split("\nEND", 1)[0]
+    return dele[1].split("\nEND", 1)[0]
+
+
+def _har_kolonne(blok: str, kolonne: str) -> bool:
+    return re.search(rf"^\s*{re.escape(kolonne)}\s", blok, re.MULTILINE) is not None
 
 
 @pytest.mark.parametrize("arc", _ARCHIVE_CONFIGS, ids=_ids)
@@ -195,7 +200,7 @@ def test_ddl_primaernoegle_er_configens_merge_noegle(arc):
     assert blok is not None
     fundet = re.search(r"PRIMARY KEY CLUSTERED \(([^)]*)\)", blok)
     assert fundet, f"{arc.target_table}: ingen clustered PK i DDL"
-    pk = tuple(c.strip().strip("[]") for c in fundet.group(1).split(","))
+    pk = tuple(c.strip() for c in fundet.group(1).split(","))
     assert pk == tuple(
         arc.merge_keys
     ), f"{arc.target_table}: DDL-PK {pk} != merge_keys {tuple(arc.merge_keys)}"
@@ -206,7 +211,7 @@ def test_ddl_har_alle_kildekolonner(arc, exc):
     """En kolonne i extractet uden DDL-kolonne får MERGE'en til at fejle."""
     blok = _ddl_block(_ddl_text(), arc.target_table)
     assert blok is not None
-    mangler = [c for c in exc.columns if f"[{c}]" not in blok]
+    mangler = [c for c in exc.columns if not _har_kolonne(blok, c)]
     assert not mangler, f"{arc.target_table}: mangler i DDL: {mangler}"
 
 
@@ -216,7 +221,7 @@ def test_ddl_har_audit_kolonnerne(arc):
     blok = _ddl_block(_ddl_text(), arc.target_table)
     assert blok is not None
     for kolonne in ("dw_timestamp_insert", "dw_timestamp_update", "dw_is_deleted"):
-        assert f"[{kolonne}]" in blok, f"{arc.target_table}: mangler {kolonne}"
+        assert _har_kolonne(blok, kolonne), f"{arc.target_table}: mangler {kolonne}"
 
 
 @pytest.mark.parametrize("arc", _ARCHIVE_CONFIGS, ids=_ids)
@@ -232,5 +237,5 @@ def test_default_constraints_er_navngivne(arc):
         foran = blok[: match.start()]
         linje = foran.rsplit("\n", 1)[-1]
         assert (
-            "CONSTRAINT [DF_" in linje
+            "CONSTRAINT DF_" in linje
         ), f"{arc.target_table}: unavngivet DEFAULT i linjen {linje.strip()!r}"

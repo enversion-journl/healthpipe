@@ -15,6 +15,7 @@ from core.dfm_config import RunModeConfig
 from core.dfm_manager import DfmManager
 from core.resources import MSSQLResource
 from DSA.SQL.common.dato_dimension import dato_key, dato_tid
+from utils.sql.leverandoervare_ilsvare_sql import VNR_CC
 
 
 @dg.asset(
@@ -50,12 +51,11 @@ def stg_fct_AfdelingLagerbeholdning_ils(
                         src.sgh, src.lgr, src.vnr, src.brik,
                         UPPER(LTRIM(RTRIM(NULLIF(src.rnr, '')))) AS rnr,
                         SUM(src.antal) AS antal,
-                        MAX(CASE WHEN LTRIM(RTRIM(src.lnr)) <> '' THEN UPPER(LTRIM(RTRIM(src.lnr))) END) AS lnr,
                         {dato_key('MAX(src.udlobdto)')} AS dw_ek_Dato_udloeb,
                         {dato_tid('MAX(src.udlobdto)')} AS dato_tid_udloeb,
                         MAX(src.clean_code_Lager) AS clean_code_Lager,
                         MAX(src.clean_code_Rekvirent) AS clean_code_Rekvirent,
-                        CONCAT('ILSVARE_', UPPER(LTRIM(RTRIM(src.vnr)))) AS clean_code_ILSVare,
+                        {VNR_CC.format(col="src.vnr")} AS clean_code_ILSVare,
                         ISNULL(CAST(src.brik AS NVARCHAR(20)), '') AS clean_code_AfdelingLagerbeholdningEgenskaber,
                         src.snapshot_datekey AS dw_ek_Dato_snapshot,
                         src.snapshot_date_time AS dato_tid_snapshot,

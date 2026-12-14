@@ -241,12 +241,6 @@ SELECT *
 FROM [fhir].[DocumentReference_Recipient];
 GO
 
-CREATE OR ALTER VIEW [vw_fhir].[Patient_Address]
-AS
-SELECT *
-FROM [fhir].[Patient_Address];
-GO
-
 -- Se kommentaren ved vw_fhir.ServiceRequest: teksten joines paa fra kodelisten.
 CREATE OR ALTER VIEW [vw_fhir].[Procedure]
 AS

@@ -13,6 +13,7 @@ Populates map.SHAKAlike with clean_code_SHAKAlike -> dw_ek_SHAKAlike mappings.
 import dagster as dg
 from core.resources import MSSQLResource
 from DSA.SQL.staging.stg_SHAKAlike import stg_SHAKAlike
+from utils.sql.write_timestamp import WRITE_TIMESTAMP_UTC
 
 
 @dg.asset(
@@ -58,14 +59,14 @@ def map_SHAKAlike(
                 cursor.executemany(insert_sql, entries[i : i + batch_size])
 
             cursor.execute(
-                """
+                f"""
                 INSERT INTO [map].[SHAKAlike] (
                     clean_code_SHAKAlike, bk_code, dw_timestamp_insert
                 )
                 SELECT
                     source.clean_code_SHAKAlike,
                     source.bk_code,
-                    CAST(SYSDATETIME() AS datetime2(0))
+                    {WRITE_TIMESTAMP_UTC}
                 FROM #staging_shakalike_map source
                 WHERE NOT EXISTS (
                     SELECT 1 FROM [map].[SHAKAlike] m

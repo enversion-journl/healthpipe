@@ -23,8 +23,9 @@ from core.dfm_config import RunModeConfig
 from core.dfm_manager import DfmManager
 from core.resources import MSSQLResource
 from dagster import AssetExecutionContext, AssetKey, MaterializeResult, asset
+from utils.sql.write_timestamp import WRITE_TIMESTAMP_UTC
 
-MERGE_SQL = """
+MERGE_SQL = f"""
     MERGE [map].[Kreditor] AS tgt
     USING [stg].[dim_Kreditor] AS src
         ON tgt.clean_code_kreditor = LTRIM(RTRIM(src.clean_code_Kreditor))
@@ -38,7 +39,7 @@ MERGE_SQL = """
             tgt.dw_source_sydax = CASE WHEN src.dw_source_sydax = 1 THEN 1 ELSE tgt.dw_source_sydax END,
             tgt.dw_source_ils = CASE WHEN src.dw_source_ils = 1 THEN 1 ELSE tgt.dw_source_ils END,
             tgt.dw_source_mysupply = CASE WHEN src.dw_source_mysupply = 1 THEN 1 ELSE tgt.dw_source_mysupply END,
-            tgt.dw_timestamp_update = CAST(SYSDATETIME() AS datetime2(0))
+            tgt.dw_timestamp_update = {WRITE_TIMESTAMP_UTC}
 
     WHEN NOT MATCHED BY TARGET THEN
         INSERT (
@@ -49,8 +50,8 @@ MERGE_SQL = """
         VALUES (
             LTRIM(RTRIM(src.clean_code_Kreditor)),
             src.dw_source_sydax, src.dw_source_ils, src.dw_source_mysupply,
-            CAST(SYSDATETIME() AS datetime2(0)),
-            CAST(SYSDATETIME() AS datetime2(0))
+            {WRITE_TIMESTAMP_UTC},
+            {WRITE_TIMESTAMP_UTC}
         );
 """
 

@@ -56,11 +56,16 @@ NEW_DIM_COLS_DDL = {
     "Hygiejne": "hygiejne",
 }
 
+# Replaced by dw_ek_ILSBruger_oprettet_af.
+REPLACED_BY_ILSBRUGER_KEY = {"OprBruger", "OprBruger_Navn"}
+
 
 class TestCreateDdl:
     def test_create_has_new_columns(self):
         text = DDL.read_text(encoding="utf-8")
         for col in NEW_DIM_COLS:
+            if col in REPLACED_BY_ILSBRUGER_KEY:
+                continue
             assert f"[{NEW_DIM_COLS_DDL[col]}]" in text, col
 
     def test_create_has_renamed_columns(self):

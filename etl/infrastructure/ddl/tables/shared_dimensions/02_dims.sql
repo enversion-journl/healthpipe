@@ -6,7 +6,7 @@
 
 -- ============================================================================
 -- Shared Dimensions: Dimension Tables
--- dim.Borger (Type 2 SCD), dim.Dato (Type 1 — Date Dimension)
+-- dim.Borger (Type 2 SCD), dim.Dato (Type 1 — Date Dimension), dim.Personale (Type 1)
 -- ============================================================================
 
 -- ============================================================================
@@ -29,7 +29,7 @@
 --   * dw_sk_Borger = -1, dw_ek_Borger = -1  (UNKNOWN)
 --   * dw_sk_Borger = -2, dw_ek_Borger = -2  (N/A — used for facts where
 --                                            borger-relation explicitly does not apply)
---   * dw_sk_Borger = -99, dw_ek_Borger = -99 (MASKERET — used for facts where the
+--   * dw_sk_Borger = -99, dw_ek_Borger = -99 (SKJULT — used for facts where the
 --                                            reader may not see which borger it is)
 -- ============================================================================
 IF NOT EXISTS (SELECT * FROM sys.objects WHERE object_id = OBJECT_ID(N'[dim].[Borger]') AND type = 'U')
@@ -117,8 +117,8 @@ BEGIN
         [dw_timestamp_insert]           DATETIME2(0) NOT NULL CONSTRAINT [DF_Borger_dw_timestamp_insert] DEFAULT CAST(SYSUTCDATETIME() AS datetime2(0)),
         [dw_timestamp_update]           DATETIME2(0) NOT NULL CONSTRAINT [DF_Borger_dw_timestamp_update] DEFAULT CAST(SYSUTCDATETIME() AS datetime2(0)),
 
-        -- Hospital with population responsibility for the current municipality
-        -- (Type 1, from ref.KommuneToPopulationsansvar). Last, as on a migrated table.
+        -- Hospital with population responsibility for the version's municipality
+        -- (from ref.KommuneToPopulationsansvar). Last, as on a migrated table.
         [populationsansvar]             NVARCHAR(50) NULL,
         -- Parish is intentionally unknown until a source is agreed.
         [sogn_id] VARCHAR(4) NULL,
@@ -145,7 +145,7 @@ BEGIN
         -1, -1, 'UNKNOWN',
         N'Ukendt', N'Borger',
         CAST('1900-01-01' AS datetime2(0)), CAST('9999-12-31 23:59:59' AS datetime2(0)), 1, 0,
-        CAST(SYSDATETIME() AS datetime2(0))
+        CAST(SYSUTCDATETIME() AS datetime2(0))
     );
 
     -- -2 = N/A: fact rows where borger-relation explicitly does not apply
@@ -158,20 +158,20 @@ BEGIN
         -2, -2, 'NA',
         N'Ikke', N'relevant',
         CAST('1900-01-01' AS datetime2(0)), CAST('9999-12-31 23:59:59' AS datetime2(0)), 1, 0,
-        CAST(SYSDATETIME() AS datetime2(0))
+        CAST(SYSUTCDATETIME() AS datetime2(0))
     );
 
-    -- -99 = MASKERET: fact rows where the reader may not see which borger it is
+    -- -99 = SKJULT: fact rows where the reader may not see which borger it is
     INSERT INTO [dim].[Borger] (
         [dw_sk_Borger], [dw_ek_Borger], [cpr_nummer],
         [fornavne], [efternavn],
         [dw_valid_from], [dw_valid_to], [dw_is_current], [dw_is_deleted],
         [dw_timestamp_insert]
     ) VALUES (
-        -99, -99, 'MASKERET',
-        N'Maskeret', N'Borger',
+        -99, -99, 'SKJULT',
+        N'Skjult', N'Borger',
         CAST('1900-01-01' AS datetime2(0)), CAST('9999-12-31 23:59:59' AS datetime2(0)), 1, 0,
-        CAST(SYSDATETIME() AS datetime2(0))
+        CAST(SYSUTCDATETIME() AS datetime2(0))
     );
 END
 GO
@@ -191,13 +191,14 @@ END
 GO
 
 -- dw-key lookup from the flat fhir.* tables: patient id + time -> dw_ek_Borger / dw_sk_Borger
--- (kept in sync with migrations/20261012_fhir_dw_keys_kolonner_og_indeks.sql)
+-- and populationsansvar (kept in sync with migrations/20261012_fhir_dw_keys_kolonner_og_indeks.sql
+-- and 20261106b_fhir_populationsansvar.sql)
 IF OBJECT_ID(N'[dim].[Borger]', 'U') IS NOT NULL
    AND NOT EXISTS (SELECT * FROM sys.indexes WHERE object_id = OBJECT_ID(N'[dim].[Borger]') AND name = N'IX_Dim_Borger_FhirPatientId_Temporal')
 BEGIN
     CREATE NONCLUSTERED INDEX [IX_Dim_Borger_FhirPatientId_Temporal]
     ON [dim].[Borger] ([fhir_Patient_id] ASC, [dw_valid_from] ASC, [dw_valid_to] ASC)
-    INCLUDE ([dw_ek_Borger], [dw_sk_Borger], [dw_is_deleted])
+    INCLUDE ([dw_ek_Borger], [dw_sk_Borger], [dw_is_deleted], [populationsansvar])
     ON [PRIMARY];
 END
 GO
@@ -358,5 +359,69 @@ BEGIN
         N'Efter max dato',
         N'Efter max dato'
     );
+END
+GO
+
+-- ============================================================================
+-- dim.Personale (Type 1 — one row per staff person)
+--
+-- A person is the RegionsId group of EPJ accounts in fhir.Practitioner, or a
+-- single EPJ account or SilkeborgData person that no group claims. CPR links
+-- SilkeborgData persons to the groups during staging, but is never stored here.
+-- dw_is_deleted = 1 when no live row in bridge.PersonaleKonto points to the
+-- person any more; the row is kept, never deleted.
+--
+-- Sentinel row: dw_ek_Personale = -1 (UNKNOWN).
+-- ============================================================================
+IF NOT EXISTS (
+    SELECT * FROM sys.objects
+    WHERE object_id = OBJECT_ID(N'[dim].[Personale]') AND type = 'U'
+) BEGIN
+CREATE TABLE [dim].[Personale] (
+    [dw_ek_Personale]           INT            NOT NULL,
+    [clean_code_Personale]      NVARCHAR(300)  NOT NULL,
+    [noegle_type]               NVARCHAR(20)   NOT NULL,
+    [identifier_regionsid]      NVARCHAR(64)   NULL,
+    [name_text]                 NVARCHAR(100)  NULL,
+    [name_family]               NVARCHAR(100)  NULL,
+    [name_given]                NVARCHAR(100)  NULL,
+    [active]                    BIT            NOT NULL,
+    [antal_epj_konti]           INT            NOT NULL,
+    [antal_aktive_epj_konti]    INT            NOT NULL,
+    [koblet_til_silkeborgdata]  BIT            NOT NULL,
+    [aktiv_i_silkeborgdata]     BIT            NOT NULL,
+    [dw_is_deleted]             BIT            NOT NULL CONSTRAINT [DF_Personale_dw_is_deleted] DEFAULT 0,
+    [dw_timestamp_insert]       DATETIME2      NOT NULL CONSTRAINT [DF_Personale_dw_timestamp_insert] DEFAULT SYSUTCDATETIME(),
+    [dw_timestamp_update]       DATETIME2      NOT NULL CONSTRAINT [DF_Personale_dw_timestamp_update] DEFAULT SYSUTCDATETIME(),
+    CONSTRAINT [PK_Dim_Personale] PRIMARY KEY CLUSTERED ([dw_ek_Personale] ASC)
+) ON [PRIMARY];
+END
+GO
+
+IF NOT EXISTS (
+    SELECT 1 FROM sys.indexes
+    WHERE object_id = OBJECT_ID(N'[dim].[Personale]') AND name = 'IX_Dim_Personale_clean_code'
+)
+BEGIN
+    CREATE UNIQUE NONCLUSTERED INDEX [IX_Dim_Personale_clean_code]
+    ON [dim].[Personale] ([clean_code_Personale] ASC)
+    ON [PRIMARY];
+END
+GO
+
+-- Insert UNKNOWN row (dw_ek_Personale = -1) - dynamic SQL avoids compile-time column resolution
+IF NOT EXISTS (SELECT 1 FROM [dim].[Personale] WHERE [dw_ek_Personale] = -1)
+BEGIN
+    EXEC('
+        INSERT INTO [dim].[Personale] (
+            [dw_ek_Personale], [clean_code_Personale], [noegle_type], [name_text],
+            [active], [antal_epj_konti], [antal_aktive_epj_konti],
+            [koblet_til_silkeborgdata], [aktiv_i_silkeborgdata]
+        ) VALUES (
+            -1, N''UNKNOWN'', N''ukendt'', N''Ukendt personale'',
+            0, 0, 0,
+            0, 0
+        )
+    ');
 END
 GO

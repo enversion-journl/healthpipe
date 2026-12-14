@@ -17,7 +17,6 @@ dso_lineage:
   Columns:
     dw_ek_LagerbeholdningEgenskaber:      { Type: PK, DataType: INT }
     clean_code_LagerbeholdningEgenskaber:  { DataType: NVARCHAR(500), Source: [ils.dbo.lgrbeh.lgrlok, ils.dbo.lgrbeh.udlevenh, ils.dbo.lgrbeh.sw_erstat, ils.dbo.lgrbeh.lgrbeh_prio], Expr: "CONCAT_WS('_', lgrlok, udlevenh, sw_erstat, lgrbeh_prio)" }
-    lnr:           { DataType: NVARCHAR(32), Source: [ils.dbo.lgrbeh.lnr] }
     lgrlok:        { DataType: NVARCHAR(32), Source: [ils.dbo.lgrbeh.lgrlok] }
     udlevenh:      { DataType: NVARCHAR(80), Source: [ils.dbo.lgrbeh.udlevenh] }
     sw_erstat:     { DataType: BIT, Source: [ils.dbo.lgrbeh.sw_erstat] }

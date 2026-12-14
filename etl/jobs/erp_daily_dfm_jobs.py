@@ -13,7 +13,8 @@ facts → DSO sync — building the published dimensions and facts from the DFM
 archive layer (``arc.*``), together with current-state snapshots and
 master/reference dimensions.
 
-Assets are selected by group name. The standalone per-archive jobs remain
+Assets are selected by group name, plus the codesystem and Okosted assets
+that organisation_cs_job also runs. The standalone per-archive jobs remain
 available for ad-hoc runs.
 """
 
@@ -35,6 +36,18 @@ erp_daily_dfm_job = dg.define_asset_job(
         "erp_dimension",
         "erp_fact",
         "erp_dso_sync",
+    )
+    | dg.AssetSelection.assets(
+        # Also in organisation_cs_job. The facts keep -1 for a code missing from
+        # map.Okosted, map.Lager or map.Rekvirent, so these maps' codesystems are
+        # rebuilt from the archive this run loads.
+        "cs_okosted",
+        "stg_Okosted",
+        "map_Okosted",
+        "dim_Okosted",
+        "dso_sync_dim_okosted",
+        "cs_lager",
+        "cs_rekvirent",
     ),
     description=(
         "Daily refresh of the ERP dimensional model: builds the published "

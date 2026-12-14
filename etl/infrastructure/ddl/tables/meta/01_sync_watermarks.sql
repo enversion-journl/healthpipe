@@ -22,8 +22,8 @@ BEGIN
         last_sync_rows        INT             NULL,
         last_sync_duration_ms INT             NULL,
         last_sync_status      NVARCHAR(50)    NULL,
-        created_at            DATETIME2(0)    NOT NULL DEFAULT (CAST(SYSDATETIME() AS datetime2(0))),
-        updated_at            DATETIME2(0)    NOT NULL DEFAULT (CAST(SYSDATETIME() AS datetime2(0))),
+        created_at            DATETIME2(0)    NOT NULL CONSTRAINT [DF_SyncWatermarks_created_at] DEFAULT (CAST(SYSUTCDATETIME() AS datetime2(0))),
+        updated_at            DATETIME2(0)    NOT NULL CONSTRAINT [DF_SyncWatermarks_updated_at] DEFAULT (CAST(SYSUTCDATETIME() AS datetime2(0))),
         CONSTRAINT PK_SyncWatermarks PRIMARY KEY (schema_name, table_name)
     );
 END

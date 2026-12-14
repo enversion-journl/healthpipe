@@ -18,6 +18,7 @@ from core.dfm_config import RunModeConfig
 from core.dfm_manager import DfmManager
 from core.resources import MSSQLResource
 from dagster import AssetExecutionContext, AssetKey, MaterializeResult, RetryPolicy, asset
+from utils.sql.write_timestamp import WRITE_TIMESTAMP_UTC
 
 UNRESOLVED_SQL = """
 SELECT COUNT(*)
@@ -27,13 +28,13 @@ LEFT JOIN [map].[DRGDiagnose] md ON md.[clean_code_DRGDiagnose] = s.[clean_code_
 WHERE mg.[dw_ek_DRGDiagnoseGruppe] IS NULL OR md.[dw_ek_DRGDiagnose] IS NULL;
 """
 
-INSERT_SQL = """
+INSERT_SQL = f"""
 INSERT INTO [bridge].[DRGDiagnoseGruppe] (
     [dw_ek_DRGDiagnoseGruppe], [dw_ek_DRGDiagnose], [dw_is_deleted], [dw_timestamp_insert], [dw_timestamp_update]
 )
 SELECT DISTINCT
     mg.[dw_ek_DRGDiagnoseGruppe], md.[dw_ek_DRGDiagnose], 0,
-    CAST(SYSDATETIME() AS datetime2(0)), CAST(SYSDATETIME() AS datetime2(0))
+    {WRITE_TIMESTAMP_UTC}, {WRITE_TIMESTAMP_UTC}
 FROM [stg].[DRGDiagnoseGruppeMedlem] s
 INNER JOIN [map].[DRGDiagnoseGruppe] mg ON mg.[clean_code_DRGDiagnoseGruppe] = s.[clean_code_DRGDiagnoseGruppe]
 INNER JOIN [map].[DRGDiagnose] md ON md.[clean_code_DRGDiagnose] = s.[clean_code_DRGDiagnose]

@@ -69,6 +69,7 @@ from DSI.csv_files.haiba import (
     manifest_table,
 )
 from pydantic import Field
+from utils.sql.write_timestamp import WRITE_TIMESTAMP_UTC
 from utils.sql_safety import safe_bracket_quote
 
 
@@ -205,7 +206,7 @@ INSERT INTO [arc].[{table}] (
 )
 SELECT
     {src_list},
-    1, CAST(SYSDATETIME() AS datetime2(0)), CAST(SYSDATETIME() AS datetime2(0))
+    1, {WRITE_TIMESTAMP_UTC}, {WRITE_TIMESTAMP_UTC}
 FROM [ext].[{table}] AS src
 WHERE NOT EXISTS (
     SELECT 1 FROM [arc].[{table}] AS tgt WHERE {on_clause}

@@ -126,11 +126,7 @@ from data_quality import all_assets as data_quality_assets
 # DQA framework (config-driven anchor assets + asset_checks per subject)
 from dqa import dqa_asset_checks, dqa_assets, dqa_schedules, dso_asset_checks, dso_assets, dso_jobs
 from dqa.jobs import dqa_jobs
-from dqa.remediation.arc_replay import dqa_arc_ifdb_replay, dqa_arc_ifdb_replay_job
-from dqa.remediation.arc_vanished_cleanup import (
-    dqa_arc_ifdb_vanished_cleanup,
-    dqa_arc_ifdb_vanished_cleanup_job,
-)
+from dqa.remediation.arc_remediation import dqa_arc_remediation, dqa_arc_remediation_job
 from dqa.remediation.fhir_server_cleanup import dqa_fhir_server_cleanup, dqa_fhir_server_cleanup_job
 from dqa.remediation.patient_delete_propagation import (
     dqa_patient_delete_propagation,
@@ -237,6 +233,10 @@ from infrastructure.assets.security_ad_assets import all_security_ad_assets
 from jobs import all_jobs
 from schedules import all_schedules
 from sensors import all_sensors
+from sensors.completion_marker_sensor import (
+    BASISMODEL_DAILY_MARKER,
+    build_completion_marker_sensor,
+)
 from sensors.cpr_backlog_sensor import build_cpr_backlog_sensor
 from sensors.drg_publish_sensor import build_drg_publish_sensor
 from sensors.drg_queue_sensor import build_drg_queue_failure_sensor, build_drg_queue_sensor
@@ -384,10 +384,8 @@ all_assets = [
     dqa_summary,
     # DQA remediation: operator-triggered replay of queued dangling references
     dqa_remediation_replay,
-    # DQA remediation: operator-triggered ids-mode re-extract of missing arc keys (IFDB)
-    dqa_arc_ifdb_replay,
-    # DQA remediation: operator-triggered soft-delete of arc rows vanished from IFDB
-    dqa_arc_ifdb_vanished_cleanup,
+    # DQA remediation: operator-triggered replay + soft-delete of queued arc keys
+    dqa_arc_remediation,
     # DQA remediation: operator-triggered soft-delete of flat rows deleted on the FHIR server
     dqa_fhir_server_cleanup,
     # DQA remediation: operator-triggered soft-delete of fully-deleted patients (arc -> fhir)
@@ -489,8 +487,7 @@ postfixed_jobs = postfix_jobs(
         *dqa_jobs,
         *dso_jobs,
         dqa_remediation_replay_job,
-        dqa_arc_ifdb_replay_job,
-        dqa_arc_ifdb_vanished_cleanup_job,
+        dqa_arc_remediation_job,
         dqa_fhir_server_cleanup_job,
         dqa_patient_delete_propagation_job,
         sfi_genkoersel_nulstilling_job,
@@ -568,6 +565,13 @@ haiba_publish_sensor = build_haiba_publish_sensor(
 ifdb_fhir_fuldload_sensor = build_ifdb_fhir_fuldload_sensor(
     daily_job=_ifdb_dfm_daily_job,
     fuldload_job=_postfixed_job_by_name[_pfx("ifdb_fhir_fuldload_job")],
+)
+
+# Completion marker: the datamart code location runs in another Dagster instance
+# and polls meta.CompletionMarker to start its load after the nightly job.
+completion_marker_sensor = build_completion_marker_sensor(
+    monitored_job=_ifdb_dfm_daily_job,
+    marker_name=BASISMODEL_DAILY_MARKER,
 )
 
 # OS2mo delivery sensor: deliver the codesystems once organisation_cs_job has
@@ -671,6 +675,7 @@ postfixed_sensors = [
     *all_sensors,
     haiba_publish_sensor,
     ifdb_fhir_fuldload_sensor,
+    completion_marker_sensor,
     os2mo_delivery_sensor,
     cpr_backlog_sensor,
     drg_publish_sensor,

@@ -30,17 +30,12 @@ from fhir.resources.R4B.extension import Extension
 from fhir.resources.R4B.period import Period
 from utils.fhir.fhir_extensions import EXTENSION_ENCOUNTER_ABSENCE, EXTENSION_SENGEENHED_ADMENHED
 from utils.fhir.identifier_systems import SYSTEM_LOCATION_PHYSICAL_TYPE, SYSTEM_SKS
-from utils.sql_safety import safe_table_ref, validate_checkpoint_value
+from utils.sql_safety import safe_table_ref
 
 KAPACITET_TYPE_DISPONIBLE = "disponible"
 KAPACITET_TYPE_NORMEREDE = "normerede"
 
 CODE_LOCATION_PHYSICAL_TYPE_BED = "bd"
-
-CHILD_AFFECTED_ENCOUNTER_TABLES: tuple[str, ...] = (
-    "arc.ifdb_encounter_bed_space_history",
-    "arc.ifdb_absence",
-)
 
 # Sengeopholdene bærer selv både enhedskoden og organisationen: LOCATION_CODE
 # er samme kodeområde som SENGEENHED.ADMENHED_KODE (målt til 100 % direkte
@@ -277,33 +272,6 @@ def fold_latest_bed_rows(rows: Iterable[dict[str, Any]]) -> list[dict[str, Any]]
             folded["BED_ID"] = bed_id
             latest[bed_id] = (incoming_key, folded)
     return [folded for _, folded in latest.values()]
-
-
-def child_affected_encounter_ids_sql(checkpoint: str) -> str:
-    """UNION of OBJECT_ID from bed-history and absence after ``checkpoint``.
-
-    No ``dw_is_deleted`` filter: a newly soft-deleted absence must still
-    re-process the encounter so the extension list is rewritten.
-    """
-    validate_checkpoint_value(checkpoint)
-    safe_cp = checkpoint.replace("'", "''")
-    parts = [
-        (
-            f"SELECT [OBJECT_ID] FROM {safe_table_ref(table)} "
-            f"WHERE [dw_timestamp_update] > '{safe_cp}'"
-        )
-        for table in CHILD_AFFECTED_ENCOUNTER_TABLES
-    ]
-    return " UNION ".join(parts)
-
-
-def child_affected_encounter_count_sql(checkpoint: str) -> str:
-    """COUNT of the distinct encounters the child-affected delta would re-emit.
-
-    Same UNION as :func:`child_affected_encounter_ids_sql`, so the count is the
-    exact size of the sweep the caller is about to run.
-    """
-    return f"SELECT COUNT(*) FROM ({child_affected_encounter_ids_sql(checkpoint)}) AS [affected]"
 
 
 def admenhed_dictionary_sql() -> str:

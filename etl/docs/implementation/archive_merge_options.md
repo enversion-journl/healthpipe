@@ -82,7 +82,7 @@ On a cold first load the MERGE degenerates to all-INSERT, but still pays for the
 ```sql
 DELETE TOP (200000) FROM [ext].[<table>]
 OUTPUT deleted.<cols>,
-       CAST(SYSDATETIME() AS datetime2(0)), CAST(SYSDATETIME() AS datetime2(0))
+       CAST(SYSUTCDATETIME() AS datetime2(0)), CAST(SYSUTCDATETIME() AS datetime2(0))
   INTO [arc].[<table>] (<cols>, [dw_timestamp_insert], [dw_timestamp_update]);
 ```
 
@@ -104,17 +104,35 @@ run in a loop that commits per batch until 0 rows remain. It drains the disposab
 |---|---|
 | `source_delete_column=None` (default) | No source-side delete detection. |
 | `source_delete_column="<column>"` | Reads the named column from the source row to set `soft_delete_column` on both UPDATE and INSERT. |
+| `source_delete_values=("<value>", ...)` | Replaces the default rule: only the listed values mark a row deleted. Requires `source_delete_column`. |
 
 Unlike `detect_deletes` (which soft-deletes rows via `NOT MATCHED BY SOURCE` when the row disappears from a full-load extract), `source_delete_column` detects deletes **per-row** using an explicit flag column in the source data. This works with delta extracts because the source system provides the deletion status as a column value.
 
-The generated SQL evaluates:
+By default the generated SQL evaluates:
 ```sql
-CASE WHEN src.[<source_delete_column>] IS NOT NULL
-     AND src.[<source_delete_column>] NOT IN ('0', '0.0')
-THEN 1 ELSE 0 END
+CASE WHEN src.[<source_delete_column>] IS NULL THEN 0
+     WHEN TRY_CONVERT(float, CAST(src.[<source_delete_column>] AS nvarchar(4000))) = 0 THEN 0
+     ELSE 1 END
 ```
 
-This expression is applied in both the `WHEN MATCHED THEN UPDATE SET` and `WHEN NOT MATCHED BY TARGET THEN INSERT` clauses. The two delete mechanisms are independent and can be combined on the same table if needed.
+A row is not deleted when the column is NULL or converts to the number 0 (`0`, `0.00`, `'0.0'`, `''`). Any other value marks it deleted, so a flag (`bit`, `int`, `decimal` or text) and a deletion timestamp such as `DeletedTime` both work. A text flag (`'Y'`/`'N'`), a status code (`'A'`/`'D'`) and a decimal comma (`'0,0'`) mark every row deleted under the default rule; set `source_delete_values` for them.
+
+`source_delete_values` lists the values that mean "deleted". When it is set, it replaces the default rule, and the generated SQL evaluates:
+```sql
+CASE WHEN CAST(src.[<source_delete_column>] AS nvarchar(4000)) IN (N'<value>', ...) THEN 1 ELSE 0 END
+```
+
+Any other value, NULL included, means "not deleted". The comparison uses the source column's collation (the database collation for a non-text column), so it ignores case under a `_CI_` collation. Examples: `("Y",)` for a `Deleted` text flag, `("N",)` for an `Active` text flag, `("0",)` for an `Active` `bit` column and `("D",)` for a status code. A fixed date for "not deleted" (`1900-01-01`) cannot be expressed this way: leave `source_delete_column` unset for such a column and derive the flag downstream.
+
+This expression is applied in both the `WHEN MATCHED THEN UPDATE SET` and `WHEN NOT MATCHED BY TARGET THEN INSERT` clauses. With `update_only_on_change=True` the change guard also compares it with the archived `soft_delete_column`, so a matched row updates when only its deletion status differs.
+
+The two delete mechanisms can be combined on the same table: on a full-load source, `detect_deletes=True` marks rows that disappear from the extract, and `source_delete_column` sets the flag for every row that is present. A row that was hard-deleted and comes back is therefore un-deleted, even when none of its columns changed.
+
+## Revive Soft-Deleted Rows
+
+`revive_soft_deleted=True` sets `soft_delete_column` to `0` on every matched row, and with `update_only_on_change=True` the change guard treats a set flag as a change. It is for an archive whose flag is set by something other than the merge, such as `dqa_arc_remediation`: a row the extract delivers exists in the source, so it must not stay soft-deleted.
+
+`detect_deletes=True` clears the flag the same way, but only when the source is complete (`mode="full_load"` or `upstream_is_full_load=True`), because the merge turns delete detection off otherwise. `revive_soft_deleted` clears it on every run and never marks a row deleted. It cannot be combined with `source_delete_column`, which already sets the flag on every matched row.
 
 ## Example Configurations
 

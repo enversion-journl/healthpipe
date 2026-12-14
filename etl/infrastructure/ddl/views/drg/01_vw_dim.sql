@@ -10,7 +10,7 @@
 -- The code dimensions are CPR-free and hold only SKS codes + surrogate keys,
 -- so they are plain pass-through views. They are append-only (no dw_is_deleted).
 --
--- dim.DRGKontaktEgenskaber is NOT here: it carries the delivery's demografi
+-- dim.DRGKontakt is NOT here: it carries the delivery's demografi
 -- (alder, koen, bopaelskommune) and its DPA-secured view is owned by the
 -- separate security-views repo, not this presentation layer.
 -- ============================================================================

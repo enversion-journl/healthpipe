@@ -21,18 +21,32 @@ i.e. only what the arc.udlev source row itself carries. Rows without
 lvnr_1 resolve to dw_ek_Leverandoervare = -1; additional Vare relations reachable
 via bridge.LeverandoervareILSVare are deliberately not baked into the model.
 
+Supplier: dw_ek_ILSLeverandoer from udlev.lnr; -1 when ILS records no supplier
+on the line, or when map.ILSLeverandoer does not hold the lnr. The supplier's CVR
+is reached through dim.ILSLeverandoer.
+
 Transaction dimension: dw_ek_Vareudlevering is the shared PK with
 dim.Vareudlevering, resolved from map.Vareudlevering (same pattern as
-fct.Faktura/dim.Faktura).
+fct.Faktura/dim.Faktura). The user who last updated the delivery line, with the
+date of the update, is a role of the line and sits here.
 
 This asset is responsible only for simple CleanCode -> DW_EK map
 lookups + MERGE + diagnostics.
+
+The user is -1 only when staging gave it no CleanCode (blank, over 6 characters or a
+list); any other unmatched value points at a derived user. A user CleanCode that
+map.ILSBruger does not hold raises (check_ilsbruger_mapped): the map is
+insert-only, so a full_load can stage a user that map_ILSBruger has not minted
+yet. A delta run resolves only the lines it restages, so a line whose user appears
+in ILS later is resolved on its next change or by a full_load.
 """
 
 from core.dfm_config import RunModeConfig
 from core.dfm_manager import DfmManager
 from core.resources import MSSQLResource
 from dagster import AssetExecutionContext, AssetKey, MaterializeResult, asset
+from DSA.SQL.common.ilsbruger_map_guard import check_ilsbruger_mapped
+from utils.sql.write_timestamp import WRITE_TIMESTAMP_UTC
 
 RESOLVE_SQL = """
 DROP TABLE IF EXISTS #Vareudlevering_Facts;
@@ -55,6 +69,10 @@ SELECT
     -- Vare lookup: constructed LEVVARE CleanCode from staging
     COALESCE(vare_map.dw_ek_Leverandoervare, -1) AS dw_ek_Leverandoervare,
 
+    -- ILSBruger lookup: the user udlev.bruger names, or a derived user
+    COALESCE(ajourfoert_map.dw_ek_ILSBruger, -1) AS dw_ek_ILSBruger_ajourfoert_af,
+    COALESCE(lev_map.dw_ek_ILSLeverandoer, -1) AS dw_ek_ILSLeverandoer,
+
     -- Precomputed in staging
     src.dw_ek_Dato_vareudlevering,
     src.dato_tid_vareudlevering,
@@ -64,6 +82,8 @@ SELECT
     src.dato_tid_postering,
     src.dw_ek_Dato_aflevering,
     src.dato_tid_aflevering,
+    src.dw_ek_Dato_ajourfoert,
+    src.dato_tid_ajourfoert,
 
     -- Measures
     src.vareudlevering_antal,
@@ -108,10 +128,18 @@ LEFT JOIN [map].[Rekvirent] rekvirent_map
 LEFT JOIN [map].[Leverandoervare] vare_map
     ON vare_map.clean_code_Leverandoervare = src.clean_code_Leverandoervare
    AND src.clean_code_Leverandoervare IS NOT NULL
-   AND src.clean_code_Leverandoervare <> '';
+   AND src.clean_code_Leverandoervare <> ''
+
+-- ILSBRUGER_{initials}: the user udlev.bruger names, or a derived user
+LEFT JOIN [map].[ILSBruger] ajourfoert_map
+    ON ajourfoert_map.clean_code_ILSBruger = src.clean_code_ILSBruger_ajourfoert_af
+
+-- ILSLEV_{lnr}
+LEFT JOIN [map].[ILSLeverandoer] lev_map
+    ON lev_map.clean_code_ILSLeverandoer = src.clean_code_ILSLeverandoer;
 """
 
-MERGE_SQL = """
+MERGE_SQL = f"""
 MERGE [fct].[Vareudlevering] AS tgt
 USING #Vareudlevering_Facts AS src
 ON tgt.dw_ek_Vareudlevering = src.dw_ek_Vareudlevering
@@ -120,11 +148,13 @@ WHEN MATCHED AND EXISTS (
     SELECT
         src.clean_code_Vareudlevering, src.bk_prrowid,
         src.dw_ek_ILSVare, src.dw_ek_UNSPSC, src.dw_ek_Lager,
-        src.dw_ek_Rekvirent, src.dw_ek_Leverandoervare,
+        src.dw_ek_Rekvirent, src.dw_ek_Leverandoervare, src.dw_ek_ILSBruger_ajourfoert_af,
+        src.dw_ek_ILSLeverandoer,
         src.dw_ek_Dato_vareudlevering, src.dato_tid_vareudlevering,
         src.dw_ek_Dato_udloeb, src.dato_tid_udloeb,
         src.dw_ek_Dato_postering, src.dato_tid_postering,
         src.dw_ek_Dato_aflevering, src.dato_tid_aflevering,
+        src.dw_ek_Dato_ajourfoert, src.dato_tid_ajourfoert,
         src.vareudlevering_antal, src.vareudlevering_beloeb,
         src.indkoeb_beloeb, src.rabatbeloeb, src.lager_antal,
         src.dw_haendelsestidspunkt
@@ -132,11 +162,13 @@ WHEN MATCHED AND EXISTS (
     SELECT
         tgt.clean_code_Vareudlevering, tgt.bk_prrowid,
         tgt.dw_ek_ILSVare, tgt.dw_ek_UNSPSC, tgt.dw_ek_Lager,
-        tgt.dw_ek_Rekvirent, tgt.dw_ek_Leverandoervare,
+        tgt.dw_ek_Rekvirent, tgt.dw_ek_Leverandoervare, tgt.dw_ek_ILSBruger_ajourfoert_af,
+        tgt.dw_ek_ILSLeverandoer,
         tgt.dw_ek_Dato_vareudlevering, tgt.dato_tid_vareudlevering,
         tgt.dw_ek_Dato_udloeb, tgt.dato_tid_udloeb,
         tgt.dw_ek_Dato_postering, tgt.dato_tid_postering,
         tgt.dw_ek_Dato_aflevering, tgt.dato_tid_aflevering,
+        tgt.dw_ek_Dato_ajourfoert, tgt.dato_tid_ajourfoert,
         tgt.vareudlevering_antal, tgt.vareudlevering_beloeb,
         tgt.indkoeb_beloeb, tgt.rabatbeloeb, tgt.lager_antal,
         tgt.dw_haendelsestidspunkt
@@ -149,6 +181,8 @@ WHEN MATCHED AND EXISTS (
         tgt.dw_ek_Lager = src.dw_ek_Lager,
         tgt.dw_ek_Rekvirent = src.dw_ek_Rekvirent,
         tgt.dw_ek_Leverandoervare = src.dw_ek_Leverandoervare,
+        tgt.dw_ek_ILSBruger_ajourfoert_af = src.dw_ek_ILSBruger_ajourfoert_af,
+        tgt.dw_ek_ILSLeverandoer = src.dw_ek_ILSLeverandoer,
         tgt.dw_ek_Dato_vareudlevering = src.dw_ek_Dato_vareudlevering,
         tgt.dato_tid_vareudlevering = src.dato_tid_vareudlevering,
         tgt.dw_ek_Dato_udloeb = src.dw_ek_Dato_udloeb,
@@ -157,62 +191,85 @@ WHEN MATCHED AND EXISTS (
         tgt.dato_tid_postering = src.dato_tid_postering,
         tgt.dw_ek_Dato_aflevering = src.dw_ek_Dato_aflevering,
         tgt.dato_tid_aflevering = src.dato_tid_aflevering,
+        tgt.dw_ek_Dato_ajourfoert = src.dw_ek_Dato_ajourfoert,
+        tgt.dato_tid_ajourfoert = src.dato_tid_ajourfoert,
         tgt.vareudlevering_antal = src.vareudlevering_antal,
         tgt.vareudlevering_beloeb = src.vareudlevering_beloeb,
         tgt.indkoeb_beloeb = src.indkoeb_beloeb,
         tgt.rabatbeloeb = src.rabatbeloeb,
         tgt.lager_antal = src.lager_antal,
         tgt.dw_haendelsestidspunkt = src.dw_haendelsestidspunkt,
-        tgt.dw_timestamp_update = CAST(SYSDATETIME() AS datetime2(0))
+        tgt.dw_timestamp_update = {WRITE_TIMESTAMP_UTC}
 
 WHEN NOT MATCHED BY TARGET THEN
     INSERT (
         dw_ek_Vareudlevering, clean_code_Vareudlevering, bk_prrowid,
         dw_ek_ILSVare, dw_ek_UNSPSC, dw_ek_Lager, dw_ek_Rekvirent, dw_ek_Leverandoervare,
+        dw_ek_ILSBruger_ajourfoert_af,
+        dw_ek_ILSLeverandoer,
         dw_ek_Dato_vareudlevering, dato_tid_vareudlevering,
         dw_ek_Dato_udloeb, dato_tid_udloeb,
         dw_ek_Dato_postering, dato_tid_postering,
         dw_ek_Dato_aflevering, dato_tid_aflevering,
+        dw_ek_Dato_ajourfoert, dato_tid_ajourfoert,
         vareudlevering_antal, vareudlevering_beloeb, indkoeb_beloeb, rabatbeloeb, lager_antal,
         dw_haendelsestidspunkt, dw_timestamp_insert, dw_timestamp_update
     )
     VALUES (
         src.dw_ek_Vareudlevering, src.clean_code_Vareudlevering, src.bk_prrowid,
         src.dw_ek_ILSVare, src.dw_ek_UNSPSC, src.dw_ek_Lager, src.dw_ek_Rekvirent, src.dw_ek_Leverandoervare,
+        src.dw_ek_ILSBruger_ajourfoert_af,
+        src.dw_ek_ILSLeverandoer,
         src.dw_ek_Dato_vareudlevering, src.dato_tid_vareudlevering,
         src.dw_ek_Dato_udloeb, src.dato_tid_udloeb,
         src.dw_ek_Dato_postering, src.dato_tid_postering,
         src.dw_ek_Dato_aflevering, src.dato_tid_aflevering,
+        src.dw_ek_Dato_ajourfoert, src.dato_tid_ajourfoert,
         src.vareudlevering_antal, src.vareudlevering_beloeb, src.indkoeb_beloeb, src.rabatbeloeb, src.lager_antal,
         src.dw_haendelsestidspunkt,
-        CAST(SYSDATETIME() AS datetime2(0)),
-        CAST(SYSDATETIME() AS datetime2(0))
+        {WRITE_TIMESTAMP_UTC},
+        {WRITE_TIMESTAMP_UTC}
     );
 """
 
-INSERT_SQL = """
+INSERT_SQL = f"""
 INSERT INTO [fct].[Vareudlevering] WITH (TABLOCK) (
     dw_ek_Vareudlevering, clean_code_Vareudlevering, bk_prrowid,
     dw_ek_ILSVare, dw_ek_UNSPSC, dw_ek_Lager, dw_ek_Rekvirent, dw_ek_Leverandoervare,
+    dw_ek_ILSBruger_ajourfoert_af,
+    dw_ek_ILSLeverandoer,
     dw_ek_Dato_vareudlevering, dato_tid_vareudlevering,
     dw_ek_Dato_udloeb, dato_tid_udloeb,
     dw_ek_Dato_postering, dato_tid_postering,
     dw_ek_Dato_aflevering, dato_tid_aflevering,
+    dw_ek_Dato_ajourfoert, dato_tid_ajourfoert,
     vareudlevering_antal, vareudlevering_beloeb, indkoeb_beloeb, rabatbeloeb, lager_antal,
     dw_haendelsestidspunkt, dw_timestamp_insert, dw_timestamp_update
 )
 SELECT
     src.dw_ek_Vareudlevering, src.clean_code_Vareudlevering, src.bk_prrowid,
     src.dw_ek_ILSVare, src.dw_ek_UNSPSC, src.dw_ek_Lager, src.dw_ek_Rekvirent, src.dw_ek_Leverandoervare,
+    src.dw_ek_ILSBruger_ajourfoert_af,
+    src.dw_ek_ILSLeverandoer,
     src.dw_ek_Dato_vareudlevering, src.dato_tid_vareudlevering,
     src.dw_ek_Dato_udloeb, src.dato_tid_udloeb,
     src.dw_ek_Dato_postering, src.dato_tid_postering,
     src.dw_ek_Dato_aflevering, src.dato_tid_aflevering,
+    src.dw_ek_Dato_ajourfoert, src.dato_tid_ajourfoert,
     src.vareudlevering_antal, src.vareudlevering_beloeb, src.indkoeb_beloeb, src.rabatbeloeb, src.lager_antal,
     src.dw_haendelsestidspunkt,
-    CAST(SYSDATETIME() AS datetime2(0)),
-    CAST(SYSDATETIME() AS datetime2(0))
+    {WRITE_TIMESTAMP_UTC},
+    {WRITE_TIMESTAMP_UTC}
 FROM #Vareudlevering_Facts src;
+"""
+
+ILSLEVERANDOER_NOT_FOUND_SQL = """
+SELECT COUNT(*)
+FROM [stg].[fct_Vareudlevering_ils] src
+LEFT JOIN [map].[ILSLeverandoer] m
+    ON m.clean_code_ILSLeverandoer = src.clean_code_ILSLeverandoer
+WHERE src.clean_code_ILSLeverandoer IS NOT NULL
+  AND m.dw_ek_ILSLeverandoer IS NULL;
 """
 
 
@@ -225,8 +282,10 @@ FROM #Vareudlevering_Facts src;
         "map_Lager",
         "map_Rekvirent",
         "map_Leverandoervare",
+        "map_ILSLeverandoer",
         "map_ILSVare",
         "dim_ILSVare",
+        "map_ILSBruger",
     ],
     tags={
         "domain": "erp",
@@ -235,8 +294,8 @@ FROM #Vareudlevering_Facts src;
         "grain": "delivery_line",
     },
     description=(
-        "Fact table for deliveries - reads precomputed staging columns "
-        "and looks up DW_EK from maps via CleanCodes"
+        "Fact table for deliveries (incl. the updating user and update date) - reads "
+        "precomputed staging columns and looks up DW_EK from maps via CleanCodes"
     ),
 )
 def fct_Vareudlevering(
@@ -283,10 +342,26 @@ def fct_Vareudlevering(
                         "Ensure map_Vareudlevering runs before fct_Vareudlevering and staging CleanCodes are valid."
                     )
 
+                check_ilsbruger_mapped(
+                    cursor,
+                    "fct_Vareudlevering",
+                    "[stg].[fct_Vareudlevering_ils]",
+                    ("clean_code_ILSBruger_ajourfoert_af",),
+                )
+
                 cursor.execute(RESOLVE_SQL)
 
                 temp_count = cursor.rowcount
                 context.log.info(f"Created temp table with {temp_count} rows")
+
+                cursor.execute(ILSLEVERANDOER_NOT_FOUND_SQL)
+                ilsleverandoer_not_found = cursor.fetchone()[0]
+                if ilsleverandoer_not_found:
+                    context.log.warning(
+                        f"fct.Vareudlevering: {ilsleverandoer_not_found} of {temp_count} lines "
+                        "name a supplier that map.ILSLeverandoer does not hold "
+                        "(dw_ek_ILSLeverandoer = -1)"
+                    )
 
                 cursor.execute(
                     """
@@ -335,16 +410,19 @@ def fct_Vareudlevering(
                     SUM(CASE WHEN dw_ek_Lager = -1 THEN 1 ELSE 0 END) AS missing_lager_fk,
                     SUM(CASE WHEN dw_ek_Rekvirent = -1 THEN 1 ELSE 0 END) AS missing_rekvirent_fk,
                     SUM(CASE WHEN dw_ek_Leverandoervare = -1 THEN 1 ELSE 0 END) AS missing_vare_fk,
-                    SUM(CASE WHEN dw_ek_Dato_vareudlevering = -1 THEN 1 ELSE 0 END) AS missing_dato_fk
+                    SUM(CASE WHEN dw_ek_Dato_vareudlevering = -1 THEN 1 ELSE 0 END) AS missing_dato_fk,
+                    SUM(CASE WHEN dw_ek_ILSLeverandoer = -1 THEN 1 ELSE 0 END) AS missing_ilsleverandoer_fk
                 FROM [fct].[Vareudlevering]
             """
                 )
                 diag = cursor.fetchone()
 
+                # Most lines carry no lnr; only an lnr unknown to the map warns (above).
                 context.log.info(
                     f"FK Matching: Total={diag[0]}, "
                     f"Missing ILSVare={diag[1]}, Missing UNSPSC={diag[2]}, Missing Lager={diag[3]}, "
-                    f"Missing Rekvirent={diag[4]}, Missing Vare={diag[5]}, Missing Dato={diag[6]}"
+                    f"Missing Rekvirent={diag[4]}, Missing Vare={diag[5]}, Missing Dato={diag[6]}, "
+                    f"Missing ILSLeverandoer={diag[7]}"
                 )
 
                 if diag[1] > 0:
@@ -398,13 +476,17 @@ def fct_Vareudlevering(
             "table": "fct.Vareudlevering",
             "grain": "clean_code_Vareudlevering (dbo.udlev.prrowid)",
             "staging_source": "stg.fct_Vareudlevering_ils (Layer 1)",
-            "dw_ek_lookups": "ILSVare, UNSPSC, Lager, Rekvirent, Vare, Dato",
+            "dw_ek_lookups": (
+                "ILSVare, UNSPSC, Lager, Rekvirent, Vare, ILSBruger, Dato, ILSLeverandoer"
+            ),
             "duplicate_source_rows": duplicate_source_rows,
+            "ilsleverandoer_not_found_fk": ilsleverandoer_not_found,
             "missing_ilsvare_fk": diag[1],
             "missing_unspsc_fk": diag[2],
             "missing_lager_fk": diag[3],
             "missing_rekvirent_fk": diag[4],
             "missing_vare_fk": diag[5],
             "missing_dato_fk": diag[6],
+            "missing_ilsleverandoer_fk": diag[7],
         }
     )

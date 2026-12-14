@@ -1,0 +1,39 @@
+# SPDX-FileCopyrightText: 2026 Enversion Journl ApS
+# SPDX-License-Identifier: AGPL-3.0-or-later
+#
+# This file is part of Healthpipe. See the LICENSE file in the project
+# root for the full AGPL-3.0 license text.
+
+dso_lineage:
+  Type: bridge
+  TableName: bridge.PersonaleKonto
+  Domain: [Shared]
+  Description: >
+    Broen fra fhir.Practitioner til dim.Personale: hver EPJ-konto og hver
+    SilkeborgData-person peger på den person, den hører til. En fact rækkes
+    personalekode (practitioner_id på fhir.Observation, fhir.Procedure,
+    fhir.CarePlan_Activity og fhir.QuestionnaireResponse) slås op på
+    bk_identifier_staff med skelnen mellem store og små bogstaver
+    (f.practitioner_id COLLATE Latin1_General_BIN2 = b.bk_identifier_staff).
+    Opslaget tager rækken med dw_is_deleted = 0; findes ingen, tager det rækken
+    med højeste dw_timestamp_update og derefter højeste bk_practitioner_id, så
+    en fact række på en nedlagt konto beholder sin person. Findes koden ikke i
+    broen, får fact rækken dw_ek_Personale = -1.
+    En konto kan skifte person, fx når en konto uden RegionsId får et; så
+    opdateres dw_ek_Personale på rækken.
+  Grain: "Én række pr. række i fhir.Practitioner, identificeret ved bk_practitioner_id. Højst én række med dw_is_deleted = 0 pr. personalekode."
+  Privacy: >
+    Ingen CPR. Broen bærer EPJ-kontoens personalekode og nøgler. Adgangen
+    følger DSO's almindelige adgangsstyring og er ikke kolonnebegrænset.
+
+  SourceSystems:
+    - epji:          [EPJI.PRACTITIONER, EPJI.PRACTITIONER_IDENTIFIER]
+    - silkeborgdata: [arc.silkeborgdata_e26_pers]
+
+  Columns:
+    bk_practitioner_id:   { DataType: NVARCHAR(255), Description: "fhir.Practitioner.practitioner_id for kontoen eller SilkeborgData-personen." }
+    bk_identifier_staff:  { DataType: NVARCHAR(64), Source: [epji.EPJI.PRACTITIONER.EXTERNAL_ID], Description: "EPJ-kontoens personalekode med store og små bogstaver bevaret (case-sensitiv collation). NULL for SilkeborgData-rækker. Opslagsnøgle fra faktatabellernes practitioner_id." }
+    bk_source_table:      { DataType: NVARCHAR(100), Description: "fhir.Practitioner.source_table: 'epji_practitioner' eller 'silkeborgdata_e26_pers'." }
+    clean_code_Personale: { DataType: NVARCHAR(300), Source: [epji.EPJI.PRACTITIONER_IDENTIFIER.VALUE], Description: "Nøglen på den person, rækken hører til (som dim.Personale.clean_code_Personale)." }
+    dw_ek_Personale:      { Type: FK, DataType: INT, Source: [epji.EPJI.PRACTITIONER_IDENTIFIER.VALUE, silkeborgdata.arc.silkeborgdata_e26_pers.CprNr], Description: "Personen i dim.Personale. Kan skifte, når kontoen flytter til en anden person." }
+    dw_is_deleted:        { DataType: BIT, Description: "1 når rækken er slettet i fhir.Practitioner (fx kontoen er forsvundet fra EPJ, eller SilkeborgData-rækken er et afløst CPR), eller når den ikke længere findes dér. Rækken slettes ikke. Rækken beholder sin person, så opslaget kan falde tilbage på den." }

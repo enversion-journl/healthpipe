@@ -16,3 +16,8 @@ def sanitize_system_for_identifier(identifier_system: str) -> str:
     to embed in a Postgres index name without quoting.
     """
     return re.sub(r"[^A-Za-z0-9]+", "_", identifier_system).strip("_")
+
+
+def generated_unique_index_name(resource_type: str, identifier_system: str) -> str:
+    """Unique index name for a spec without an override; can be longer than 63 characters."""
+    return f"idx_{resource_type.lower()}_{sanitize_system_for_identifier(identifier_system)}_uniq"

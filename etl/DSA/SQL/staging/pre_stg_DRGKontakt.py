@@ -24,7 +24,7 @@ checkpoints, mirroring pre_stg_Vareudlevering_ils.
 """
 
 from core.dfm_config import RunModeConfig
-from core.dfm_manager import DfmManager
+from core.dfm_manager import DfmManager, resolve_min_checkpoint
 from core.resources import MSSQLResource
 from dagster import (
     AssetExecutionContext,
@@ -35,9 +35,7 @@ from dagster import (
 )
 from DSA.SQL.staging.drg_staging_sql import (
     build_borger_coverage_sql,
-    build_delta_scope_sql,
-    build_pre_stg_sql,
-    build_unresolved_borger_scope_sql,
+    build_pre_stg_batch,
     create_borger_cpr_lookup_tables_sql,
 )
 
@@ -84,13 +82,18 @@ def pre_stg_DRGKontakt(
     # ejer der er bagud (fejlet koersel) faar sine raekker gen-staget indtil
     # den indhenter — ellers ville dens medlemmer aldrig blive praesenteret
     # igen, og facten ville pege paa en dimension uden raekke.
-    downstream = (
-        dfm.get_checkpoint("dim", "DRGKontaktEgenskaber"),
-        dfm.get_checkpoint("dim", "DRGKontaktKlassifikation"),
-        dfm.get_checkpoint("fct", "DRGKontakt"),
+    dim_kontakt_checkpoint = dfm.get_checkpoint("dim", "DRGKontakt")
+    dim_klassifikation_checkpoint = dfm.get_checkpoint("dim", "DRGKontaktKlassifikation")
+    fct_checkpoint = dfm.get_checkpoint("fct", "DRGKontakt")
+    context.log.info(
+        "DFM-checkpoints: dim.DRGKontakt=%s, dim.DRGKontaktKlassifikation=%s, fct.DRGKontakt=%s",
+        dim_kontakt_checkpoint,
+        dim_klassifikation_checkpoint,
+        fct_checkpoint,
     )
-    checkpoints = [cp for cp in downstream if cp is not None]
-    checkpoint = min(checkpoints) if checkpoints else None
+    checkpoint = resolve_min_checkpoint(
+        [dim_kontakt_checkpoint, dim_klassifikation_checkpoint, fct_checkpoint]
+    )
     if config.mode == "full_load":
         checkpoint = None
 
@@ -108,14 +111,16 @@ def pre_stg_DRGKontakt(
         with mssql_target_staging.get_connection() as conn:
             cursor = conn.cursor()
             try:
+                # No parameters, so these temp tables live in the session and the
+                # parameterised batch below sees them.
                 cursor.execute(create_borger_cpr_lookup_tables_sql())
-                delta_sql = build_delta_scope_sql(checkpoint)
-                if delta_sql:
-                    cursor.execute(delta_sql)
-                    # Own execute() so a failure is not masked by the batch
-                    # above's row counts (see build_unresolved_borger_scope_sql).
-                    cursor.execute(build_unresolved_borger_scope_sql())
-                cursor.execute(build_pre_stg_sql(checkpoint))
+                if checkpoint is not None:
+                    cursor.execute(build_pre_stg_batch(delta=True), (checkpoint,))
+                else:
+                    cursor.execute(build_pre_stg_batch(delta=False))
+                # ODBC can defer a later error until its result set is read.
+                while cursor.nextset():
+                    pass
                 conn.commit()
 
                 cursor.execute("SELECT COUNT(*) FROM [stg].[pre_DRGKontakt]")

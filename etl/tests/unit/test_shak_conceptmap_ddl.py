@@ -17,6 +17,7 @@ import re
 from pathlib import Path
 
 import pytest
+from tests.utils.ddl_text import read_ddl
 
 pytestmark = pytest.mark.unit
 
@@ -28,10 +29,9 @@ _VIEW_DDL = _DDL_DIR / "views" / "conceptmap" / "01_vw_conceptmap.sql"
 
 
 def _shaktosor_block(path: Path) -> str:
-    text = path.read_text(encoding="utf-8")
     m = re.search(
-        r"CREATE TABLE \[conceptmap\]\.\[SHAKToSOR\] \((.*?)\);",
-        text,
+        r"CREATE TABLE conceptmap\.SHAKToSOR \((.*?)\);",
+        read_ddl(path),
         re.DOTALL,
     )
     assert m, f"SHAKToSOR CREATE TABLE not found in {path.name}"
@@ -40,7 +40,7 @@ def _shaktosor_block(path: Path) -> str:
 
 def _column_line(block: str, column: str) -> str:
     for line in block.splitlines():
-        if f"[{column}]" in line:
+        if re.match(rf"\s*{column}\s", line):
             return line
     raise AssertionError(f"column {column} not found in block")
 
@@ -59,32 +59,31 @@ def test_staging_dw_ek_columns_are_nullable():
 
 def test_staging_pk_is_natural_key():
     block = _shaktosor_block(_STAGING_DDL)
-    assert "PRIMARY KEY CLUSTERED ([source_code], [target_code])" in block
+    assert "PRIMARY KEY CLUSTERED (source_code, target_code)" in block
 
 
 def test_dso_dw_ek_shak_is_notnull_pk():
     block = _shaktosor_block(_DSO_DDL)
     line = _column_line(block, "dw_ek_SHAK")
     assert "NOT NULL" in line, f"DSO SHAKToSOR.dw_ek_SHAK must stay NOT NULL: {line.strip()}"
-    assert "PRIMARY KEY CLUSTERED ([dw_ek_SHAK])" in block
+    assert "PRIMARY KEY CLUSTERED (dw_ek_SHAK)" in block
 
 
 def test_view_keeps_closed_target_rows():
     # ~56% of SHAK codes map to CLOSED SOR entities with no dw_ek_Organisation_target;
     # vw_shak_to_sor must NOT filter on it (only the source key + relationship),
     # otherwise those SHAK codes would be dropped from DSO/FHIR.
-    text = _VIEW_DDL.read_text(encoding="utf-8")
     m = re.search(
-        r"CREATE OR ALTER VIEW \[conceptmap\]\.\[vw_shak_to_sor\] AS(.*?)(?:\nGO\b|\Z)",
-        text,
+        r"CREATE OR ALTER VIEW conceptmap\.vw_shak_to_sor AS(.*?)(?:\nGO\b|\Z)",
+        read_ddl(_VIEW_DDL),
         re.DOTALL,
     )
     assert m, "vw_shak_to_sor not found"
     view = m.group(1)
-    assert "[dw_ek_SHAK] IS NOT NULL" in view
+    assert "dw_ek_SHAK IS NOT NULL" in view
     # The relaxed filter must NOT gate on the target org key (the other *-to-sor
     # views do); otherwise closed-SOR SHAK codes are dropped.
-    assert "[dw_ek_Organisation_target] IS NOT NULL" not in view, (
+    assert "dw_ek_Organisation_target IS NOT NULL" not in view, (
         "vw_shak_to_sor must not filter on dw_ek_Organisation_target "
         "(would drop SHAK codes mapping to closed SOR entities)"
     )
@@ -92,7 +91,7 @@ def test_view_keeps_closed_target_rows():
 
 def test_nullable_migration_exists_and_is_staging_scoped():
     assert _MIGRATION.is_file(), "SHAKToSOR nullability migration is missing"
-    sql = _MIGRATION.read_text(encoding="utf-8")
+    sql = read_ddl(_MIGRATION)
     assert "DB_NAME() LIKE" in sql, "migration must be scoped to the staging DB"
-    assert "ALTER COLUMN [DW_EK_SHAK] INT NULL" in sql
-    assert "ALTER COLUMN [DW_EK_Organisation_Target] INT NULL" in sql
+    assert "ALTER COLUMN DW_EK_SHAK INT NULL" in sql
+    assert "ALTER COLUMN DW_EK_Organisation_Target INT NULL" in sql

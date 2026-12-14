@@ -19,6 +19,7 @@ from core.dfm_config import RunModeConfig
 from core.dfm_manager import DfmManager
 from core.resources import MSSQLResource
 from dagster import AssetExecutionContext, AssetKey, MaterializeResult, asset
+from utils.sql.write_timestamp import WRITE_TIMESTAMP_UTC
 
 
 @asset(
@@ -127,7 +128,7 @@ def dim_Fakturalinje(
                 )
                 context.log.info("Temp table #Fakturalinje_Attributes created")
 
-                merge_sql = """
+                merge_sql = f"""
             MERGE [dim].[Fakturalinje] WITH (TABLOCK) AS tgt
             USING #Fakturalinje_Attributes AS src
             ON tgt.dw_ek_Fakturalinje = src.dw_ek_Fakturalinje
@@ -202,7 +203,7 @@ def dim_Fakturalinje(
                     tgt.faktura_udsteder_gebyr_tillaeg_aarsag = src.faktura_udsteder_gebyr_tillaeg_aarsag,
                     tgt.faktura_udsteder_gebyr_tillaeg_kategori = src.faktura_udsteder_gebyr_tillaeg_kategori,
                     tgt.faktura_udsteder_gebyr_tillaeg_finanskonto = src.faktura_udsteder_gebyr_tillaeg_finanskonto,
-                    tgt.dw_timestamp_update = CAST(SYSDATETIME() AS datetime2(0))
+                    tgt.dw_timestamp_update = {WRITE_TIMESTAMP_UTC}
 
             WHEN NOT MATCHED BY TARGET THEN
                 INSERT (
@@ -241,11 +242,11 @@ def dim_Fakturalinje(
                     src.faktura_udsteder_gebyr_rabat_finanskonto,
                     src.faktura_udsteder_gebyr_tillaeg_aarsag, src.faktura_udsteder_gebyr_tillaeg_kategori,
                     src.faktura_udsteder_gebyr_tillaeg_finanskonto,
-                    CAST(SYSDATETIME() AS datetime2(0)), CAST(SYSDATETIME() AS datetime2(0))
+                    {WRITE_TIMESTAMP_UTC}, {WRITE_TIMESTAMP_UTC}
                 );
         """
 
-                insert_sql = """
+                insert_sql = f"""
             INSERT INTO [dim].[Fakturalinje] WITH (TABLOCK) (
                     dw_ek_Fakturalinje, item_faktura_udsteder_vare_nr, item_faktura_udsteder_vare_navn,
                     faktura_linje_nr, antal_enheder_faktureret_type, item_faktura_udstederens_vare_nr,
@@ -272,7 +273,7 @@ def dim_Fakturalinje(
                     src.item_vare_klassifikation_type, src.item_afgifts_kategori, src.item_afgifts_kategori_procent,
                     src.faktura_udsteder_gebyr_rabat_aarsag, src.faktura_udsteder_gebyr_rabat_kategori, src.faktura_udsteder_gebyr_rabat_finanskonto,
                     src.faktura_udsteder_gebyr_tillaeg_aarsag, src.faktura_udsteder_gebyr_tillaeg_kategori, src.faktura_udsteder_gebyr_tillaeg_finanskonto,
-                    CAST(SYSDATETIME() AS datetime2(0)), CAST(SYSDATETIME() AS datetime2(0))
+                    {WRITE_TIMESTAMP_UTC}, {WRITE_TIMESTAMP_UTC}
             FROM #Fakturalinje_Attributes src;
         """
 

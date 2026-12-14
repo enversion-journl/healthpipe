@@ -16,8 +16,9 @@ from unittest.mock import MagicMock, patch
 import pytest
 from core.archive_merge import execute_archive_merge
 from core.dfm_config import ArchiveMergeConfig, RunModeConfig
+from dqa.config.arc_common import _replay_filter_column
 from DSI.oracle import ifdb_archive
-from DSI.oracle.ifdb_extract import IFDB_EXTRACT_CONFIGS
+from DSI.oracle.ifdb_extract import IFDB_EXTRACT_CONFIGS, build_oracle_where
 
 pytestmark = pytest.mark.unit
 
@@ -34,6 +35,17 @@ _JOIN_DELTA = [
 def test_the_fixture_matches_something():
     """Guard the guard: an empty parametrize list would pass without asserting."""
     assert _JOIN_DELTA
+
+
+@pytest.mark.parametrize("extract", _JOIN_DELTA, ids=lambda c: c.target_table)
+def test_ids_replay_of_a_join_extract_filters_on_an_alias_qualified_key(extract):
+    """A bare key is ambiguous when both joined tables have it (ORA-00918), e.g. OBJECT_ID."""
+    archive = next(a for a in _ARCHIVE_CONFIGS if a.source_table == extract.target_table)
+    column = _replay_filter_column(extract, archive.merge_keys[0])
+    run_config = RunModeConfig(mode="ids", id_filter_column=column, id_filter_values=["1"])
+
+    assert column.endswith(f".{archive.merge_keys[0]}")
+    assert build_oracle_where(run_config, None, extract) == f"{column} IN ('1')"
 
 
 @pytest.mark.parametrize("extract", _JOIN_DELTA, ids=lambda c: c.target_table)

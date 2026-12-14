@@ -124,8 +124,8 @@ def _write_to_ext_table(
                 col_defs.append(f"[{col}] NVARCHAR(100) NULL")
             else:
                 col_defs.append(f"[{col}] NVARCHAR(500) NULL")
-        col_defs.append("[dw_timestamp_insert] DATETIME2(0) NOT NULL DEFAULT GETDATE()")
-        col_defs.append("[dw_timestamp_update] DATETIME2(0) NOT NULL DEFAULT GETDATE()")
+        col_defs.append("[dw_timestamp_insert] DATETIME2(0) NOT NULL DEFAULT SYSUTCDATETIME()")
+        col_defs.append("[dw_timestamp_update] DATETIME2(0) NOT NULL DEFAULT SYSUTCDATETIME()")
 
         cursor.execute(f"CREATE TABLE [ext].[os2mo_org_unit] (\n    {','.join(col_defs)}\n)")
 
