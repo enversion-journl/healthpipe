@@ -56,6 +56,7 @@ from DSA.SQL.staging.udredningsret_kolonner import (
     MARKOER_CLEAN_CODE_TYPE,
 )
 from DSA.SQL.staging.udredningsret_staging_sql import ARC_TABLE, build_stg_fct_markoer_sql
+from utils.sql.write_timestamp import WRITE_TIMESTAMP_UTC
 
 pytestmark = pytest.mark.unit
 
@@ -475,7 +476,7 @@ def test_merge_except_daekker_alle_fact_kolonner_inkl_genoplivning():
     assert "src.[dw_is_deleted]" in sammenligning and "tgt.[dw_is_deleted]" in sammenligning
     assert "tgt.[dw_is_deleted] = src.[dw_is_deleted]" in opdatering
     assert f"ON tgt.[{PK}] = src.[{PK}]" in FCT_MERGE_SQL
-    assert "tgt.[dw_timestamp_update] = CAST(SYSDATETIME() AS datetime2(0))" in FCT_MERGE_SQL
+    assert f"tgt.[dw_timestamp_update] = {WRITE_TIMESTAMP_UTC}" in FCT_MERGE_SQL
 
 
 def test_bulk_insert_skriver_praecis_de_samme_kolonner_som_merge():

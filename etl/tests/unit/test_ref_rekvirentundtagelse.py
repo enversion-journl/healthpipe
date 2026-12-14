@@ -15,7 +15,7 @@ from DSO.load.sync_configs import SHARED_DIMS_REF_CONFIGS
 
 ROOT = Path(__file__).resolve().parents[2]
 MIGRATION = ROOT / "infrastructure" / "ddl" / "migrations" / "20260811_ref_rekvirentundtagelse.sql"
-BASE_DDL = ROOT / "infrastructure" / "ddl" / "tables" / "ref" / "01_tables.sql"
+BASE_DDL = ROOT / "infrastructure" / "ddl" / "tables" / "ref" / "02_staging_and_dso.sql"
 
 
 def _raw_clean_code(sgh: str, rnr: str) -> str:

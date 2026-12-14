@@ -44,6 +44,20 @@ POPULATIONSANSVAR_BY_KOMMUNEKODE: dict[str, str] = {
     "0575": "EGS",
 }
 
+
+def kommunekode_key_sql(column: str) -> str:
+    """The column as a REF_TABLE key: padded to four digits; NULL unless one to four digits."""
+    return (
+        f"CASE WHEN LEN({column}) BETWEEN 1 AND 4 AND {column} NOT LIKE N'%[^0-9]%' "
+        f"THEN RIGHT(N'0000' + {column}, 4) END"
+    )
+
+
+def malformed_kommunekode_sql(column: str) -> str:
+    """True for a present code that ``kommunekode_key_sql`` cannot use."""
+    return f"({column} IS NOT NULL AND {kommunekode_key_sql(column)} IS NULL)"
+
+
 SNAPSHOT_TABLE = "#kommune_to_populationsansvar"
 
 # Collated to the database: tempdb's own collation differs from the DSO database's.

@@ -19,7 +19,7 @@ from DSA.SQL.ref.ils_aendringslog_sql import (
 from DSO.load.sync_configs import SHARED_DIMS_REF_CONFIGS
 
 ROOT = Path(__file__).resolve().parents[2]
-BASE_DDL = ROOT / "infrastructure" / "ddl" / "tables" / "ref" / "01_tables.sql"
+BASE_DDL = ROOT / "infrastructure" / "ddl" / "tables" / "ref" / "02_staging_and_dso.sql"
 
 
 @pytest.mark.unit

@@ -18,8 +18,8 @@ dso_lineage:
 
   Columns:
     dw_ek_Kreditor:  { Type: PK, DataType: INT }
-    clean_code_Kreditor: { DataType: NVARCHAR(255), Source: [sydax.Kreditor.Kreditor.JuridiskEnhed, ils.dbo.lev.se_nr, mysupply.dbo.metadata.LeverandorCVR], Expr: "'CVR_' + juridisk_enhed/cvr (DK-landepræfiks trimmet)" }
-    cvrnr:           { DataType: NVARCHAR(50), Source: [sydax.Kreditor.Kreditor.JuridiskEnhed, ils.dbo.lev.se_nr, ils.dbo.lev.cvr_nr, mysupply.dbo.metadata.LeverandorCVR], Expr: "COALESCE-prioritet SydAX -> ILS (se_nr, ellers cvr_nr) -> MySupply; trimmet råværdi (DK-præfiks IKKE trimmet); 'UNKNOWN' hvis alle mangler" }
+    clean_code_Kreditor: { DataType: NVARCHAR(255), Source: [sydax.Kreditor.Kreditor.JuridiskEnhed, ils.dbo.lev.se_nr, mysupply.dbo.metadata.LeverandorCVR], Expr: "'CVR_' + nummeret uden mellemrum og bindestreger og uden landepræfiks (to bogstaver foran et ciffer, fx DK eller SE); samme rensning i alle tre kilder" }
+    cvrnr:           { DataType: NVARCHAR(50), Source: [sydax.Kreditor.Kreditor.JuridiskEnhed, ils.dbo.lev.se_nr, ils.dbo.lev.cvr_nr, mysupply.dbo.metadata.LeverandorCVR], Expr: "COALESCE-prioritet SydAX -> ILS (se_nr, ellers cvr_nr) -> MySupply; trimmet råværdi fra SydAX og ILS (landepræfiks IKKE fjernet), renset nummer som i clean_code_Kreditor fra MySupply; 'UNKNOWN' hvis alle mangler" }
     kreditornavn:    { DataType: NVARCHAR(255), Source: [sydax.Kreditor.Kreditor.Kreditornavn, ils.dbo.lev.navn, mysupply.dbo.metadata.FirmaNavn], Expr: "COALESCE-prioritet SydAX -> ILS -> MySupply" }
     kreditornavn_sydax:    { DataType: NVARCHAR(255), Source: [sydax.Kreditor.Kreditor.Kreditornavn] }
     kreditornavn_ils:      { DataType: NVARCHAR(255), Source: [ils.dbo.lev.navn] }

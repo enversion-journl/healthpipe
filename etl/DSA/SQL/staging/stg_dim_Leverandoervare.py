@@ -30,6 +30,7 @@ from utils.sql.leverandoervare_ilsvare_sql import (
 )
 from utils.sql.leverandoervare_ilsvare_sql import LVNR_CC as _LVNR_CC
 from utils.sql.tax_id_sql import sql_cvr_cleancode_from_column
+from utils.sql.write_timestamp import WRITE_TIMESTAMP_UTC
 
 
 def _alt_lvnr_dim_branches() -> str:
@@ -178,7 +179,7 @@ def _build_stg_sql(checkpoint: str | None) -> str:
              THEN 1 ELSE 0 END AS BIT) AS dw_source_mysupply,
         CAST(CASE WHEN ip.clean_code_Kreditor IS NOT NULL
              THEN 1 ELSE 0 END AS BIT) AS dw_source_ils,
-        CAST(SYSDATETIME() AS datetime2(0)) AS dw_timestamp_update
+        {WRITE_TIMESTAMP_UTC} AS dw_timestamp_update
     INTO [stg].[dim_Leverandoervare]
     FROM #delta_vare d
     LEFT JOIN #mysupply_delta mys

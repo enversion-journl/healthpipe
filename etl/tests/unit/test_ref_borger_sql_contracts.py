@@ -125,7 +125,6 @@ class TestRefPatientAddressBorgerSQLContract:
         assert (
             "changed_patients_table" in sql
         ), "Must identify changed patient set for patient-scoped delta"
-        assert "SELECT DISTINCT patient_id" in sql
         assert "FROM [fhir].[Patient]" in sql
         assert "FROM [fhir].[Patient_Address]" in sql
         assert "last_updated >" in sql

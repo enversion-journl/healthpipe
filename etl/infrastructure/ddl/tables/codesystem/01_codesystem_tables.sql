@@ -434,7 +434,7 @@ BEGIN
         [alias_display]        NVARCHAR(500)  NOT NULL,
         [alias_type]           NVARCHAR(50)   NOT NULL CONSTRAINT [DF_SFIAlias_alias_type] DEFAULT N'curated_set',
         [description]         NVARCHAR(MAX)  NULL,
-        [active_from]          DATE           NOT NULL CONSTRAINT [DF_SFIAlias_active_from] DEFAULT CAST(GETDATE() AS DATE),
+        [active_from]          DATE           NOT NULL CONSTRAINT [DF_SFIAlias_active_from] DEFAULT CAST(SYSDATETIMEOFFSET() AT TIME ZONE 'Romance Standard Time' AS DATE),
         [active_to]            DATE           NULL,
         [owner]               NVARCHAR(255)  NULL,
         [dw_timestamp_insert] DATETIME2(0)   NOT NULL CONSTRAINT [DF_SFIAlias_dw_timestamp_insert] DEFAULT CAST(SYSUTCDATETIME() AS datetime2(0)),

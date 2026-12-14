@@ -65,18 +65,22 @@ BEGIN
 END
 GO
 
--- Old/new metrics per load — input for a later manual acceptance gate.
+-- Old/new metrics per load; a blocked load's LoadLogId is what an operator approves.
 -- Written by load_healthpipe_ad_to_mssql.py, also when the size guard blocks.
 IF NOT EXISTS (SELECT * FROM sys.objects WHERE object_id = OBJECT_ID(N'[sec].[RBOrganisationLoadLog]') AND type = 'U')
 BEGIN
     CREATE TABLE [sec].[RBOrganisationLoadLog] (
         [LoadLogId] INT IDENTITY(1,1) NOT NULL,
-        [LoadTidspunkt] DATETIME2(7) NOT NULL CONSTRAINT [DF_RBOrganisationLoadLog_LoadTidspunkt] DEFAULT GETDATE(),
+        [LoadTidspunkt] DATETIME2(7) NOT NULL CONSTRAINT [DF_RBOrganisationLoadLog_LoadTidspunkt] DEFAULT SYSUTCDATETIME(),
         [RaekkerGammel] INT NOT NULL,
         [RaekkerNy] INT NOT NULL,
         [BrugereGammel] INT NOT NULL,
         [BrugereNy] INT NOT NULL,
         [SwapUdfoert] BIT NOT NULL,
+        [TildelingerFjernet] INT NULL,
+        [BrugereMistet] INT NULL,
+        [DagsterRunId] NVARCHAR(64) NULL,
+        [GodkendtLoadLogId] INT NULL,
         CONSTRAINT [PK_RBOrganisationLoadLog] PRIMARY KEY CLUSTERED ([LoadLogId])
     );
 END

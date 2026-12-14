@@ -65,7 +65,7 @@ def _seed(cursor):
     )
     cursor.execute(
         "INSERT INTO [fct].[Postering]"
-        "(ref_ledgertrans_id, dw_ek_Postering, dw_ek_Kreditor, dw_ek_Faktura, faktura_nr, dw_haendelsestidspunkt) "
+        "(bk_ref_ledgertrans_id, dw_ek_Postering, dw_ek_Kreditor, dw_ek_Faktura, faktura_nr, dw_haendelsestidspunkt) "
         "VALUES (1001, 201, 7, -1, 'INV1', '2026-03-01'), "
         "       (1002, 202, 7, -1, 'INV1', '2026-04-01')"
     )
@@ -144,7 +144,7 @@ class TestFakturaPosteringBridgeLogic:
                 }, f"newest-postering must be 202 (max create time); got {newest_posterings}"
 
                 # cross-FK applied to fct.Postering. (The reverse link is no longer
-                # stored on fct.Faktura — finding 2.2 — it's exposed via vw_fct.)
+                # stored on fct.Faktura — finding 2.2.)
                 cursor.execute("SELECT DISTINCT dw_ek_Faktura FROM [fct].[Postering]")
                 assert {r[0] for r in cursor.fetchall()} == {101}
             finally:
@@ -186,7 +186,7 @@ class TestFakturaPosteringBridgeLogic:
                 )
                 cursor.execute(
                     "INSERT INTO [fct].[Postering]"
-                    "(ref_ledgertrans_id, dw_ek_Postering, dw_ek_Kreditor, dw_ek_Faktura, faktura_nr, dw_haendelsestidspunkt) "
+                    "(bk_ref_ledgertrans_id, dw_ek_Postering, dw_ek_Kreditor, dw_ek_Faktura, faktura_nr, dw_haendelsestidspunkt) "
                     "VALUES (3001, 301, 7, -1, 'INV1', '2026-03-01')"
                 )
                 conn.commit()

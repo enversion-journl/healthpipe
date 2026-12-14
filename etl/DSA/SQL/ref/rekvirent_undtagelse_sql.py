@@ -21,6 +21,7 @@ with dw_ek_Rekvirent NULL.
 """
 
 from DSA.SQL.common.ils_clean_code_shared import sql_norm_code
+from utils.sql.write_timestamp import WRITE_TIMESTAMP_UTC
 
 REF_TABLE = "[ref].[RekvirentUndtagelse]"
 
@@ -75,7 +76,7 @@ SELECT
     src.navn,
     src.navn_manuelt,
     src.dw_ek_Rekvirent,
-    CAST(SYSDATETIME() AS datetime2(0))
+    {WRITE_TIMESTAMP_UTC}
 FROM (
 {BUILD_SOURCE_SQL}
 ) src;

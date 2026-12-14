@@ -12,8 +12,10 @@ from typing import Any
 
 import dagster as dg
 import oracledb
+from DSA.FHIR.Patient.patient_cpr_contribution import address_extensions
 from DSA.FHIR.Patient.patient_identity import order_rows, row_cpr
 from DSA.FHIR.Patient.patient_ownership import USE_OFFICIAL
+from DSA.FHIR.utils.code_normalization import normalize_municipality_code
 from DSA.FHIR.utils.fhir_utils import fhir_date
 from DSA.FHIR.utils.ifdb.transforms import (
     is_true_flag,
@@ -89,7 +91,7 @@ def transform_fhir_patient_ifdb(
         - Name (given, family)
         - Gender
         - Birth date
-        - Address (street, postal, city, municipality/district)
+        - Address (street, postal, city, municipality code in the dk-core extension)
         - Active/deceased flags (from the CPR person status code, see utils.fhir.cpr_status)
         - General practitioner reference
         - Danish-specific extensions (district codes, address protection)
@@ -218,7 +220,7 @@ def transform_fhir_patient_ifdb(
         street = get_column_value(row, "address_street")
         postal = get_column_value(row, "address_postal")
         city = get_column_value(row, "address_city")
-        municipality = get_column_value(row, "address_municipality")
+        municipality = normalize_municipality_code(get_column_value(row, "address_municipality"))
 
         if any([street, postal, city, municipality]):
             # IFDB has no address history. '1900-01-01' = current address, start unknown.
@@ -226,8 +228,8 @@ def transform_fhir_patient_ifdb(
                 line=[v for v in [street] if v] if street else None,
                 postalCode=str(postal) if postal else None,
                 city=city if city else None,
-                district=str(municipality) if municipality else None,
                 period=Period(start="1900-01-01"),
+                extension=address_extensions(municipality, None, official=False),
             )
 
         # Build birth date

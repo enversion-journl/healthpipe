@@ -196,6 +196,7 @@ BEGIN
         [FakturaTotal_Valuta]                                         NVARCHAR(255)   NULL,
 
         -- DWH audit columns
+        [dw_is_deleted]         BIT            NOT NULL CONSTRAINT [DF_mysupply_statistic_invoice_header_dw_is_deleted] DEFAULT (0),
         [dw_timestamp_insert]   DATETIME2(0)   NOT NULL,
         [dw_timestamp_update]   DATETIME2(0)   NOT NULL,
 

@@ -116,7 +116,7 @@ BEGIN
             [kreditornavn], [bynavn], [valutakode], [dw_timestamp_insert]
         ) VALUES (
             -1, N''UNKNOWN'', ''UNKNOWN'',
-            ''Ukendt kreditor'', ''UNKNOWN'', ''UNK'', CAST(SYSDATETIME() AS DATETIME2)
+            ''Ukendt kreditor'', ''UNKNOWN'', ''UNK'', CAST(SYSUTCDATETIME() AS DATETIME2)
         )
     ');
 END
@@ -146,7 +146,7 @@ BEGIN
         INSERT INTO [dim].[Leverandoervare] (
             [dw_ek_Leverandoervare], [cvr], [varenummer_kreditor], [varenavn], [dw_timestamp_insert]
         ) VALUES (
-            -1, N''UNKNOWN'', ''UNKNOWN'', ''Ukendt vare'', CAST(SYSDATETIME() AS DATETIME2)
+            -1, N''UNKNOWN'', ''UNKNOWN'', ''Ukendt vare'', CAST(SYSUTCDATETIME() AS DATETIME2)
         )
     ');
 END
@@ -161,6 +161,8 @@ GO
 -- alle_maa_benytte (spec 2026-08-31-prisloese-linjer-og-aftalelager): 1 = no
 -- lafthsgh steering (ILS "Benyttes af" blank) = every hospital/warehouse may
 -- buy on the agreement; 0 = steering exists in bridge.AftaleLager.
+-- dim.ILSLeverandoer is an outrigger: dw_ek_ILSLeverandoer is the agreement's
+-- supplier (lnr), and the supplier's CVR is reached through it.
 IF NOT EXISTS (SELECT * FROM sys.objects WHERE object_id = OBJECT_ID(N'[dim].[Aftale]') AND type = 'U')
 BEGIN
     CREATE TABLE [dim].[Aftale](
@@ -168,7 +170,7 @@ BEGIN
         [clean_code_Aftale] NVARCHAR(255) NOT NULL,
         [aftale_nummer] NVARCHAR(100) NULL,
         [leverandoernummer] NVARCHAR(100) NULL,
-        [dw_ek_Kreditor] INT NOT NULL CONSTRAINT [DF_Aftale_dw_ek_Kreditor] DEFAULT -1,
+        [dw_ek_ILSLeverandoer] INT NOT NULL CONSTRAINT [DF_Aftale_dw_ek_ILSLeverandoer] DEFAULT -1,
         [aftale_dato] DATETIME2 NULL,
         [aftale_ansvarlig] NVARCHAR(100) NULL,
         [aftaletype] NVARCHAR(50) NULL,
@@ -179,7 +181,7 @@ BEGIN
         [standard_leveringsdage] INT NULL,
         [dw_ek_Dato_sysdato] INT NOT NULL CONSTRAINT [DF_Aftale_dw_ek_Dato_sysdato] DEFAULT -1,
         [dato_tid_sysdato] DATETIME2 NULL,
-        [bruger] NVARCHAR(100) NULL,
+        [dw_ek_ILSBruger_ajourfoert_af] INT NOT NULL CONSTRAINT [DF_Aftale_dw_ek_ILSBruger_ajourfoert_af] DEFAULT -1,
         -- The source's own active flag on the agreement (dbo.lafth.aktiv), which
         -- can differ from the hoved_start/hoved_slut window.
         [aktiv] BIT NULL,
@@ -214,7 +216,7 @@ BEGIN
         INSERT INTO [dim].[Aftale] (
             [dw_ek_Aftale], [clean_code_Aftale], [aftale_nummer], [dw_timestamp_insert]
         ) VALUES (
-            -1, N''UNKNOWN'', N''UNKNOWN'', CAST(SYSDATETIME() AS DATETIME2)
+            -1, N''UNKNOWN'', N''UNKNOWN'', CAST(SYSUTCDATETIME() AS DATETIME2)
         )
     ');
 END
@@ -248,10 +250,10 @@ BEGIN
         [standard_leveringsdage] INT NULL,
         [dw_ek_Dato_oprettet] INT NOT NULL CONSTRAINT [DF_ILSLeverandoer_dw_ek_Dato_oprettet] DEFAULT -1,
         [dato_tid_oprettet] DATETIME2 NULL,
-        [opr_bruger] NVARCHAR(50) NULL,
+        [dw_ek_ILSBruger_oprettet_af] INT NOT NULL CONSTRAINT [DF_ILSLeverandoer_dw_ek_ILSBruger_oprettet_af] DEFAULT -1,
         [dw_ek_Dato_ajourfoert] INT NOT NULL CONSTRAINT [DF_ILSLeverandoer_dw_ek_Dato_ajourfoert] DEFAULT -1,
         [dato_tid_ajourfoert] DATETIME2 NULL,
-        [ajourfoert_bruger] NVARCHAR(50) NULL,
+        [dw_ek_ILSBruger_ajourfoert_af] INT NOT NULL CONSTRAINT [DF_ILSLeverandoer_dw_ek_ILSBruger_ajourfoert_af] DEFAULT -1,
         [dw_timestamp_insert] DATETIME2 NOT NULL CONSTRAINT [DF_ILSLeverandoer_dw_timestamp_insert] DEFAULT SYSUTCDATETIME(),
         [dw_timestamp_update] DATETIME2 NOT NULL CONSTRAINT [DF_ILSLeverandoer_dw_timestamp_update] DEFAULT SYSUTCDATETIME(),
         CONSTRAINT [PK_Dim_ILSLeverandoer] PRIMARY KEY CLUSTERED ([dw_ek_ILSLeverandoer] ASC)
@@ -276,7 +278,7 @@ BEGIN
         INSERT INTO [dim].[ILSLeverandoer] (
             [dw_ek_ILSLeverandoer], [clean_code_ILSLeverandoer], [leverandoernummer], [dw_timestamp_insert]
         ) VALUES (
-            -1, N''UNKNOWN'', N''UNKNOWN'', CAST(SYSDATETIME() AS DATETIME2)
+            -1, N''UNKNOWN'', N''UNKNOWN'', CAST(SYSUTCDATETIME() AS DATETIME2)
         )
     ');
 END
@@ -390,7 +392,7 @@ BEGIN
             [leverandoer_cvr], [adresse], [bynavn], [postnummer], [dw_timestamp_insert]
         ) VALUES (
             -1, N''UNKNOWN'', N''UNKNOWN'', N''UNKNOWN'',
-            N''UNKNOWN'', N''UNKNOWN'', N''UNKNOWN'', N''UNKNOWN'', CAST(SYSDATETIME() AS DATETIME2)
+            N''UNKNOWN'', N''UNKNOWN'', N''UNKNOWN'', N''UNKNOWN'', CAST(SYSUTCDATETIME() AS DATETIME2)
         )
     ');
 END
@@ -447,7 +449,7 @@ BEGIN
         INSERT INTO [dim].[Fakturalinje] (
             [dw_ek_Fakturalinje], [item_faktura_udsteder_vare_nr], [item_faktura_udsteder_vare_navn], [dw_timestamp_insert]
         ) VALUES (
-            -1, N''UNKNOWN'', N''UNKNOWN'', CAST(SYSDATETIME() AS DATETIME2)
+            -1, N''UNKNOWN'', N''UNKNOWN'', CAST(SYSUTCDATETIME() AS DATETIME2)
         )
     ');
 END
@@ -458,7 +460,6 @@ IF NOT EXISTS (SELECT * FROM sys.objects WHERE object_id = OBJECT_ID(N'[dim].[Po
 BEGIN
     CREATE TABLE [dim].[Postering](
         [dw_ek_Postering] INT NOT NULL,
-        [ref_ledgertrans_id] BIGINT NULL,
         [bk_ref_ledgertrans_id] BIGINT NULL,
         [ref_vend_trans_id] BIGINT NULL,
         [dokument_id] BIGINT NULL,
@@ -483,7 +484,7 @@ BEGIN
     INSERT INTO [dim].[Postering] (
         [dw_ek_Postering], [dw_timestamp_insert]
     ) VALUES (
-        -1, CAST(SYSDATETIME() AS DATETIME2)
+        -1, CAST(SYSUTCDATETIME() AS DATETIME2)
     );
 END
 GO
@@ -495,7 +496,7 @@ BEGIN
         INSERT INTO [dim].[Postering] (
             [dw_ek_Postering], [dw_timestamp_insert], [dw_timestamp_update]
         ) VALUES (
-            -1, CAST(SYSDATETIME() AS DATETIME2), CAST(SYSDATETIME() AS DATETIME2)
+            -1, CAST(SYSUTCDATETIME() AS DATETIME2), CAST(SYSUTCDATETIME() AS DATETIME2)
         )
     ');
 END
@@ -504,7 +505,8 @@ GO
 -- dim.Vareudlevering
 -- Source: ILS dbo.rvish -- revision/foelgeseddel header for delivery lines
 -- Transaction dimension: dw_ek_Vareudlevering is the shared PK with
--- fct.Vareudlevering, resolved from map.Vareudlevering.
+-- fct.Vareudlevering, resolved from map.Vareudlevering. The updating user and the
+-- update date sit on fct.Vareudlevering, not here.
 IF NOT EXISTS (SELECT * FROM sys.objects WHERE object_id = OBJECT_ID(N'[dim].[Vareudlevering]') AND type = 'U')
 BEGIN
     CREATE TABLE [dim].[Vareudlevering](
@@ -525,7 +527,6 @@ BEGIN
         [projektnummer] NVARCHAR(100) NULL,
         [projektnavn] NVARCHAR(80) NULL,
         [kontonummer_kode] NVARCHAR(100) NULL,
-        [bruger] NVARCHAR(100) NULL,
         [bk_prrowid] NVARCHAR(100) NULL,
         [referencenummer] NVARCHAR(100) NULL,
         [referencelinje] NVARCHAR(100) NULL,
@@ -561,7 +562,7 @@ BEGIN
         INSERT INTO [dim].[Vareudlevering] (
             [dw_ek_Vareudlevering], [clean_code_Vareudlevering], [dw_timestamp_insert], [dw_timestamp_update]
         ) VALUES (
-            -1, N''UNKNOWN'', CAST(SYSDATETIME() AS DATETIME2), CAST(SYSDATETIME() AS DATETIME2)
+            -1, N''UNKNOWN'', CAST(SYSUTCDATETIME() AS DATETIME2), CAST(SYSUTCDATETIME() AS DATETIME2)
         )
     ');
 END
@@ -570,11 +571,8 @@ GO
 -- dim.Ordre
 -- Source: ILS dbo.ordh -- order headers. Grain: one row per (sgh, lgr, ordre).
 -- Transaction dimension: dw_ek_Ordre is the shared PK with fct.Ordre, resolved
--- from map.Ordre. Freight and fee sit on fct.Ordre, not here.
--- dim.ILSBruger is an outrigger: dw_ek_ILSBruger_oprettet_af is the user that
--- ordh.bd_oprid names, matched on bruger_id and, when no user has that bruger_id,
--- on the initials (older orders); -1 when it names no ILS user.
--- ilsbruger_match_kilde records which match was used.
+-- from map.Ordre. Freight, fee, the creating and updating users and the update date
+-- sit on fct.Ordre, not here.
 -- adr1-adr5 (alternative delivery address, can name a home patient) are left out.
 IF NOT EXISTS (SELECT * FROM sys.objects WHERE object_id = OBJECT_ID(N'[dim].[Ordre]') AND type = 'U')
 BEGIN
@@ -588,14 +586,8 @@ BEGIN
         [leverandoernummer] NVARCHAR(20) NULL,
         [ordredato] DATE NULL,
         [ordrestatus] NVARCHAR(4) NULL,
-        [ordre_oprettet_af] NVARCHAR(20) NULL,
-        [dw_ek_ILSBruger_oprettet_af] INT NOT NULL CONSTRAINT [DF_Ordre_dw_ek_ILSBruger_oprettet_af] DEFAULT -1,
-        [ilsbruger_match_kilde] NVARCHAR(10) NULL,
-        [dw_ek_Dato_ajourfoert] INT NOT NULL CONSTRAINT [DF_Ordre_dw_ek_Dato_ajourfoert] DEFAULT -1,
-        [dato_tid_ajourfoert] DATETIME2 NULL,
-        [ajourfoert_bruger] NVARCHAR(6) NULL,
-        [dw_timestamp_insert] DATETIME2 NOT NULL CONSTRAINT [DF_Ordre_dw_timestamp_insert] DEFAULT SYSDATETIME(),
-        [dw_timestamp_update] DATETIME2 NOT NULL CONSTRAINT [DF_Ordre_dw_timestamp_update] DEFAULT SYSDATETIME(),
+        [dw_timestamp_insert] DATETIME2 NOT NULL CONSTRAINT [DF_Ordre_dw_timestamp_insert] DEFAULT SYSUTCDATETIME(),
+        [dw_timestamp_update] DATETIME2 NOT NULL CONSTRAINT [DF_Ordre_dw_timestamp_update] DEFAULT SYSUTCDATETIME(),
         CONSTRAINT [PK_Dim_Ordre] PRIMARY KEY CLUSTERED ([dw_ek_Ordre] ASC)
     ) ON [PRIMARY];
 
@@ -612,7 +604,48 @@ BEGIN
         INSERT INTO [dim].[Ordre] (
             [dw_ek_Ordre], [clean_code_Ordre], [dw_timestamp_insert], [dw_timestamp_update]
         ) VALUES (
-            -1, N''UNKNOWN'', CAST(SYSDATETIME() AS DATETIME2), CAST(SYSDATETIME() AS DATETIME2)
+            -1, N''UNKNOWN'', CAST(SYSUTCDATETIME() AS DATETIME2), CAST(SYSUTCDATETIME() AS DATETIME2)
+        )
+    ');
+END
+GO
+
+-- dim.Varemodtagelse
+-- Source: ILS dbo.ordvlev -- goods-receipt lines. Grain: one row per receipt line
+-- (prrowid). Transaction dimension: dw_ek_Varemodtagelse is the shared PK with
+-- fct.Varemodtagelse, resolved from map.Varemodtagelse. The quantities and dates sit
+-- on the fact. fakturanummer is partly free text and is stored as ILS holds it.
+IF NOT EXISTS (SELECT * FROM sys.objects WHERE object_id = OBJECT_ID(N'[dim].[Varemodtagelse]') AND type = 'U')
+BEGIN
+    CREATE TABLE [dim].[Varemodtagelse](
+        [dw_ek_Varemodtagelse] INT NOT NULL,
+        [clean_code_Varemodtagelse] NVARCHAR(100) NOT NULL,
+        [bk_prrowid] NVARCHAR(100) NULL,
+        [lokation] NVARCHAR(16) NULL,
+        [fakturanummer] NVARCHAR(30) NULL,
+        [batchnummer] NVARCHAR(24) NULL,
+        [lotnummer] NVARCHAR(24) NULL,
+        [beholder] NVARCHAR(40) NULL,
+        [modtageenhed] NVARCHAR(40) NULL,
+        [udleveringsenhed] NVARCHAR(40) NULL,
+        [sw_erstat] BIT NULL,
+        [wms_sendt] NVARCHAR(16) NULL,
+        [delleverancenummer] INT NULL,
+        [dw_timestamp_insert] DATETIME2 NOT NULL CONSTRAINT [DF_Varemodtagelse_dw_timestamp_insert] DEFAULT SYSUTCDATETIME(),
+        [dw_timestamp_update] DATETIME2 NOT NULL CONSTRAINT [DF_Varemodtagelse_dw_timestamp_update] DEFAULT SYSUTCDATETIME(),
+        CONSTRAINT [PK_Dim_Varemodtagelse] PRIMARY KEY CLUSTERED ([dw_ek_Varemodtagelse] ASC)
+    ) ON [PRIMARY];
+END
+GO
+
+-- Insert UNKNOWN row if not exists - dynamic SQL avoids compile-time column resolution
+IF NOT EXISTS (SELECT 1 FROM [dim].[Varemodtagelse] WHERE [dw_ek_Varemodtagelse] = -1)
+BEGIN
+    EXEC('
+        INSERT INTO [dim].[Varemodtagelse] (
+            [dw_ek_Varemodtagelse], [clean_code_Varemodtagelse], [dw_timestamp_insert], [dw_timestamp_update]
+        ) VALUES (
+            -1, N''UNKNOWN'', CAST(SYSUTCDATETIME() AS DATETIME2), CAST(SYSUTCDATETIME() AS DATETIME2)
         )
     ');
 END
@@ -690,7 +723,7 @@ BEGIN
         VALUES (
             -1, ''UNKNOWN'', ''Unknown Lager'', 0, ''unknown'',
             -1, -1,
-            SYSDATETIME(), SYSDATETIME()
+            SYSUTCDATETIME(), SYSUTCDATETIME()
         )
     ');
 END
@@ -718,7 +751,7 @@ BEGIN
         [sor_relationship] [varchar](50),
         -- Address and contact details from dbo.rekv, plus bynavn from dbo.postdi.
         -- Only populated for leaf rows (entity_type = 'rekvirent').
-        -- adresse/adresse2/kontaktperson are masked for rtyp HP/OHP in vw_dim.Rekvirent.
+        -- adresse/adresse2/kontaktperson are PII for rtyp HP/OHP; the datamart masks them.
         -- The source columns are listed in data_lineage/dim/dim_rekvirent.yml.
         [alternativt_rekvirentnummer] [nvarchar](16),
         [adresse] [nvarchar](80),
@@ -764,7 +797,7 @@ BEGIN
         VALUES (
             -1, ''UNKNOWN'', ''Unknown Rekvirent'', 0, ''unknown'',
             -1, -1, 0,
-            SYSDATETIME(), SYSDATETIME()
+            SYSUTCDATETIME(), SYSUTCDATETIME()
         )
     ');
 END
@@ -776,7 +809,6 @@ BEGIN
     CREATE TABLE [dim].[LagerbeholdningEgenskaber] (
         [dw_ek_LagerbeholdningEgenskaber] INT NOT NULL,
         [clean_code_LagerbeholdningEgenskaber] NVARCHAR(500) NULL,
-        [lnr] NVARCHAR(32) NULL,
         [lgrlok] NVARCHAR(32) NULL,
         [udlevenh] NVARCHAR(80) NULL,
         [sw_erstat] BIT NULL,
@@ -807,7 +839,7 @@ BEGIN
         [dw_timestamp_insert], [dw_timestamp_update]
     ) VALUES (
         -1, N'UNKNOWN',
-        GETDATE(), GETDATE()
+        SYSUTCDATETIME(), SYSUTCDATETIME()
     );
     PRINT 'Inserted UNKNOWN sentinel for dim.LagerbeholdningEgenskaber (DW_EK = -1)';
 END
@@ -819,7 +851,6 @@ BEGIN
     CREATE TABLE [dim].[AfdelingLagerbeholdningEgenskaber] (
         [dw_ek_AfdelingLagerbeholdningEgenskaber] INT NOT NULL,
         [clean_code_AfdelingLagerbeholdningEgenskaber] NVARCHAR(500) NULL,
-        [lnr] NVARCHAR(32) NULL,
         [brik] INT NULL,
         [dw_timestamp_insert] DATETIME2 NOT NULL CONSTRAINT [DF_AfdelingLagerbeholdningEgenskaber_dw_timestamp_insert] DEFAULT SYSUTCDATETIME(),
         [dw_timestamp_update] DATETIME2 NOT NULL CONSTRAINT [DF_AfdelingLagerbeholdningEgenskaber_dw_timestamp_update] DEFAULT SYSUTCDATETIME(),
@@ -847,53 +878,53 @@ BEGIN
         [dw_timestamp_insert], [dw_timestamp_update]
     ) VALUES (
         -1, N'UNKNOWN',
-        GETDATE(), GETDATE()
+        SYSUTCDATETIME(), SYSUTCDATETIME()
     );
     PRINT 'Inserted UNKNOWN sentinel for dim.AfdelingLagerbeholdningEgenskaber (DW_EK = -1)';
 END
 GO
 
--- dim.ean
--- ean dimension with ean number and name from NemHandelsregisteret
+-- dim.EAN
+-- EAN dimension with ean number and name from NemHandelsregisteret
 -- Flat structure (no hierarchy, no parent)
 -- Type 1 SCD (update in place)
 -- Rows driven by MySupply invoice data, enriched with NemHandelsregisteret
 IF NOT EXISTS (
     SELECT * FROM sys.objects
-    WHERE object_id = OBJECT_ID(N'[dim].[ean]') AND type = 'U'
+    WHERE object_id = OBJECT_ID(N'[dim].[EAN]') AND type = 'U'
 )
 BEGIN
-    CREATE TABLE [dim].[ean](
+    CREATE TABLE [dim].[EAN](
         [dw_ek_EAN] [int] PRIMARY KEY,
         [ean] [nvarchar](50) NOT NULL,
         [navn_nemhandelsregister] [nvarchar](512),
-        [dw_timestamp_insert] [datetime2](7) NOT NULL CONSTRAINT [DF_ean_dw_timestamp_insert] DEFAULT GETUTCDATE(),
-        [dw_timestamp_update] [datetime2](7) NOT NULL CONSTRAINT [DF_ean_dw_timestamp_update] DEFAULT GETUTCDATE()
+        [dw_timestamp_insert] [datetime2](7) NOT NULL CONSTRAINT [DF_EAN_dw_timestamp_insert] DEFAULT GETUTCDATE(),
+        [dw_timestamp_update] [datetime2](7) NOT NULL CONSTRAINT [DF_EAN_dw_timestamp_update] DEFAULT GETUTCDATE()
     ) ON [PRIMARY];
 END
 GO
 
-IF NOT EXISTS (SELECT 1 FROM sys.indexes WHERE object_id = OBJECT_ID(N'[dim].[ean]') AND name = 'IX_dim_ean_ean')
-   AND EXISTS (SELECT 1 FROM sys.objects WHERE object_id = OBJECT_ID(N'[dim].[ean]') AND type = 'U')
+IF NOT EXISTS (SELECT 1 FROM sys.indexes WHERE object_id = OBJECT_ID(N'[dim].[EAN]') AND name = 'IX_dim_EAN_ean')
+   AND EXISTS (SELECT 1 FROM sys.objects WHERE object_id = OBJECT_ID(N'[dim].[EAN]') AND type = 'U')
 BEGIN
-    CREATE INDEX IX_dim_ean_ean ON [dim].[ean]([ean]);
+    CREATE INDEX IX_dim_EAN_ean ON [dim].[EAN]([ean]);
 END
 GO
 
--- Sentinel row for "Unknown ean" (DW_EK = -1)
+-- Sentinel row for "Unknown EAN" (DW_EK = -1)
 -- Dynamic SQL avoids compile-time column resolution when table pre-dates new columns
 IF NOT EXISTS (
-    SELECT 1 FROM [dim].[ean] WHERE dw_ek_EAN = -1
+    SELECT 1 FROM [dim].[EAN] WHERE dw_ek_EAN = -1
 )
 BEGIN
     EXEC('
-        INSERT INTO [dim].[ean] (
+        INSERT INTO [dim].[EAN] (
             dw_ek_EAN, ean,
             dw_timestamp_insert, dw_timestamp_update
         )
         VALUES (
             -1, ''UNKNOWN'',
-            GETDATE(), GETDATE()
+            SYSUTCDATETIME(), SYSUTCDATETIME()
         )
     ');
 END
@@ -929,8 +960,7 @@ CREATE TABLE [dim].[ILSVare] (
     [faelles_varenummer]     NVARCHAR(100)  NULL,
     [ean_varenummer]        NVARCHAR(100)  NULL,
     [billede]               NVARCHAR(104)  NULL,
-    [opr_bruger]             NVARCHAR(50)   NULL,
-    [opr_bruger_navn]        NVARCHAR(255)  NULL,
+    [dw_ek_ILSBruger_oprettet_af] INT         NOT NULL CONSTRAINT [DF_ILSVare_dw_ek_ILSBruger_oprettet_af] DEFAULT -1,
     [weblink]               NVARCHAR(140)  NULL,
     [maa_ikke_lukkes]         NVARCHAR(50)   NULL,
     [hygiejne]              NVARCHAR(50)   NULL,
@@ -980,14 +1010,15 @@ BEGIN
         INSERT INTO [dim].[ILSVare] (
             [dw_ek_ILSVare], [clean_code_ILSVare], [varenummer], [varenavn], [dw_timestamp_insert]
         ) VALUES (
-            -1, N''UNKNOWN'', ''UNKNOWN'', ''Ukendt ILS-vare'', CAST(SYSDATETIME() AS DATETIME2)
+            -1, N''UNKNOWN'', ''UNKNOWN'', ''Ukendt ILS-vare'', CAST(SYSUTCDATETIME() AS DATETIME2)
         )
     ');
 END
 GO
 
 -- dim.ILSBruger
--- ILS users from zz_oper, one row per initials.
+-- ILS users from zz_oper, one row per initials, plus derived users (er_udledt = 1):
+-- user values on ILS transactions that match no zz_oper user.
 IF NOT EXISTS (
     SELECT * FROM sys.objects
     WHERE object_id = OBJECT_ID(N'[dim].[ILSBruger]') AND type = 'U'
@@ -1003,6 +1034,7 @@ CREATE TABLE [dim].[ILSBruger] (
     [primaer_sygehus]       NVARCHAR(16)   NULL,
     [primaer_sygehus_navn]  NVARCHAR(80)   NULL,
     [source_table]          NVARCHAR(100)  NULL,
+    [er_udledt]             BIT            NOT NULL CONSTRAINT [DF_ILSBruger_er_udledt] DEFAULT 0,
     [dw_timestamp_insert]   DATETIME2      NOT NULL CONSTRAINT [DF_ILSBruger_dw_timestamp_insert] DEFAULT SYSUTCDATETIME(),
     [dw_timestamp_update]   DATETIME2      NOT NULL CONSTRAINT [DF_ILSBruger_dw_timestamp_update] DEFAULT SYSUTCDATETIME(),
     CONSTRAINT [PK_Dim_ILSBruger] PRIMARY KEY CLUSTERED ([dw_ek_ILSBruger] ASC)
@@ -1043,7 +1075,7 @@ BEGIN
             [source_table], [dw_timestamp_insert], [dw_timestamp_update]
         ) VALUES (
             -1, N''UNKNOWN'', N''UKENDT'', N''Ukendt ILS-bruger'',
-            N''ils_zz_oper'', CAST(SYSDATETIME() AS DATETIME2), CAST(SYSDATETIME() AS DATETIME2)
+            N''ils_zz_oper'', CAST(SYSUTCDATETIME() AS DATETIME2), CAST(SYSUTCDATETIME() AS DATETIME2)
         )
     ');
 END
@@ -1084,7 +1116,7 @@ IF NOT EXISTS (SELECT 1 FROM [dim].[Finanskladde] WHERE [dw_ek_Finanskladde] = -
         N'UNKNOWN',
         N'UNKNOWN', N'UNKNOWN', N'UNKNOWN',
         N'UNKNOWN', N'UNKNOWN',
-        CAST(SYSDATETIME() AS DATETIME2), CAST(SYSDATETIME() AS DATETIME2)
+        CAST(SYSUTCDATETIME() AS DATETIME2), CAST(SYSUTCDATETIME() AS DATETIME2)
     );
 GO
 
@@ -1119,7 +1151,7 @@ IF NOT EXISTS (SELECT 1 FROM [dim].[Finanskladdelinje] WHERE [dw_ek_Finanskladde
         N'UNKNOWN',
         N'UNKNOWN', N'UNKNOWN',
         N'UNKNOWN', N'UNKNOWN',
-        CAST(SYSDATETIME() AS DATETIME2), CAST(SYSDATETIME() AS DATETIME2)
+        CAST(SYSUTCDATETIME() AS DATETIME2), CAST(SYSUTCDATETIME() AS DATETIME2)
     );
 GO
 
@@ -1164,7 +1196,7 @@ BEGIN
             -1, N''UNKNOWN'', N''UNKNOWN'',
             N''Ukendt budgetmodel'',
             N''UNKNOWN'', N''UNKNOWN'',
-            CAST(SYSDATETIME() AS DATETIME2)
+            CAST(SYSUTCDATETIME() AS DATETIME2)
         )
     ');
 END
@@ -1206,7 +1238,7 @@ BEGIN
             [dw_source_ils], [dw_source_kmd], [dw_timestamp_insert]
         ) VALUES (
             -1, N''UNKNOWN'',
-            0, 0, SYSDATETIME()
+            0, 0, SYSUTCDATETIME()
         )
     ');
 END
@@ -1230,7 +1262,47 @@ BEGIN
         [parent_code] [varchar](120),
         [active] [bit] CONSTRAINT [DF_Okosted_active] DEFAULT 1,
         [dw_timestamp_insert] [datetime2](7) NOT NULL CONSTRAINT [DF_Okosted_dw_timestamp_insert] DEFAULT GETUTCDATE(),
-        [dw_timestamp_update] [datetime2](7) NOT NULL CONSTRAINT [DF_Okosted_dw_timestamp_update] DEFAULT GETUTCDATE()
+        [dw_timestamp_update] [datetime2](7) NOT NULL CONSTRAINT [DF_Okosted_dw_timestamp_update] DEFAULT GETUTCDATE(),
+        [kode_niveau1] [varchar](100) NULL,
+        [navn_niveau1] [nvarchar](500) NULL,
+        [kode_niveau2] [varchar](100) NULL,
+        [navn_niveau2] [nvarchar](500) NULL,
+        [kode_niveau3] [varchar](100) NULL,
+        [navn_niveau3] [nvarchar](500) NULL,
+        [kode_niveau4] [varchar](100) NULL,
+        [navn_niveau4] [nvarchar](500) NULL,
+        [kode_niveau5] [varchar](100) NULL,
+        [navn_niveau5] [nvarchar](500) NULL,
+        [kode_niveau6] [varchar](100) NULL,
+        [navn_niveau6] [nvarchar](500) NULL,
+        [kode_niveau7] [varchar](100) NULL,
+        [navn_niveau7] [nvarchar](500) NULL,
+        [kode_niveau8] [varchar](100) NULL,
+        [navn_niveau8] [nvarchar](500) NULL,
+        [kode_niveau9] [varchar](100) NULL,
+        [navn_niveau9] [nvarchar](500) NULL,
+        [kode_niveau10] [varchar](100) NULL,
+        [navn_niveau10] [nvarchar](500) NULL,
+        [kode_niveau11] [varchar](100) NULL,
+        [navn_niveau11] [nvarchar](500) NULL,
+        [kode_niveau12] [varchar](100) NULL,
+        [navn_niveau12] [nvarchar](500) NULL,
+        [kode_niveau13] [varchar](100) NULL,
+        [navn_niveau13] [nvarchar](500) NULL,
+        [kode_niveau14] [varchar](100) NULL,
+        [navn_niveau14] [nvarchar](500) NULL,
+        [kode_niveau15] [varchar](100) NULL,
+        [navn_niveau15] [nvarchar](500) NULL,
+        [kode_niveau16] [varchar](100) NULL,
+        [navn_niveau16] [nvarchar](500) NULL,
+        [kode_niveau17] [varchar](100) NULL,
+        [navn_niveau17] [nvarchar](500) NULL,
+        [kode_niveau18] [varchar](100) NULL,
+        [navn_niveau18] [nvarchar](500) NULL,
+        [kode_niveau19] [varchar](100) NULL,
+        [navn_niveau19] [nvarchar](500) NULL,
+        [kode_niveau20] [varchar](100) NULL,
+        [navn_niveau20] [nvarchar](500) NULL
     ) ON [PRIMARY];
 
     CREATE INDEX IX_dim_Okosted_code_okosted
@@ -1254,7 +1326,7 @@ BEGIN
         VALUES (
             -1, ''UNKNOWN'', ''Unknown Okosted'', NULL,
             NULL, NULL, 1,
-            GETDATE(), GETDATE()
+            SYSUTCDATETIME(), SYSUTCDATETIME()
         )
     ');
 END
@@ -1277,7 +1349,15 @@ BEGIN
         [parent_code] [varchar](50),
         [active] [bit] CONSTRAINT [DF_SHAK_active] DEFAULT 1,
         [dw_timestamp_insert] [datetime2](7) NOT NULL CONSTRAINT [DF_SHAK_dw_timestamp_insert] DEFAULT GETUTCDATE(),
-        [dw_timestamp_update] [datetime2](7) NOT NULL CONSTRAINT [DF_SHAK_dw_timestamp_update] DEFAULT GETUTCDATE()
+        [dw_timestamp_update] [datetime2](7) NOT NULL CONSTRAINT [DF_SHAK_dw_timestamp_update] DEFAULT GETUTCDATE(),
+        [kode_niveau1] [varchar](50) NULL,
+        [navn_niveau1] [nvarchar](500) NULL,
+        [kode_niveau2] [varchar](50) NULL,
+        [navn_niveau2] [nvarchar](500) NULL,
+        [kode_niveau3] [varchar](50) NULL,
+        [navn_niveau3] [nvarchar](500) NULL,
+        [kode_niveau4] [varchar](50) NULL,
+        [navn_niveau4] [nvarchar](500) NULL
     ) ON [PRIMARY];
 
     CREATE INDEX IX_dim_SHAK_code_shak
@@ -1301,7 +1381,7 @@ BEGIN
         VALUES (
             -1, ''UNKNOWN'', ''Unknown SHAK'', NULL,
             NULL, NULL, 1,
-            GETDATE(), GETDATE()
+            SYSUTCDATETIME(), SYSUTCDATETIME()
         )
     ');
 END
@@ -1323,7 +1403,17 @@ BEGIN
         [parent_code] [varchar](50),
         [active] [bit] CONSTRAINT [DF_SHAKAlike_active] DEFAULT 1,
         [dw_timestamp_insert] [datetime2](7) NOT NULL CONSTRAINT [DF_SHAKAlike_dw_timestamp_insert] DEFAULT GETUTCDATE(),
-        [dw_timestamp_update] [datetime2](7) NOT NULL CONSTRAINT [DF_SHAKAlike_dw_timestamp_update] DEFAULT GETUTCDATE()
+        [dw_timestamp_update] [datetime2](7) NOT NULL CONSTRAINT [DF_SHAKAlike_dw_timestamp_update] DEFAULT GETUTCDATE(),
+        [kode_niveau1] [varchar](50) NULL,
+        [navn_niveau1] [nvarchar](500) NULL,
+        [kode_niveau2] [varchar](50) NULL,
+        [navn_niveau2] [nvarchar](500) NULL,
+        [kode_niveau3] [varchar](50) NULL,
+        [navn_niveau3] [nvarchar](500) NULL,
+        [kode_niveau4] [varchar](50) NULL,
+        [navn_niveau4] [nvarchar](500) NULL,
+        [kode_niveau5] [varchar](50) NULL,
+        [navn_niveau5] [nvarchar](500) NULL
     ) ON [PRIMARY];
 
     CREATE INDEX IX_dim_SHAKAlike_code_shakalike
@@ -1346,7 +1436,7 @@ BEGIN
         VALUES (
             -1, ''UNKNOWN'', ''Unknown SHAK-a-like'', NULL,
             NULL, NULL, 1,
-            GETDATE(), GETDATE()
+            SYSUTCDATETIME(), SYSUTCDATETIME()
         )
     ');
 END
@@ -1447,10 +1537,10 @@ BEGIN
 END
 GO
 
-IF EXISTS (SELECT * FROM sys.objects WHERE object_id = OBJECT_ID(N'[dim].[ean]') AND type = 'U')
-   AND EXISTS (SELECT 1 FROM [dim].[ean] WHERE [dw_ek_EAN] IS NULL)
+IF EXISTS (SELECT * FROM sys.objects WHERE object_id = OBJECT_ID(N'[dim].[EAN]') AND type = 'U')
+   AND EXISTS (SELECT 1 FROM [dim].[EAN] WHERE [dw_ek_EAN] IS NULL)
 BEGIN
-    THROW 50000, 'Null dw_ek_EAN found in dim.ean', 1;
+    THROW 50000, 'Null dw_ek_EAN found in dim.EAN', 1;
 END
 GO
 

@@ -38,14 +38,14 @@ def test_an_active_run_gives_skip_without_reading_the_backlog(monkeypatch):
 
 def test_no_waiting_delivery_gives_skip(monkeypatch):
     monkeypatch.setattr(modul, "sidst_indlaeste_leverance", lambda mssql: ("20260915", False))
-    monkeypatch.setattr(modul, "naeste_leverance", lambda rod, sidst: None)
+    monkeypatch.setattr(modul, "naeste_leverance", lambda *_: None)
     result = modul.evaluate(_context(), job_name="cpr_ingest_job", mssql=object(), share=_SHARE)
     assert isinstance(result, dg.SkipReason) and "20260915" in result.skip_message
 
 
 def test_waiting_delivery_orders_exactly_one_run_keyed_by_file_name(monkeypatch):
     monkeypatch.setattr(modul, "sidst_indlaeste_leverance", lambda mssql: ("20260915", False))
-    monkeypatch.setattr(modul, "naeste_leverance", lambda rod, sidst: "/tmp/share/d260916.l208109")
+    monkeypatch.setattr(modul, "naeste_leverance", lambda *_: "/tmp/share/d260916.l208109")
     result = modul.evaluate(
         _context(), job_name="cpr_ingest_job_feature_x", mssql=object(), share=_SHARE
     )

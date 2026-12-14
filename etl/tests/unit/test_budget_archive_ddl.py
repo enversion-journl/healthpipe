@@ -6,9 +6,11 @@
 
 """Structural test: the 4 budget arc tables exist in the SydAX archive DDL."""
 
+import re
 from pathlib import Path
 
 import pytest
+from tests.utils.ddl_text import unbracket_identifiers
 
 pytestmark = pytest.mark.unit
 
@@ -23,13 +25,14 @@ DDL = "\n".join(
 
 
 def test_four_budget_arc_tables_present():
+    ddl = unbracket_identifiers(DDL)
     for tbl in (
-        "[arc].[sydax_budgetpost]",
-        "[arc].[sydax_budgetmodel]",
-        "[arc].[sydax_budgetpoststatus]",
-        "[arc].[sydax_budgetbeloebtype]",
+        "sydax_budgetpost",
+        "sydax_budgetmodel",
+        "sydax_budgetpoststatus",
+        "sydax_budgetbeloebtype",
     ):
-        assert tbl in DDL, tbl
+        assert re.search(rf"CREATE TABLE arc\.{tbl}\b", ddl), tbl
 
 
 def test_budgetpost_has_grain_and_scd_columns():

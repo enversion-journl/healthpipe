@@ -31,7 +31,7 @@ from DSA.FHIR.utils.ifdb.transforms import normalize_oracle_id as _normalize_ora
 from DSA.FHIR.utils.ifdb.transforms import source_deleted_to_int as _slettet_to_int
 from DSA.FHIR.utils.ifdb.xml_aktivitetsresultat import AktivitetsresultatRow
 from DSA.FHIR.utils.ifdb.xml_child_reconcile import FAMILY_DELOP
-from DSA.FHIR.utils.sql_on_fhir.period_keys import DW_TIMEZONE
+from utils.business_time import DW_TIMEZONE
 from utils.fhir.fhir_extensions import (
     EXTENSION_AKTIVITETSRESULTAT_PROCEDURE_SOURCE_META,
     EXTENSION_EPISODE_OF_CARE,

@@ -32,7 +32,7 @@ UPDATE cm
 SET cm.[dw_ek_EAN] = m.[dw_ek_EAN],
     cm.[dw_ek_Organisation_target] = org.[dw_ek_Organisation]
 FROM [conceptmap].[EANToSOR] AS cm
-LEFT JOIN [map].[ean] AS m ON m.[clean_code_EAN] = cm.[source_code]
+LEFT JOIN [map].[EAN] AS m ON m.[clean_code_EAN] = cm.[source_code]
 LEFT JOIN [ref].[Organisation] AS org ON org.[sor_code] = cm.[target_code] AND org.[dw_is_deleted] = 0
 
 -- conceptmap_table: OkostedToSOR

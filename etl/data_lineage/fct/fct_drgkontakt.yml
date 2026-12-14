@@ -21,7 +21,7 @@ dso_lineage:
     - sds_drg: [DRG.DRGKONTAKT, DRG.DRGSGHFORLOB, DRGPSYK.Psyk_kontakt, DRGPSYK.Psyk_forloeb]
 
   Columns:
-    dw_ek_DRGKontakt: { Type: PK, DataType: INT, FK-Target: dim.DRGKontaktEgenskaber }
+    dw_ek_DRGKontakt: { Type: PK, DataType: INT, FK-Target: dim.DRGKontakt }
     clean_code_DRGKontakt: { DataType: NVARCHAR(255), Expr: "DRGKONTAKT_{leverancetype}_{takstsystem}_{KONTAKT_VAERDI}" }
     leverancetype: { DataType: NVARCHAR(10), Expr: "'DRG' | 'DRGPSYK' — degenereret skivenøgle (grain + kontroltotal)" }
     takstsystem: { DataType: NVARCHAR(3), Source: [sds_drg.DRG.DRGKONTAKT.takstsystem], Description: "Degenereret skivenøgle — udledt af leverancens filnavn." }
@@ -70,5 +70,5 @@ dso_lineage:
     dw_haendelsestidspunkt: { DataType: DATETIME2, Source: [sds_drg.DRG.DRGKONTAKT.INDTIDSPUNKT_DRGKONTAKT, sds_drg.DRGPSYK.Psyk_kontakt.INDTIDSPUNKT_KONTAKT] }
     dw_is_deleted: { DataType: BIT, Expr: "Arkivets soft-delete båret igennem — en tilbagetrukket kontakt retireres, aldrig slettes" }
   Notes:
-    - "Transaktionsdimension: dw_ek_DRGKontakt er en delt nøgle med dim.DRGKontaktEgenskaber (begge sourced fra map.DRGKontakt via clean_code_DRGKontakt)."
+    - "Transaktionsdimension: dw_ek_DRGKontakt er en delt nøgle med dim.DRGKontakt (begge sourced fra map.DRGKontakt via clean_code_DRGKontakt)."
     - "Kontroltotal i fact-asset'et: levende rækker og SUM(totalpris_drg) == arkivet pr. (leverancetype, takstsystem, aktivitetsaar) — afvigelse fejler kørslen."

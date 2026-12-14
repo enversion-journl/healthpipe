@@ -32,7 +32,7 @@ otherwise RdwTs is usable → Bucket B (or A if small). Each table below carries
 short reason inline.
 
 flow_start (Buckets B+C): a ``dfm_sydax_<arc>_flow_start`` asset captures the
-source ``SYSDATETIME()`` before the extract; the matching arc asset advances its
+source clock before the extract; the matching arc asset advances its
 checkpoint to that value — gap-free and independent of the daily-churning
 ``RdwTs`` (which is exactly why flow_start, not a data-max checkpoint, is used).
 
@@ -257,7 +257,7 @@ def _build_sydax_flow_start_asset(target_table: str):
         deps=["staging_infra_dfm"],
         tags={"domain": "erp", "layer": "dfm", "source": "sydax"},
         description=(
-            f"Capture SYSDATETIME() from the SydAX source as the flow-start "
+            f"Capture the SydAX source clock as the flow-start "
             f"timestamp before ext.{target_table} extracts. arc.{arc_target} "
             f"uses it as its new checkpoint, ensuring gap-free coverage."
         ),
@@ -279,7 +279,9 @@ def _build_sydax_flow_start_asset(target_table: str):
             with sydax_mssql.get_connection() as src:
                 cursor = src.cursor()
                 try:
-                    cursor.execute("SELECT CONVERT(NVARCHAR(50), SYSDATETIME(), 121)")
+                    cursor.execute(
+                        "SELECT CONVERT(NVARCHAR(50), SYSDATETIME(), 121)"  # source-clock: SydAX
+                    )
                     flow_ts = cursor.fetchone()[0]
                 finally:
                     cursor.close()

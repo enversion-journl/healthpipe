@@ -56,6 +56,7 @@ class Testbruger:
 TESTBRUGERE = (
     Testbruger("testbruger_ingen_adgang", "K"),
     Testbruger("testbruger_org1", "K", sor_koder=("247991000016009",)),
+    Testbruger("testbruger_org2", "K", sor_koder=("8061000016004",)),
     Testbruger("testbruger_population", "P", populationsansvar="SLB"),
     Testbruger("testbruger_U", "U"),
 )

@@ -14,7 +14,7 @@ register is read under the publication lock and is part of every write of whole 
 
 from __future__ import annotations
 
-from collections.abc import Iterable
+from collections.abc import Iterable, Sequence
 from dataclasses import dataclass, field
 from typing import cast
 
@@ -22,7 +22,13 @@ import dagster as dg
 from core.fhir.deletion import mark_resources_deleted
 from core.resources import FHIRDatabaseResource, MSSQLResource
 from core.safe_asset import aggregate_errors
-from DSA.FHIR.Patient.patient_builder import build, contributions_from_ifdb
+from DSA.FHIR.Patient.patient_builder import (
+    BuiltPatient,
+    MunicipalityPeriod,
+    build_with_periods,
+    contributions_from_ifdb,
+    is_protected_patient,
+)
 from DSA.FHIR.Patient.patient_contributions import (
     contribution_from_bom_patientinfo,
     register_identity_contribution,
@@ -45,6 +51,7 @@ from DSA.FHIR.Patient.patient_identity import (
     row_patient_id,
 )
 from DSA.FHIR.Patient.patient_ownership import ALL_SOURCES, SOURCE_CPR, SOURCE_IFDB
+from DSA.FHIR.Patient.patient_protected_municipality import store_protected_periods
 from DSA.FHIR.utils.field_ownership import Contribution
 from DSA.FHIR.utils.ifdb.fhir_posting import prepare_resources_for_upsert
 from fhir.resources.R4B.patient import Patient
@@ -184,8 +191,11 @@ def build_person(
     bom_rows: list[dict] | None = None,
     register: RegisterPerson | None = None,
     kept_sources: Iterable[str] = (),
-) -> Patient | None:
-    """Build one person's resource from its contributions; None when none can be formed."""
+) -> BuiltPatient | None:
+    """Build one person's resource and, if protected, its municipality per address period.
+
+    None when no resource can be formed.
+    """
     contributions: list[Contribution] = []
 
     if person.rows:
@@ -221,8 +231,10 @@ def build_person(
     if not contributions:
         return None
 
-    patient = build(contributions, kept_sources)
-    return _set_id(patient, person.fhir_id) if person.fhir_id else patient
+    resource = build_with_periods(contributions, kept_sources)
+    if not person.fhir_id:
+        return resource
+    return BuiltPatient(_set_id(resource.patient, person.fhir_id), resource.protected_periods)
 
 
 class PatientWriteResult(list[Patient]):
@@ -250,13 +262,32 @@ def write_patients(
     *,
     source_name: str,
     create_only: Iterable[bool] | None = None,
+    mssql: MSSQLResource | None = None,
+    protected_periods: Sequence[tuple[MunicipalityPeriod, ...] | None] | None = None,
 ) -> PatientWriteResult:
-    """The single write function: atomic match and write in PostgreSQL; fails on failed writes."""
+    """The single write function: atomic match and write in PostgreSQL; fails on failed writes.
+
+    With ``protected_periods`` (one per resource) the written persons' rows in
+    ref.BeskyttetPatientKommune are replaced on ``mssql`` after the write.
+    """
     if not patients:
         return PatientWriteResult([], written=0)
     flags = list(create_only) if create_only is not None else [False] * len(patients)
     if len(flags) != len(patients):
         raise ValueError("create_only must have one flag per resource")
+    if protected_periods is None:
+        if any(is_protected_patient(p) for p in patients):
+            raise ValueError(
+                "A protected Patient is written without its municipality periods: "
+                "ref.BeskyttetPatientKommune would not get them"
+            )
+        periods: list[tuple[MunicipalityPeriod, ...] | None] = [None] * len(patients)
+    else:
+        periods = list(protected_periods)
+        if len(periods) != len(patients):
+            raise ValueError("protected_periods must have one entry per resource")
+        if mssql is None:
+            raise ValueError("protected_periods needs mssql")
     had_id = [p.id is not None for p in patients]
     patients = prepare_resources_for_upsert(
         resources=patients,
@@ -266,11 +297,11 @@ def write_patients(
         logger=context.log,
     )
     pending = [
-        (p, only_new)
-        for p, only_new, known in zip(patients, flags, had_id, strict=True)
+        (p, only_new, person_periods)
+        for p, only_new, known, person_periods in zip(patients, flags, had_id, periods, strict=True)
         if not (only_new and not known and p.id is not None)
     ]
-    to_write = [p for p, _ in pending]
+    to_write = [p for p, _, _ in pending]
     skipped = len(patients) - len(to_write)
     if skipped:
         context.log.info("Patient: %d stub(s) skipped — the person already exists", skipped)
@@ -281,7 +312,7 @@ def write_patients(
         resources=to_write,
         resource_type="Patient",
         identity_safe=True,
-        create_only=[only_new for _, only_new in pending],
+        create_only=[only_new for _, only_new, _ in pending],
     )
     successes, failures, failed_ids = upserted
     withheld = int(getattr(upserted, "withheld", 0) or 0)
@@ -295,6 +326,21 @@ def write_patients(
         )
     _invalidate_patient_caches(fhir_database)
     context.log.info("Patient: %d written (%s)", successes, source_name)
+    if protected_periods is not None:
+        # A create-only resource that matched an existing person was not written; its periods
+        # are not that person's.
+        written_ids = getattr(upserted, "written_ids", None)
+        if written_ids is None:
+            raise ValueError("protected_periods needs the ids the identity-safe write wrote")
+        changed = store_protected_periods(
+            cast(MSSQLResource, mssql),
+            [
+                (cast(str, p.id), person_periods)
+                for p, _, person_periods in pending
+                if p.id in written_ids
+            ],
+        )
+        context.log.info("Patient: %d row(s) changed in ref.BeskyttetPatientKommune", changed)
     ufortolkede = ufortolkede_vaerdier()
     if ufortolkede:
         context.log.warning(
@@ -376,7 +422,7 @@ def ensure_patients(
 
     request = IdentityRequest.of(ifdb_patient_ids=ifdb_patient_ids, cprs=cprs)
     bom_rows = _bom_rows(bom_rows_by_cpr)
-    to_write: list[tuple[Person, Patient]] = []
+    to_write: list[tuple[Person, BuiltPatient]] = []
     create_only: list[bool] = []
     unresolved_cprs: list[str] = []
 
@@ -405,7 +451,7 @@ def ensure_patients(
                 result.existing += 1
                 result.record(person, cast(str, person.fhir_id))
                 continue
-            patient = build_person(
+            built = build_person(
                 person,
                 context,
                 epj=epj.get(person.epj_ids[0]) if person.epj_ids else None,
@@ -414,7 +460,7 @@ def ensure_patients(
                 register=registered.get(person.key),
                 kept_sources=kept.get(person.fhir_id or "", ()),
             )
-            if patient is None:
+            if built is None:
                 if person.fhir_id:
                     # Exists, but cannot be rebuilt from here (no row): leave it.
                     result.existing += 1
@@ -427,17 +473,17 @@ def ensure_patients(
             if person.fhir_id:
                 # A resource lacking one of the person's EPJ ids is rebuilt.
                 result.rebuilt += 1
-            to_write.append((person, patient))
+            to_write.append((person, built))
             create_only.append(not person.rows and person.fhir_id is None)
 
     # Unknown numbers: neither EPJ, register nor resource — a stub or nothing.
     for cpr in resolution.unknown_cprs:
         person = Person(key=cpr, cprs=(cpr,), epj_ids=(), rows=(), fhir_id=None)
-        patient = build_person(person, context, stub_source=stub_source, bom_rows=bom_rows.get(cpr))
-        if patient is None:
+        built = build_person(person, context, stub_source=stub_source, bom_rows=bom_rows.get(cpr))
+        if built is None:
             unresolved_cprs.append(cpr)
             continue
-        to_write.append((person, patient))
+        to_write.append((person, built))
         create_only.append(True)
 
     result.unresolved_cprs = tuple(sorted(unresolved_cprs))
@@ -445,9 +491,11 @@ def ensure_patients(
         written = write_patients(
             context,
             fhir_database,
-            [p for _, p in to_write],
+            [b.patient for _, b in to_write],
             source_name=source_name,
             create_only=create_only,
+            mssql=mssql,
+            protected_periods=[b.protected_periods for _, b in to_write],
         )
         result.written = written.written
         result.existing += written.existing
@@ -493,22 +541,29 @@ def write_rows(
         epj = epj_contributions(resolution.persons, context)
         registered = register.persons(resolution.persons)
         kept = stub_sources_on_resources(fhir_database, resolution.persons)
-        patients: list[Patient] = []
+        built: list[BuiltPatient] = []
         for person in resolution.persons:
-            patient = build_person(
+            one = build_person(
                 person,
                 context,
                 epj=epj.get(person.epj_ids[0]) if person.epj_ids else None,
                 register=registered.get(person.key),
                 kept_sources=kept.get(person.fhir_id or "", ()),
             )
-            if patient is not None:
-                patients.append(patient)
+            if one is not None:
+                built.append(one)
     if registered:
         context.log.info(
-            "Patient: the register contributed to %d of %d persons", len(registered), len(patients)
+            "Patient: the register contributed to %d of %d persons", len(registered), len(built)
         )
-    return write_patients(context, fhir_database, patients, source_name=source_name)
+    return write_patients(
+        context,
+        fhir_database,
+        [b.patient for b in built],
+        source_name=source_name,
+        mssql=mssql,
+        protected_periods=[b.protected_periods for b in built],
+    )
 
 
 def write_register_persons(
@@ -531,7 +586,7 @@ def write_register_persons(
     result = RegisterWriteResult()
     if not numbers:
         return result
-    to_write: list[Patient] = []
+    to_write: list[BuiltPatient] = []
     create_only: list[bool] = []
     with open_register(mssql) as register:
         if not register.available:
@@ -554,25 +609,31 @@ def write_register_persons(
         registered = register.persons(chosen)
         kept = stub_sources_on_resources(fhir_database, chosen)
         for person in chosen:
-            patient = build_person(
+            built = build_person(
                 person,
                 context,
                 epj=epj.get(person.epj_ids[0]) if person.epj_ids else None,
                 register=registered.get(person.key),
                 kept_sources=kept.get(person.fhir_id or "", ()),
             )
-            if patient is None:
+            if built is None:
                 result.untouched += 1
                 continue
             if person.fhir_id is None:
                 result.created += 1
             else:
                 result.rebuilt += 1
-            to_write.append(patient)
+            to_write.append(built)
             create_only.append(person.fhir_id is None and not person.rows)
     if to_write:
         written = write_patients(
-            context, fhir_database, to_write, source_name=source_name, create_only=create_only
+            context,
+            fhir_database,
+            [b.patient for b in to_write],
+            source_name=source_name,
+            create_only=create_only,
+            mssql=mssql,
+            protected_periods=[b.protected_periods for b in to_write],
         )
         result.written = written.written
         result.existing = written.existing

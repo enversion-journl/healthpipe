@@ -73,8 +73,8 @@ BEGIN
         [sendt_wms]       bit            NULL,
 
         -- DWH audit columns
-        [dw_timestamp_insert]   DATETIME2(0)   NOT NULL CONSTRAINT [DF_ils_ordh_dw_timestamp_insert] DEFAULT SYSDATETIME(),
-        [dw_timestamp_update]   DATETIME2(0)   NOT NULL CONSTRAINT [DF_ils_ordh_dw_timestamp_update] DEFAULT SYSDATETIME(),
+        [dw_timestamp_insert]   DATETIME2(0)   NOT NULL CONSTRAINT [DF_ils_ordh_dw_timestamp_insert] DEFAULT SYSUTCDATETIME(),
+        [dw_timestamp_update]   DATETIME2(0)   NOT NULL CONSTRAINT [DF_ils_ordh_dw_timestamp_update] DEFAULT SYSUTCDATETIME(),
 
         CONSTRAINT [PK_arc_ils_ordh] PRIMARY KEY CLUSTERED ([prrowid])
     );

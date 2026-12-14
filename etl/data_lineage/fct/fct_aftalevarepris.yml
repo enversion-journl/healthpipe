@@ -23,7 +23,7 @@ dso_lineage:
     dw_ek_Leverandoervare_3: { Type: FK, DataType: INT, FK-Target: dim.Leverandoervare, Source: [ils.dbo.lev.se_nr, ils.dbo.laftdstam.lvnr##3], Description: "Slot 3's lvnr-entitet; -1 naar slottet er tomt" }
     dw_ek_Leverandoervare_4: { Type: FK, DataType: INT, FK-Target: dim.Leverandoervare, Source: [ils.dbo.lev.se_nr, ils.dbo.laftdstam.lvnr##4], Description: "Slot 4's lvnr-entitet; -1 naar slottet er tomt" }
     dw_ek_ILSVare:        { Type: FK, DataType: INT, FK-Target: dim.ILSVare, Source: [ils.dbo.laftd.vnr] }
-    dw_ek_Kreditor:       { Type: FK, DataType: INT, FK-Target: dim.Kreditor, Source: [ils.dbo.lev.se_nr] }
+    dw_ek_ILSLeverandoer: { Type: FK, DataType: INT, Source: [ils.dbo.laftd.lnr], Description: "Aftalelinjens leverandoer (ILS-leverandoernummer). CVR-niveauet naas via dim.ILSLeverandoer.dw_ek_Kreditor." }
     clean_code_AftaleVarePris: { DataType: NVARCHAR(500), Expr: "AFTALE_{lnr}_{aftalenr}_VARE_{vnr}" }
     bk_prrowid:           { DataType: NVARCHAR(100), Source: [ils.dbo.laftdpris.prrowid, ils.dbo.laftd.prrowid], Description: "Kildepraefikseret raekke-id. 'LAFTDPRIS_<prrowid>' for rigtige prisversioner, 'LAFTD_<prrowid>' for syntetiske daekningsraekker (prisloese linjer)" }
     bk_leverandoernummer: { DataType: NVARCHAR(100), Source: [ils.dbo.laftd.lnr] }

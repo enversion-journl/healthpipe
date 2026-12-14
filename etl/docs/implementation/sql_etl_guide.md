@@ -12,12 +12,12 @@ This document describes the Data Warehouse (DWH) ETL pipeline architecture used 
 
 ## Overview
 
-The DWH pipeline transforms source data through a series of layers, from raw extraction to final presentation views. The architecture emphasizes:
+The DWH pipeline transforms source data through a series of layers, from raw extraction to the `dim`/`fct` tables on DSO that the datamarts read. The architecture emphasizes:
 
 - **DFM checkpoint-based delta extraction** - Source tables are extracted incrementally via checkpoints (`meta.DFMState`), not Dagster partitions
 - **Persistent archive layer** - Extracted data is merged into `arc.*` tables; downstream reads from the archive
 - **CleanCode-based relationship resolution** - Business keys are standardized into CleanCodes, then resolved to surrogate keys (EK) via map tables
-- **Late surrogate key resolution** - For Type 2 dimensions, surrogate keys (SK) are resolved in the view layer to simplify historical updates
+- **Late surrogate key resolution** - For Type 2 dimensions, the surrogate key (SK) is looked up from the row's time after the load and stored on the table in DSA, so it reaches DSO with the row
 - **Staging-driven updates** - All staging tables contain exactly the columns needed for target tables (no extra columns)
 
 ## Data Lineage Documentation (Required)
@@ -48,11 +48,14 @@ Reference: `etl/docs/implementation/data_lineage_guide.md`.
 ┌─────────────────────────────────────────────────────────────────────────────────│─────┐
 │                              DSO / DPA DATABASE                                 ↓     │
 │  ┌──────────────────┐    ┌────────────────────────┐    ┌────────────────────────────┐ │
-│  │     dim/fct      │───>│     vw_dim/vw_fct      │───>│      Datamart Views        │ │
-│  │   (DSO Sync)     │    │       (Views)          │    │   tabel_datamart_<navn>    │ │
+│  │     dim/fct      │───>│  vw_*, only with a     │───>│      Datamart Views        │ │
+│  │   (DSO Sync)     │    │  reason (see below)    │    │   tabel_datamart_<navn>    │ │
 │  └──────────────────┘    └────────────────────────┘    └────────────────────────────┘ │
 └───────────────────────────────────────────────────────────────────────────────────────┘
 ```
+
+The base model adds a `vw_*` view only with a reason from section 5 of
+`docs/basismodel/04_DSO_sync_til_DSO.md`. Otherwise the datamarts read `dim`/`fct` directly.
 
 A domain whose source grain already IS the reporting grain can end in a **datamart**
 instead of conformed dim/fct tables — the dm path (today: HAIBA):
@@ -75,7 +78,7 @@ See [The Datamart Path (dm)](#the-datamart-path-dm).
 | **dim / fct** | `DSA/SQL/dim/`, `DSA/SQL/fct/` | Final dimension and fact tables with resolved EK values. |
 | **dm** | `DSA/SQL/dm/` | Resolved datamart layer: slim facts (DW keys + typed measures) paired with `Egenskaber` transaction dimensions (raw source values 1:1 on `dw_ek`). Full rebuild from `arc` each run. See [The Datamart Path (dm)](#the-datamart-path-dm). |
 | **DSO Sync** | DSO / DPA Database | Dimensions and facts synced from DSA to DSO via linked-server MERGE (see `docs/implementation/dso_sync_guide.md`). |
-| **Views** | DSO / DPA Database | Presentation views that resolve SK keys for Type 2 dimensions and complex fact-to-fact relationships. |
+| **Views** | DSO / DPA Database | Only with a reason from section 5 of `docs/basismodel/04_DSO_sync_til_DSO.md`: a soft delete filter, a business filter or masking of personal data. Lookups and fact-to-fact relationships belong in the datamarts. |
 
 ## Key Architectural Decisions
 
@@ -86,7 +89,7 @@ CleanCodes are resolved to EK values in the fact update step (`FctUpd`). This me
 - Map tables translate CleanCodes → EKs
 - Fact tables store resolved EK values
 
-**Exception for complex relationships**: Fact-to-fact relationships or other complex relationships may remain as CleanCodes in DSA tables and be resolved in views (if performance allows). This is useful for:
+**Exception for complex relationships**: Fact-to-fact relationships or other complex relationships may remain as CleanCodes in DSA tables and be resolved in the datamart. This is useful for:
 - Relationships that may change over time (e.g., encounter matching)
 - Intermediate tables with references that shift
 
@@ -94,7 +97,7 @@ CleanCodes are resolved to EK values in the fact update step (`FctUpd`). This me
 
 For Type 2 (slowly changing) dimensions like `dim_borger`:
 - **dw_ek** (entity key) is stored in fact tables
-- **dw_sk** (surrogate key for specific version) is resolved in the view layer
+- **dw_sk** (surrogate key for specific version) is looked up from the row's time and stored on the table in DSA before the DSO sync (see `DSA/FHIR/utils/sql_on_fhir/dw_keys.py`)
 
 This simplifies handling of historical updates to dimensions, as the EK remains stable while SK versions change.
 
@@ -153,12 +156,8 @@ The `stg.*` schema is reserved for **DSA-produced output** only:
 The `ext.*`/`arc.*` tables contain raw source data only — **no CleanCode columns**. CleanCodes must be generated **inline in the pre-staging SQL** using CASE/CONCAT expressions. Examples:
 
 ```sql
--- cvr CleanCode from SydAX juridisk_enhed
-CASE
-    WHEN kred.juridisk_enhed IS NOT NULL AND LTRIM(RTRIM(kred.juridisk_enhed)) <> ''
-    THEN 'CVR_' + LTRIM(RTRIM(kred.juridisk_enhed))
-    ELSE NULL
-END AS clean_code_Kreditor
+-- cvr CleanCode: always the shared builder from utils/sql/tax_id_sql.py
+{sql_cvr_cleancode_from_column("kred.JuridiskEnhed")} AS clean_code_Kreditor
 
 -- Kontoplan CleanCode from finanskonto_id
 'KONTOPLAN_' + UPPER(LTRIM(RTRIM(REPLACE(CAST(finanskonto_id AS NVARCHAR(100)), ' ', ''))))
@@ -314,6 +313,24 @@ Use singular form and PascalCase for facts and dimensions:
 | `dw_timestamp_insert` | Timestamp of first insert |
 | `dw_timestamp_update` | Timestamp of last update (equals Insert on first insert) |
 
+### Timestamps
+
+Every timestamp is either technical or business time. The server's time zone never decides which: `SYSDATETIME()`, `GETDATE()` and `CURRENT_TIMESTAMP` return the server's local time, which is UTC on staging and Danish time on DSO.
+
+| Purpose | Use |
+|---------|-----|
+| `dw_timestamp_insert` / `dw_timestamp_update` in SQL | `WRITE_TIMESTAMP_UTC` from `utils/sql/write_timestamp.py` |
+| Checkpoint, run log and other technical columns (`updated_at`, `decided_at`) in SQL | `SYSUTCDATETIME()` |
+| Technical timestamp in Python | `datetime.now(UTC)` |
+| DDL default | `DATETIME2 NOT NULL CONSTRAINT [DF_<table>_<column>] DEFAULT SYSUTCDATETIME()` |
+| Danish business time and "today" in SQL | `SYSDATETIMEOFFSET() AT TIME ZONE 'Romance Standard Time'` |
+| Danish business time and "today" in Python | `datetime.now(DW_TIMEZONE)` |
+
+- A business `DATETIME2` column holds Danish local time.
+- A checkpoint and the column it is compared with are on the same clock; change both in the same commit.
+- A source-system clock is the exception: an upper bound compared with a source column is read from that source (`SELECT SYSDATETIME()` on the MySupply connection, `SYSDATE` on IFDB). Mark the line `-- source-clock: <source>` in SQL or `# source-clock: <source>` in Python.
+- Ruff `DTZ003`, `DTZ005` and `DTZ011` reject a naive `datetime.utcnow()`, `datetime.now()` and `date.today()`. The pre-commit hook `no-server-local-time` rejects `SYSDATETIME()` and `GETDATE()` in `etl/**/*.py` and `etl/**/*.sql` unless the line carries `source-clock:`. Migrations, tests and docs are exempt.
+
 ### Fact-Specific Columns
 
 | Column | Purpose |
@@ -404,7 +421,7 @@ Map tables use **insert-only** logic by default:
 
 ```sql
 INSERT INTO [map].[Entity] (clean_code_Entity, dw_timestamp_insert)
-SELECT source.clean_code_Entity, CAST(SYSDATETIME() AS datetime2(0))
+SELECT source.clean_code_Entity, CAST(SYSUTCDATETIME() AS datetime2(0))
 FROM [stg].[dim_entity] source
 WHERE NOT EXISTS (
     SELECT 1 FROM [map].[Entity] m
@@ -435,12 +452,12 @@ dw_is_deleted                     -- Optional
 ```sql
 -- Example: fct.Postering fact table
 CREATE TABLE [fct].[Postering] (
-    -- Primary business key / grain
-    [ref_ledgertrans_id] BIGINT NOT NULL,
-
-    -- Canonical key (from map.Postering lookup)
-    [dw_ek_Postering] INT NOT NULL DEFAULT -1,
+    -- Primary key, shared with dim.Postering (from map.Postering lookup)
+    [dw_ek_Postering] INT NOT NULL,
     [clean_code_Postering] NVARCHAR(100) NULL,
+
+    -- Business key from the source system
+    [bk_ref_ledgertrans_id] BIGINT NOT NULL,
 
     -- Resolved dimension keys (from map table lookups)
     [dw_ek_Kreditor]             INT NOT NULL DEFAULT -1,
@@ -466,7 +483,7 @@ CREATE TABLE [fct].[Postering] (
     [dw_timestamp_insert]        DATETIME2 NULL,
     [dw_timestamp_update]        DATETIME2 NULL,
 
-    CONSTRAINT [PK_Fct_Postering] PRIMARY KEY CLUSTERED ([ref_ledgertrans_id] ASC)
+    CONSTRAINT [PK_Fct_Postering] PRIMARY KEY CLUSTERED ([dw_ek_Postering] ASC)
 );
 ```
 
@@ -587,7 +604,7 @@ The ERP pipeline is organized in **layer groups** — one group per pipeline lay
 
 | Job | Contents | Trigger |
 |-----|----------|---------|
-| `erp_daily_dfm_job` (`jobs/erp_daily_dfm_jobs.py`) | All archive groups + the full ERP transform chain (`erp_pre_staging` → … → `erp_dso_sync`) | `erp_daily_dfm_schedule`, daily 23:00 Europe/Copenhagen |
+| `erp_daily_dfm_job` (`jobs/erp_daily_dfm_jobs.py`) | All archive groups + the full ERP transform chain (`erp_pre_staging` → … → `erp_dso_sync`), plus `cs_okosted` → `stg_Okosted` → `map_Okosted` → `dim_Okosted` → `dso_sync_dim_okosted`, `cs_lager` and `cs_rekvirent` | `erp_daily_dfm_schedule`, daily 23:00 Europe/Copenhagen |
 | `ils_archive_job`, `sydax_archive_job`, `mysupply_archive_job`, `kmd_uddata_archive_job` | Archive layer for one source system | Ad-hoc |
 | `lager_dim_job` (`jobs/lager_jobs.py`) | Standalone Lager dimension refresh | Ad-hoc |
 | `erp_infrastructure_setup` (`jobs/erp_jobs.py`) | Infrastructure DDL (see [infrastructure_guide.md](infrastructure_guide.md)) | Ad-hoc |
@@ -628,11 +645,14 @@ Shared dimensions used across domains (e.g. `dim.Organisation`, date dimensions)
 
 ## View Layer Responsibilities
 
-The view layer in DSO / DPA handles:
+The base model adds a `vw_*` view on DSO only when section 5 of
+`docs/basismodel/04_DSO_sync_til_DSO.md` gives a reason: a soft delete filter, a business
+filter or masking of personal data must be the default read. The datamarts read the `dim`/`fct`
+tables directly and own the rest:
 
-1. **SK resolution** - Resolve `dw_sk` for Type 2 dimensions using `dw_haendelsestidspunkt`
-2. **Complex relationship resolution** - Fact-to-fact relationships that were kept as CleanCodes
-3. **Filtering** - Apply `dw_is_deleted = 0` and validity filters
+1. **Complex relationship resolution** - Fact-to-fact relationships that were kept as CleanCodes
+2. **Filtering** - Apply `dw_is_deleted = 0` and validity filters where no view does it
+3. **Lookups** - SOR organisation via `conceptmap.*`
 4. **Datamart assembly** - Combine dimensions and facts for specific reporting needs
 
 View DDL lives in `infrastructure/ddl/views/{erp,security,fhir,codesystem,conceptmap,dqa,drg,haiba}/` and uses `CREATE OR ALTER VIEW`.
@@ -640,8 +660,8 @@ View DDL lives in `infrastructure/ddl/views/{erp,security,fhir,codesystem,concep
 ### View Naming
 
 ```
-vw_dim_<table>              -- Dimension view
-vw_fct_<table>              -- Fact view
+vw_dim.<Table>              -- Dimension view
+vw_fct.<Table>              -- Fact view
 vw_dm.<Table>               -- Datamart-layer view (own schema; the safe default read:
                             --  SELECT * ... WHERE dw_is_deleted = 0)
 tabel_datamart_<name>       -- Datamart-specific views
@@ -694,7 +714,7 @@ When combining multiple staging sources for `INSERT ... WHERE NOT EXISTS`, use `
 ```sql
 -- BAD: UNION forces a full sort+dedup before the NOT EXISTS check
 INSERT INTO [map].[Entity] (clean_code_Entity, bk_key, dw_timestamp_insert)
-SELECT DISTINCT f.clean_code_Entity, f.bk_key, SYSDATETIME()
+SELECT DISTINCT f.clean_code_Entity, f.bk_key, SYSUTCDATETIME()
 FROM (
     SELECT ... FROM [stg].[source_a]
     UNION
@@ -704,7 +724,7 @@ WHERE NOT EXISTS (SELECT 1 FROM [map].[Entity] m WHERE m.clean_code_Entity = f.c
 
 -- GOOD: UNION ALL skips the sort; NOT EXISTS + PK handle dedup
 INSERT INTO [map].[Entity] (clean_code_Entity, bk_key, dw_timestamp_insert)
-SELECT f.clean_code_Entity, f.bk_key, SYSDATETIME()
+SELECT f.clean_code_Entity, f.bk_key, SYSUTCDATETIME()
 FROM (
     SELECT ... FROM [stg].[source_a]
     UNION ALL
@@ -730,6 +750,6 @@ The migration rules and T-SQL patterns are in [infrastructure_guide.md](infrastr
 5. **Map update** (`DSA/SQL/map/`): CleanCode → EK resolution. `INSERT ... WHERE NOT EXISTS`; avoid MERGE unless updating non-key attributes (document exceptions).
 6. **Dim/Fct update** (`DSA/SQL/dim/`, `DSA/SQL/fct/`): MERGE updates resolving CleanCodes via map tables.
 7. **DSO Sync**: add sync config in `DSO/load/sync_configs.py`, create asset in `DSO/load/sync_dim.py` or `sync_fct.py` (see `dso_sync_guide.md`).
-8. **Views**: add view DDL to `infrastructure/ddl/views/erp/` using `CREATE OR ALTER VIEW`.
+8. **Views (only with a reason)**: no view by default. With a reason from section 5 of `docs/basismodel/04_DSO_sync_til_DSO.md`, add `CREATE OR ALTER VIEW` DDL to `infrastructure/ddl/views/{domain}/`.
 9. **Lineage YAML**: `data_lineage/{dim,fct}/` — mirror the latest format on `development`.
 10. **Groups/jobs**: assign assets to the layer groups above so they are picked up by `erp_daily_dfm_job`.

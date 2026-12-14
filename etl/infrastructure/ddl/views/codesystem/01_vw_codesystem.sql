@@ -28,8 +28,8 @@ INNER JOIN [codesystem].[SFIAliasMember] AS m
     ON m.[alias_code] = a.[alias_code]
 LEFT JOIN [codesystem].[SFIConcept] AS c
     ON c.[code] = m.[sfi_code]
-WHERE a.[active_from] <= CAST(GETDATE() AS DATE)
-  AND (a.[active_to] IS NULL OR a.[active_to] >= CAST(GETDATE() AS DATE));
+WHERE a.[active_from] <= CAST(SYSDATETIMEOFFSET() AT TIME ZONE 'Romance Standard Time' AS date)
+  AND (a.[active_to] IS NULL OR a.[active_to] >= CAST(SYSDATETIMEOFFSET() AT TIME ZONE 'Romance Standard Time' AS date));
 GO
 
 CREATE OR ALTER VIEW [codesystem].[vw_sfi_search_document]

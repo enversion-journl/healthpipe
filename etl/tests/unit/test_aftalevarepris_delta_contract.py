@@ -177,14 +177,6 @@ def test_stg_fct_aftalevarepris_has_no_kreditorvarenummer_columns():
     assert "kreditorvarenummer" not in _build_staging_sql("")
 
 
-def test_pre_stg_vareaftaler_does_not_build_aftalevarepris_cleancode():
-    """pre_stg_Vareaftaler_ils maa ikke bygge clean_code_AftaleVarePris — to
-    producenter af samme noegle er en desync-faelde, og stg_fct_AftaleVarePris_ils
-    ejer formatet."""
-    src = (DSA_SQL / "staging" / "pre_stg_Vareaftaler_ils.py").read_text(encoding="utf-8")
-    assert "clean_code_AftaleVarePris" not in src
-
-
 def test_stg_fct_aftalevarepris_backbone_is_laftd_left_join_pris():
     """Prisloese aftalelinjer skal med — backbone er laftd med LEFT JOIN til
     laftdpris, ikke omvendt."""

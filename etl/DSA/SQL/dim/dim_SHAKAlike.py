@@ -8,7 +8,8 @@
 Dimension table asset for SHAK-a-like (EPJI location.external_id).
 
 Populates dim.SHAKAlike with Type 1 SCD. Resolves parent DW_EK from the
-self-referencing hierarchy via map.SHAKAlike. SOR identifier changes do not
+self-referencing hierarchy via map.SHAKAlike, then unfolds the parent chain
+into kode_niveau / navn_niveau columns (niveau1 = root). SOR identifier changes do not
 alter this dimension — they flow through conceptmap.SHAKAlikeToSOR.
 """
 
@@ -16,8 +17,20 @@ import dagster as dg
 from core.dfm_config import RunModeConfig
 from core.dfm_manager import DfmManager
 from core.resources import MSSQLResource
+from DSA.SQL.common.hierarchy_unfold import HierarchyColumns, unfold_hierarchy
 from DSA.SQL.map.map_SHAKAlike import map_SHAKAlike
 from DSA.SQL.staging.stg_SHAKAlike import stg_SHAKAlike
+from utils.sql.write_timestamp import WRITE_TIMESTAMP_UTC
+
+# A parent chain deeper than 5 nodes fails the run; a code's segment count can exceed its chain.
+SHAKALIKE_HIERARCHY = HierarchyColumns(
+    table="[dim].[SHAKAlike]",
+    key_column="dw_ek_SHAKAlike",
+    parent_column="dw_ek_SHAKAlike_parent",
+    code_column="code_shakalike",
+    name_column="name",
+    depth=5,
+)
 
 
 @dg.asset(
@@ -122,7 +135,7 @@ def dim_SHAKAlike(
                     cursor.executemany(insert_sql, dim_tuples[i : i + batch_size])
 
                 cursor.execute(
-                    """
+                    f"""
                     MERGE INTO [dim].[SHAKAlike] AS target
                     USING #staging_dim_shakalike AS source
                     ON target.dw_ek_SHAKAlike = source.dw_ek_SHAKAlike
@@ -134,7 +147,7 @@ def dim_SHAKAlike(
                             dw_ek_SHAKAlike_parent = source.dw_ek_SHAKAlike_parent,
                             parent_code = source.parent_code,
                             active = source.active,
-                            dw_timestamp_update = CAST(SYSDATETIME() AS datetime2(0))
+                            dw_timestamp_update = {WRITE_TIMESTAMP_UTC}
                     WHEN NOT MATCHED THEN
                         INSERT (dw_ek_SHAKAlike, code_shakalike, name, [level],
                                 dw_ek_SHAKAlike_parent, parent_code, active,
@@ -143,7 +156,7 @@ def dim_SHAKAlike(
                                 source.name, source.[level],
                                 source.dw_ek_SHAKAlike_parent, source.parent_code,
                                 source.active,
-                                CAST(SYSDATETIME() AS datetime2(0)))
+                                {WRITE_TIMESTAMP_UTC})
                     OUTPUT $action;
                     """
                 )
@@ -151,11 +164,23 @@ def dim_SHAKAlike(
                 inserted = sum(1 for r in merge_results if r[0] == "INSERT")
                 updated = sum(1 for r in merge_results if r[0] == "UPDATE")
                 merge_count = inserted + updated
+                hierarchy = unfold_hierarchy(cursor, SHAKALIKE_HIERARCHY, context.log)
+                cursor.execute(
+                    "SELECT code_shakalike FROM [dim].[SHAKAlike] "
+                    "WHERE active = 0 AND dw_ek_SHAKAlike_parent = -1 "
+                    "AND code_shakalike LIKE '%.%'"
+                )
+                inactive_roots = sorted(row[0] for row in cursor.fetchall())
                 conn.commit()
             finally:
                 cursor.close()
 
         context.log.info(f"dim.SHAKAlike: {inserted} inserted, {updated} updated")
+        if inactive_roots:
+            context.log.warning(
+                f"{len(inactive_roots)} inactive SHAK-a-like code(s) have no parent and stand as "
+                f"their own root in kode_niveau1: {inactive_roots[:20]}"
+            )
 
         if config.should_advance_checkpoint:
             dfm.set_checkpoint("dim", "SHAKAlike", mode=config.mode)
@@ -171,6 +196,8 @@ def dim_SHAKAlike(
             "inserted": inserted,
             "updated": updated,
             "total": len(dim_tuples),
+            **hierarchy,
+            "inactive_promoted_to_root": len(inactive_roots),
             "method": "bulk_insert_with_merge",
             "checkpoint_after": logged_cp,
             "mode": config.mode,

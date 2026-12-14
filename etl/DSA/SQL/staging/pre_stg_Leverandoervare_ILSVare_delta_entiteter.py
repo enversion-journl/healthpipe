@@ -20,7 +20,7 @@ the relevant consumer checkpoints:
     etl/docs/contracts/beslutningslog_vareaftaler.md); laftd contributes only
     on the ILSVare axis (vnr).
   - ILSVare entities (vnr): from ils_vare (incl. its lookup tables — vareart,
-    varegrp, varetype, moms, zz_oper, unspsc — so a lookup-row change restages
+    varegrp, varetype, moms, unspsc — so a lookup-row change restages
     every ils_vare row referencing it), lgrbeh/afdlgrbeh, and the five ILS
     bridge tables (a vnr can appear in the pair sources without an item-master
     row and must still be bridgeable). Filtered by checkpoint_ILSVare =
@@ -204,7 +204,6 @@ def _build_hub_sql(checkpoint_Vare: str, checkpoint_ILSVare: str) -> str:
                                    (vg.dw_timestamp_update),
                                    (vt.dw_timestamp_update),
                                    (mo.dw_timestamp_update),
-                                   (zz.dw_timestamp_update),
                                    (u1.dw_timestamp_update),
                                    (u2.dw_timestamp_update)
                                ) t(ts)) AS dw_timestamp_update
@@ -213,7 +212,6 @@ def _build_hub_sql(checkpoint_Vare: str, checkpoint_ILSVare: str) -> str:
                         LEFT JOIN [arc].[ils_varegrp]  vg ON vg.varegrp  = v.varegrp
                         LEFT JOIN [arc].[ils_varetype] vt ON vt.varetype = v.varetype
                         LEFT JOIN [arc].[ils_moms]     mo ON mo.momskd   = v.momskd
-                        LEFT JOIN [arc].[ils_zz_oper]  zz ON zz.bd_init  = v.oprbruger
                         LEFT JOIN [arc].[ils_unspsc]   u1 ON u1.unspsc   = v.unspc
                         LEFT JOIN [arc].[ils_unspsc]   u2 ON u2.unspsc   = v.unspsc2
                         WHERE NULLIF(LTRIM(RTRIM(CAST(v.vnr AS NVARCHAR(100)))), '') IS NOT NULL
@@ -222,7 +220,6 @@ def _build_hub_sql(checkpoint_Vare: str, checkpoint_ILSVare: str) -> str:
                             OR vg.dw_timestamp_update > '{checkpoint_ILSVare}'
                             OR vt.dw_timestamp_update > '{checkpoint_ILSVare}'
                             OR mo.dw_timestamp_update > '{checkpoint_ILSVare}'
-                            OR zz.dw_timestamp_update > '{checkpoint_ILSVare}'
                             OR u1.dw_timestamp_update > '{checkpoint_ILSVare}'
                             OR u2.dw_timestamp_update > '{checkpoint_ILSVare}')
                         UNION ALL
@@ -308,7 +305,6 @@ def _build_hub_sql(checkpoint_Vare: str, checkpoint_ILSVare: str) -> str:
         AssetKey(["arc_ils_varetype"]),
         AssetKey(["arc_ils_moms"]),
         AssetKey(["arc_ils_unspsc"]),
-        AssetKey(["arc_ils_zz_oper"]),
         AssetKey(["arc_mysupply_statistic_invoice_line"]),
         AssetKey(["arc_mysupply_statistic_invoice_header"]),
         AssetKey(["arc_mysupply_metadata"]),

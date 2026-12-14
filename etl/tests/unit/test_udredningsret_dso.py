@@ -50,6 +50,7 @@ from sensors.udredningsret_publish_sensor import (
     read_delivery_signature,
     read_unresolved_forloeb,
 )
+from tests.utils.ddl_text import read_ddl
 
 pytestmark = pytest.mark.unit
 
@@ -66,7 +67,7 @@ SYNC_GRUPPE = "udredningsret_dso_sync"
 # DSO. Navngivet eksplicit (ikke udledt af configen), saa en tabel der falder ud
 # — eller en map/arc-tabel der glider ind — fejler her.
 FORVENTEDE_TABELLER = {
-    ("dim", "UdredningsretEgenskaber"),
+    ("dim", "Udredningsforloeb"),
     ("dim", "UdredningsretKlassifikation"),
     ("dim", "Forloebsmarkoer"),
     ("fct", "Udredningsforloeb"),
@@ -103,7 +104,7 @@ def test_primaernoeglerne_er_tabellernes_egne_klyngede_noegler():
     goer med fct.DRGKontakt) — en forkert PK her ville faa MERGE'n til at
     opdatere den forkerte raekke paa DSO."""
     assert {n: c.primary_key for n, c in UDREDNINGSRET_SYNC_CONFIGS.items()} == {
-        "dim_UdredningsretEgenskaber": "dw_ek_Udredningsforloeb",
+        "dim_Udredningsforloeb": "dw_ek_Udredningsforloeb",
         "dim_UdredningsretKlassifikation": "dw_ek_UdredningsretKlassifikation",
         "dim_Forloebsmarkoer": "dw_ek_Forloebsmarkoer",
         "fct_Udredningsforloeb": "dw_ek_Udredningsforloeb",
@@ -142,11 +143,11 @@ def test_flaget_er_begrundet_i_ddl_ens_faktiske_indeksantal():
     """Kommentaren i configen naevner otte og syv nonclustered indekser. Bliver
     et indeks fjernet fra DDL'en, er begrundelsen — og loggens forventede
     'Disabled N indexes' — ikke laengere sand."""
-    facts_sql = (_DDL / "tables" / "udredningsret" / "04_facts.sql").read_text(encoding="utf-8")
+    facts_sql = read_ddl(_DDL / "tables" / "udredningsret" / "04_facts.sql")
     for noegle, antal in BULK_FACTER.items():
         tabel = UDREDNINGSRET_SYNC_CONFIGS[noegle].table
         fundet = re.findall(
-            rf"CREATE (?:UNIQUE )?NONCLUSTERED INDEX \[[^\]]+\] ON \[fct\]\.\[{tabel}\]",
+            rf"CREATE (?:UNIQUE )?NONCLUSTERED INDEX \w+ ON fct\.{tabel}\b",
             facts_sql,
         )
         assert len(fundet) == antal, f"{tabel}: {len(fundet)} nonclustered indekser, ikke {antal}"
@@ -154,10 +155,9 @@ def test_flaget_er_begrundet_i_ddl_ens_faktiske_indeksantal():
 
 def _tabel_blok(schema: str, table: str) -> str:
     for f in _TABLES_DDL:
-        sql = f.read_text(encoding="utf-8")
         m = re.search(
-            rf"CREATE TABLE \[{schema}\]\.\[{re.escape(table)}\]\s*\((.*?)CONSTRAINT \[PK_",
-            sql,
+            rf"CREATE TABLE {schema}\.{re.escape(table)}\s*\((.*?)CONSTRAINT PK_",
+            read_ddl(f),
             re.DOTALL,
         )
         if m:
@@ -175,10 +175,10 @@ def test_ingen_synkroniseret_tabel_erklaerer_en_cpr_kolonne():
         assert "cpr" not in kolonner.lower(), f"{schema}.{table} erklaerer en CPR-lignende kolonne"
 
     # Kontrolproeve: arkivet, der IKKE synkroniserer, har kolonnen.
-    arkiv = (_DDL / "sources" / "udredningsret" / "udredningsret_mont.sql").read_text(
-        encoding="utf-8"
-    )
-    assert "[CPR]" in arkiv, "arkivets CPR-kolonne er vaek — er testen ovenfor stadig meningsfuld?"
+    arkiv = read_ddl(_DDL / "sources" / "udredningsret" / "udredningsret_mont.sql")
+    assert re.search(
+        r"^\s*CPR\s", arkiv, re.MULTILINE
+    ), "arkivets CPR-kolonne er vaek — er testen ovenfor stadig meningsfuld?"
 
 
 def test_forloebets_clean_code_forlader_ikke_dsa():
@@ -188,12 +188,14 @@ def test_forloebets_clean_code_forlader_ikke_dsa():
     pseudonym over CPR — praecis den kategori, §9 holder ude af dqa.Results.
     U18 holder den paa DSA med exclude_columns; falder flaget ud, rejser digesten
     til rapporteringsdatabasen uden at noget andet fejler."""
-    for noegle in ("dim_UdredningsretEgenskaber", "fct_Udredningsforloeb"):
+    for noegle in ("dim_Udredningsforloeb", "fct_Udredningsforloeb"):
         c = UDREDNINGSRET_SYNC_CONFIGS[noegle]
         assert "clean_code_Udredningsforloeb" in c.exclude_columns, noegle
         # Kolonnen SKAL stadig staa i DDL'en: skemaerne valideres som identiske,
         # og paa DSA er den forretningsnoeglen.
-        assert "[clean_code_Udredningsforloeb]" in _tabel_blok(c.schema, c.table), noegle
+        assert re.search(
+            r"^\s*clean_code_Udredningsforloeb\s", _tabel_blok(c.schema, c.table), re.MULTILINE
+        ), noegle
 
     # Markoerens clean_code er IKKE beroert: markoer_noegle er en ny hash AF
     # helbredsforloebsnoeglen, ikke noeglen selv — den maa gerne synkronisere.
@@ -244,7 +246,7 @@ def test_de_fem_assets_hedder_og_grupperes_som_forventet():
     config-noegle flytter asset'et — og dermed ud af publish-jobbets selektion,
     der vaelger paa gruppenavn."""
     assert set(_efter_navn()) == {
-        "dso_sync_dim_udredningsretegenskaber",
+        "dso_sync_dim_udredningsforloeb",
         "dso_sync_dim_udredningsretklassifikation",
         "dso_sync_dim_forloebsmarkoer",
         "dso_sync_fct_udredningsforloeb",
@@ -277,7 +279,7 @@ def test_forloebsfacten_synkroniserer_efter_alle_sine_fk_maal():
     forloeb = _efter_navn()["dso_sync_fct_udredningsforloeb"]
     for maal in (
         "dso_sync_dim_udredningsretklassifikation",
-        "dso_sync_dim_udredningsretegenskaber",
+        "dso_sync_dim_udredningsforloeb",
         "dso_sync_dim_borger",
         "dso_sync_dim_organisation",
     ):

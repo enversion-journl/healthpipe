@@ -33,13 +33,13 @@ unionen af 7 signaler:
   1) laftdpris-aendringer (prisversioner)
   2) laftd-aendringer (sent ankommet laftd + linje-start: syntetiske raekkers dw_valid_from)
   3) laftdstam-aendringer (lvnr##1-4, slot-CleanCodes)
-  4) lev-aendringer via lnr (CVR -> clean_code_Kreditor)
+  4) lev-aendringer via lnr (CVR -> slot-CleanCodes)
   5) vare-aendringer via vnr (momskode)
   6) lafth-aendringer (sent ankommet hoved aabner INNER JOIN-ekskluderede prisraekker)
   7) time-flip: prisversion traadt i kraft siden sidste checkpoint
      (start_ > checkpoint-dato AND start_ <= i dag) -> dw_is_current skal flippe
 
-Checkpointet saettes ved fct-completion (SYSDATETIME), saa arc-raekker skrevet
+Checkpointet saettes ved fct-completion (SYSUTCDATETIME), saa arc-raekker skrevet
 mellem staging-laesning og checkpoint-avance kan foerst samles op af naeste
 koersel — samme tradeoff som Budget/Postering-moenstret.
 
@@ -60,20 +60,24 @@ from dagster import (
     RetryPolicy,
     asset,
 )
+from DSA.SQL.common.ils_aftale_clean_code import sql_clean_code_aftale
+from DSA.SQL.common.ils_leverandoer_clean_code import sql_clean_code_ils_leverandoer
+from utils.sql.business_time import TODAY_DK_SQL
 from utils.sql.leverandoervare_ilsvare_sql import LVNR_CC as _LVNR_CC
+from utils.sql.leverandoervare_ilsvare_sql import VNR_CC as _VNR_CC
 from utils.sql.tax_id_sql import sql_ils_kreditor_cleancode
 
 _ILS_KREDITOR_CC = sql_ils_kreditor_cleancode("lev.se_nr")
 
 # Delta-linje-detektion: DISTINCT (lnr, aftale, vnr) over de 7 signaler.
 # Checkpointet bindes som parameter (?) — aldrig interpoleret.
-DELTA_LINES_SQL = """
+DELTA_LINES_SQL = f"""
 DECLARE @cp DATETIME2 = CAST(? AS DATETIME2);
--- 1 dags overlap: checkpointet stemples ved fct-completion og kan ligge
--- efter midnat ift. staging-koerslens GETDATE(); uden overlap kan en
--- version med start_ = checkpoint-datoen aldrig time-flippe.
+-- 1 dags overlap: checkpointet stemples ved fct-completion (UTC) og kan ligge
+-- efter dansk midnat; uden overlap kan en version med start_ = checkpoint-datoen
+-- aldrig time-flippe.
 DECLARE @cp_date DATE = CAST(DATEADD(DAY, -1, @cp) AS DATE);
-DECLARE @today DATE = CAST(GETDATE() AS DATE);
+DECLARE @today DATE = {TODAY_DK_SQL};
 
 DROP TABLE IF EXISTS #delta_lines;
 
@@ -98,7 +102,7 @@ FROM (
     WHERE s.[dw_timestamp_update] > @cp
 
     UNION ALL
-    -- 4) Leverandoer-drift: CVR -> clean_code_Kreditor / clean_code_Leverandoervare
+    -- 4) Leverandoer-drift: CVR -> clean_code_Leverandoervare
     SELECT d.lnr, d.aftale, d.vnr
     FROM [arc].[ils_laftd] d
     INNER JOIN [arc].[ils_lev] lev ON lev.lnr = d.lnr
@@ -172,7 +176,7 @@ def _build_staging_sql(delta_join: str) -> str:
             -- CleanCodes til map-opslag. Entiteten er aftalelinjen.
             pv.clean_code_Aftale,
             pv.clean_code_AftaleVarePris,
-            pv.clean_code_Kreditor,
+            pv.clean_code_ILSLeverandoer,
 
             -- Slot-CleanCodes: slot N's lvnr er laftdstams lvnr##N —
             -- positionsvist sammenhoerende med pris{{N}}/pakkestoerrelse{{N}}.
@@ -202,14 +206,13 @@ def _build_staging_sql(delta_join: str) -> str:
             UPPER(LTRIM(RTRIM(REPLACE(CAST(d.aftale AS NVARCHAR(100)), ' ', '')))) AS bk_aftale_nummer,
             UPPER(LTRIM(RTRIM(REPLACE(CAST(d.vnr AS NVARCHAR(100)), ' ', '')))) AS bk_ils_varenummer,
 
-            'AFTALE_' + UPPER(LTRIM(RTRIM(CAST(d.lnr AS NVARCHAR(100))))) + '_'
-                + UPPER(LTRIM(RTRIM(REPLACE(CAST(d.aftale AS NVARCHAR(100)), ' ', '')))) AS clean_code_Aftale,
-            'AFTALE_' + UPPER(LTRIM(RTRIM(CAST(d.lnr AS NVARCHAR(100))))) + '_'
-                + UPPER(LTRIM(RTRIM(REPLACE(CAST(d.aftale AS NVARCHAR(100)), ' ', ''))))
+            {sql_clean_code_aftale("d.lnr", "d.aftale")} AS clean_code_Aftale,
+            {sql_clean_code_aftale("d.lnr", "d.aftale")}
                 + '_VARE_' + UPPER(LTRIM(RTRIM(REPLACE(CAST(d.vnr AS NVARCHAR(100)), ' ', '')))) AS clean_code_AftaleVarePris,
-            -- NULL for giro = 'Person' (se_nr er en foedselsdato/CPR)
+            {sql_clean_code_ils_leverandoer("d.lnr")} AS clean_code_ILSLeverandoer,
+            -- Kun til slot-CleanCodes; NULL for giro = 'Person' (se_nr er en foedselsdato/CPR)
             {_ILS_KREDITOR_CC} AS clean_code_Kreditor,
-            'ILSVARE_' + UPPER(LTRIM(RTRIM(REPLACE(CAST(d.vnr AS NVARCHAR(100)), ' ', '')))) AS IlsVare_CleanCode,
+            {_VNR_CC.format(col="d.vnr")} AS IlsVare_CleanCode,
 
             -- Priser (alle 4 trin) — NULL paa syntetisk raekke (p er LEFT JOIN'et)
             p.[pris##1] AS pris1,
@@ -273,11 +276,11 @@ def _build_staging_sql(delta_join: str) -> str:
             -- vinduer maa aldrig kunne uenes om hvilken version der er sidst.
             CASE
                 WHEN p.prrowid IS NULL THEN 1
-                WHEN CAST(COALESCE(p.[start_], '1900-01-01') AS DATE) <= CAST(GETDATE() AS DATE)
+                WHEN CAST(COALESCE(p.[start_], '1900-01-01') AS DATE) <= {TODAY_DK_SQL}
                      AND ROW_NUMBER() OVER (
                          PARTITION BY
                              p.lnr, p.aftale, p.vnr,
-                             CASE WHEN CAST(COALESCE(p.[start_], '1900-01-01') AS DATE) <= CAST(GETDATE() AS DATE) THEN 1 ELSE 0 END
+                             CASE WHEN CAST(COALESCE(p.[start_], '1900-01-01') AS DATE) <= {TODAY_DK_SQL} THEN 1 ELSE 0 END
                          ORDER BY DATEADD(SECOND, COALESCE(p.startklk, 0),
                              CAST(COALESCE(p.[start_], '1900-01-01') AS DATETIME2(0))) DESC, p.prrowid DESC
                      ) = 1
@@ -489,7 +492,7 @@ def stg_fct_AftaleVarePris_ils(
                     """
                     CREATE NONCLUSTERED INDEX IX_fct_aftalevarepris_ils_CleanCodes
                     ON [stg].[fct_AftaleVarePris_ils](clean_code_AftaleVarePris)
-                    INCLUDE (clean_code_Aftale, clean_code_Kreditor,
+                    INCLUDE (clean_code_Aftale, clean_code_ILSLeverandoer,
                              clean_code_Leverandoervare_1, clean_code_Leverandoervare_2,
                              clean_code_Leverandoervare_3, clean_code_Leverandoervare_4,
                              IlsVare_CleanCode);

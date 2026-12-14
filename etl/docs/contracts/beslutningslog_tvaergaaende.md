@@ -165,6 +165,15 @@ blev **indsnævret**, fordi den tidligere udfoldning af hver kode gav ~40.000
 falske kvalitetsbrud, hvor lægemiddel-tillægskoder ikke kunne skelnes fra
 diagnoser. Læren: børnetabeller i eget grain, aldrig rækker i forælderens.
 
+**Kontaktens børnetabeller har kun rækker for ophold og fravær.** `fhir.Encounter_Location`,
+`fhir.Encounter_BedSpace` og `fhir.Encounter_Absence` har én levende række pr. afdelingsophold,
+sengeophold eller fravær. En kontakt uden ophold eller fravær har ingen levende række dér; den
+findes i `fhir.Encounter`. En række uden ophold ville blive talt som et ophold og kræve en
+erstatningsværdi i nøglen. *Aftager:* tæl kontakter i `fhir.Encounter` og ophold i
+børnetabellen med `dw_is_deleted = 0`. Skal kontakter uden ophold med, så join fra
+`fhir.Encounter` med et LEFT JOIN og sæt `dw_is_deleted = 0` i join-betingelsen, ikke i
+`WHERE`; ellers falder netop de kontakter fra.
+
 **Nøglebærende kolonner får en erstatningsværdi frem for tom.** *Aftager:* en tom
 streng i disse kolonner betyder "ikke til stede i ressourcen", ikke "tom værdi".
 Uparsbare datoværdier kollapser på én nøgle — advarslen logges, fordi det ellers
@@ -204,11 +213,12 @@ der skal kunne køre uden at læse JSON.**
 
 **dw-nøgler på de flade tabeller.** `dw_ek_Borger`, `dw_sk_Borger` og `dw_ek_Organisation`
 lægges direkte på de flade tabeller (i dag `fhir.EpisodeOfCare`, `fhir.Appointment`,
-`fhir.CarePlan`, `fhir.CarePlan_Activity`, `fhir.DocumentReference`, `fhir.Encounter`, og kun
-organisation på `fhir.Location` og `fhir.WardUnit`) og slås op i `dim.Borger` og
+`fhir.CarePlan`, `fhir.CarePlan_Activity`, `fhir.DocumentReference`, `fhir.Encounter`,
+`fhir.Encounter_Location`, `fhir.Encounter_BedSpace`, og kun organisation på `fhir.Location`,
+`fhir.WardUnit` og `fhir.Bed`) og slås op i `dim.Borger` og
 `dim.Organisation` på FHIR-id. `fhir.ServiceRequest` får borgernøglerne og én
-organisationsnøgle pr. rolle (se nedenfor). Begrundelse og mekanik står i
-`etl/docs/architecture/fhir_dw_keys_trin2.md`.
+organisationsnøgle pr. rolle (se nedenfor). Mekanikken står i
+`etl/docs/architecture/fhir_dw_keys.md`.
 
 - **`dw_ek_Borger` findes også for en borger, der kun findes som slettet.** Entitetsnøglen er
   borgerens identitet, ikke en gyldig version. *Aftager:* en nøgle her siger ikke, at borgeren
@@ -218,10 +228,17 @@ organisationsnøgle pr. rolle (se nedenfor). Begrundelse og mekanik står i
   EpisodeOfCare og Encounter `period_start`, CarePlan `period_start` (patientens første
   markør; CarePlan er patientens ene "alle markører"-plan, og en markør er en række i
   `IFDB.EVENTMARKER`), CarePlan_Activity `activity_timestamp`, DocumentReference `doc_date`,
-  ServiceRequest `authored_on` og Appointment `start`, læst som det klokkeslæt, IFDB leverer.
+  ServiceRequest `authored_on`, Appointment `start` og opholdets `location_period_start` på
+  Encounter_Location og Encounter_BedSpace, læst som det klokkeslæt, IFDB leverer.
   *Aftager:* på CarePlan er versionen den, der gjaldt ved planens start, ikke ved den
   enkelte markør; brug CarePlan_Activity for versionen pr. markør. På DocumentReference er
   `doc_date` epikrisens første afsendelse, men udskrivningsrapportens seneste ændring.
+- **`populationsansvar` står på versionen, rækken peger på.** Tabellerne med borgernøgler har
+  `populationsansvar` fra den version af `dim.Borger`, som `dw_sk_Borger` peger på, og NULL,
+  når `dw_sk_Borger` er -1. *Aftager:* værdien er den samme som et join til `dim.Borger` på
+  `dw_sk_Borger` ville give; en række uden gældende version har intet populationsansvar.
+  Populationsansvaret følger versionens kommune, så en række fra før en flytning har sygehuset
+  for den kommune, borgeren boede i dengang.
 - **ServiceRequest har to organisationsnøgler:** `dw_ek_Organisation_henvist_til` (modtageren,
   `performer_id`) og `dw_ek_Organisation_henvist_fra` (afsenderen, `requester_id`). Der er ingen
   `dw_ek_Organisation` på tabellen. *Aftager:* vælg rollen efter opgørelsen.
@@ -229,6 +246,16 @@ organisationsnøgle pr. rolle (se nedenfor). Begrundelse og mekanik står i
   organisationsreference, kun den udførende lokation (`performing_location_id`, fra aftalens
   udførende SOR-kode). `dw_ek_Organisation` er lokationens `dw_ek_Organisation`, dvs.
   organisationen med samme SOR-kode, og følger med, når lokationens nøgle ændres.
+- **Opholdene på Encounter_Location og Encounter_BedSpace har egne nøgler.** Borgeren er
+  kontaktens, men versionen er den, der gjaldt ved opholdets start, og organisationen er
+  opholdets egen: afdelingslokationens (`fhir.Location`) på Encounter_Location og sengens på
+  Encounter_BedSpace. En seng arver organisationen fra den afdelingslokation, den hører til
+  (`fhir.Bed.part_of_location_id`). Har et ophold på Encounter_Location ingen start, får
+  rækken versionen ved kontaktens start. Har rækken ingen lokation, eller
+  har lokationen ingen organisation, får den kontaktens organisation (`serviceProvider`).
+  *Aftager:* opholdets organisation kan være en anden end kontaktens `dw_ek_Organisation`. På
+  Encounter_BedSpace er det den afdeling, sengen hører til i dag, ikke ved opholdet: er sengen
+  flyttet til en anden afdeling, står også dens tidligere ophold med den nye.
 - **-1 betyder "ingen nøgle"** — referencen mangler, findes ikke i dimensionen, eller (kun
   `dw_sk_Borger`) rækken har intet tidspunkt eller ingen levende version på tidspunktet. -2
   bruges ikke. *Aftager:* et join til dimensionen rammer UNKNOWN-rækken; filtrér på -1 for at
@@ -237,8 +264,9 @@ organisationsnøgle pr. rolle (se nedenfor). Begrundelse og mekanik står i
   regel som levende rækker.
 - **Rækker med -1 genforsøges ikke**, men genberegnes, når fhir-rækken, borgeren eller
   organisationen ændres. Hver kørsel logger antallet af -1.
-- **Kun rækker, hvor en nøgle ændres, skrives og får nyt `dw_timestamp_update`.** *Aftager:*
-  en ændret nøgle kommer med i DSO-deltaet som enhver anden ændring.
+- **Kun rækker, hvor en nøgle eller `populationsansvar` ændres, skrives og får nyt
+  `dw_timestamp_update`.** *Aftager:* en ændret nøgle kommer med i DSO-deltaet som enhver
+  anden ændring.
 
 **`EpisodeOfCare.period_start`/`period_end` er `DATETIME2(0)` med klokkeslættet, som IFDB
 leverer det.** IFDB leverer dansk lokaltid, men FHIR-værdien bærer `+00:00` uden at være

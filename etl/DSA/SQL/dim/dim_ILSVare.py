@@ -9,6 +9,14 @@ Dimension Update: ILSVare
 
 Type 1 SCD -- MERGE from stg.dim_ILSVare (delta) via map.ILSVare for DW_EK resolution.
 dw_ek_UNSPSC and dw_ek_UNSPSC_intern resolved here (at dim-time) via map.UNSPSC.
+dw_ek_ILSBruger_oprettet_af is resolved here via map.ILSBruger, from the creator
+CleanCode stg_dim_ILSVare stages. It is -1 only when staging gave the item no
+CleanCode (blank, over 6 characters or a list); any other unmatched value points
+at a derived user. A creator CleanCode that map.ILSBruger does not hold raises
+(check_ilsbruger_mapped): the map is insert-only, so a full_load can stage a user
+that map_ILSBruger has not minted yet. A delta run resolves only the items it
+restages, so an item whose creator appears in ILS later is resolved on its next
+change or by a full_load.
 """
 
 from core.dfm_config import RunModeConfig
@@ -16,6 +24,8 @@ from core.dfm_manager import DfmManager
 from core.resources import MSSQLResource
 from dagster import AssetExecutionContext, AssetKey, MaterializeResult, asset
 from DSA.SQL.common.dato_dimension import dato_key
+from DSA.SQL.common.ilsbruger_map_guard import check_ilsbruger_mapped
+from utils.sql.write_timestamp import WRITE_TIMESTAMP_UTC
 
 RESOLVE_SQL = f"""
     DROP TABLE IF EXISTS #IlsVare_Resolved;
@@ -50,8 +60,7 @@ RESOLVE_SQL = f"""
         NULLIF(stg.faelvnr, '') AS faelles_varenummer,
         NULLIF(stg.ean_vnr, '') AS ean_varenummer,
         NULLIF(stg.billed, '') AS billede,
-        UPPER(NULLIF(stg.oprbruger, '')) AS opr_bruger,
-        NULLIF(stg.oprbruger_navn, '') AS opr_bruger_navn,
+        COALESCE(ub_map.dw_ek_ILSBruger, -1) AS dw_ek_ILSBruger_oprettet_af,
         NULLIF(stg.billedli, '') AS weblink,
         NULLIF(stg.ejlukkes, '') AS maa_ikke_lukkes,
         NULLIF(stg.steril, '') AS hygiejne,
@@ -77,10 +86,13 @@ RESOLVE_SQL = f"""
             THEN LEFT(LTRIM(RTRIM(stg.unspsc2)), LEN(LTRIM(RTRIM(stg.unspsc2))) - 2)
             ELSE NULLIF(LTRIM(RTRIM(stg.unspsc2)), '')
         END
+    -- ILSBRUGER_ + initials: the user vare.oprbruger names, or a derived user
+    LEFT JOIN [map].[ILSBruger] ub_map
+        ON ub_map.clean_code_ILSBruger = stg.clean_code_ILSBruger_oprettet_af
     WHERE stg.rn = 1;
 """
 
-MERGE_SQL = """
+MERGE_SQL = f"""
     MERGE INTO [dim].[ILSVare] AS tgt
     USING #IlsVare_Resolved AS src
         ON tgt.dw_ek_ILSVare = src.dw_ek_ILSVare
@@ -93,7 +105,7 @@ MERGE_SQL = """
             src.dw_ek_Dato_oprettet, src.dato_tid_oprettet,
             src.dw_ek_UNSPSC, src.dw_ek_UNSPSC_intern,
             src.faelles_varenummer, src.ean_varenummer, src.billede,
-            src.opr_bruger, src.opr_bruger_navn, src.weblink,
+            src.dw_ek_ILSBruger_oprettet_af, src.weblink,
             src.maa_ikke_lukkes, src.hygiejne, src.aktiv
         EXCEPT
         SELECT
@@ -104,7 +116,7 @@ MERGE_SQL = """
             tgt.dw_ek_Dato_oprettet, tgt.dato_tid_oprettet,
             tgt.dw_ek_UNSPSC, tgt.dw_ek_UNSPSC_intern,
             tgt.faelles_varenummer, tgt.ean_varenummer, tgt.billede,
-            tgt.opr_bruger, tgt.opr_bruger_navn, tgt.weblink,
+            tgt.dw_ek_ILSBruger_oprettet_af, tgt.weblink,
             tgt.maa_ikke_lukkes, tgt.hygiejne, tgt.aktiv
     ) THEN UPDATE SET
         tgt.clean_code_ILSVare = src.clean_code_ILSVare,
@@ -129,13 +141,12 @@ MERGE_SQL = """
         tgt.faelles_varenummer = src.faelles_varenummer,
         tgt.ean_varenummer = src.ean_varenummer,
         tgt.billede = src.billede,
-        tgt.opr_bruger = src.opr_bruger,
-        tgt.opr_bruger_navn = src.opr_bruger_navn,
+        tgt.dw_ek_ILSBruger_oprettet_af = src.dw_ek_ILSBruger_oprettet_af,
         tgt.weblink = src.weblink,
         tgt.maa_ikke_lukkes = src.maa_ikke_lukkes,
         tgt.hygiejne = src.hygiejne,
         tgt.aktiv = src.aktiv,
-        tgt.dw_timestamp_update = SYSDATETIME()
+        tgt.dw_timestamp_update = {WRITE_TIMESTAMP_UTC}
     WHEN NOT MATCHED THEN INSERT (
         dw_ek_ILSVare, clean_code_ILSVare, varenummer,
         varenavn, varenavn2,
@@ -146,7 +157,7 @@ MERGE_SQL = """
         dw_ek_Dato_oprettet, dato_tid_oprettet,
         dw_ek_UNSPSC, dw_ek_UNSPSC_intern,
         faelles_varenummer, ean_varenummer, billede,
-        opr_bruger, opr_bruger_navn, weblink,
+        dw_ek_ILSBruger_oprettet_af, weblink,
         maa_ikke_lukkes, hygiejne,
         aktiv, dw_timestamp_insert, dw_timestamp_update
     ) VALUES (
@@ -159,9 +170,9 @@ MERGE_SQL = """
         src.dw_ek_Dato_oprettet, src.dato_tid_oprettet,
         src.dw_ek_UNSPSC, src.dw_ek_UNSPSC_intern,
         src.faelles_varenummer, src.ean_varenummer, src.billede,
-        src.opr_bruger, src.opr_bruger_navn, src.weblink,
+        src.dw_ek_ILSBruger_oprettet_af, src.weblink,
         src.maa_ikke_lukkes, src.hygiejne,
-        src.aktiv, SYSDATETIME(), SYSDATETIME()
+        src.aktiv, {WRITE_TIMESTAMP_UTC}, {WRITE_TIMESTAMP_UTC}
     );
 """
 
@@ -169,8 +180,8 @@ MERGE_SQL = """
 # INSERT ... WITH (TABLOCK) can be minimally logged, whereas MERGE is always fully
 # logged. The source draws dw_ek_ILSVare from map.ILSVare (IDENTITY >= 1), so it
 # never collides with the -1 sentinel. Columns/order/timestamp expressions mirror
-# the WHEN NOT MATCHED THEN INSERT branch exactly (bare SYSDATETIME()).
-INSERT_SQL = """
+# the WHEN NOT MATCHED THEN INSERT branch exactly (WRITE_TIMESTAMP_UTC).
+INSERT_SQL = f"""
     INSERT INTO [dim].[ILSVare] WITH (TABLOCK) (
         dw_ek_ILSVare, clean_code_ILSVare, varenummer,
         varenavn, varenavn2,
@@ -181,7 +192,7 @@ INSERT_SQL = """
         dw_ek_Dato_oprettet, dato_tid_oprettet,
         dw_ek_UNSPSC, dw_ek_UNSPSC_intern,
         faelles_varenummer, ean_varenummer, billede,
-        opr_bruger, opr_bruger_navn, weblink,
+        dw_ek_ILSBruger_oprettet_af, weblink,
         maa_ikke_lukkes, hygiejne,
         aktiv, dw_timestamp_insert, dw_timestamp_update
     )
@@ -195,9 +206,9 @@ INSERT_SQL = """
         src.dw_ek_Dato_oprettet, src.dato_tid_oprettet,
         src.dw_ek_UNSPSC, src.dw_ek_UNSPSC_intern,
         src.faelles_varenummer, src.ean_varenummer, src.billede,
-        src.opr_bruger, src.opr_bruger_navn, src.weblink,
+        src.dw_ek_ILSBruger_oprettet_af, src.weblink,
         src.maa_ikke_lukkes, src.hygiejne,
-        src.aktiv, SYSDATETIME(), SYSDATETIME()
+        src.aktiv, {WRITE_TIMESTAMP_UTC}, {WRITE_TIMESTAMP_UTC}
     FROM #IlsVare_Resolved src;
 """
 
@@ -210,6 +221,7 @@ INSERT_SQL = """
         AssetKey(["erp", "stg_dim_ILSVare"]),
         "map_ILSVare",
         AssetKey(["map_UNSPSC"]),
+        "map_ILSBruger",
     ],
     tags={
         "domain": "erp",
@@ -237,6 +249,13 @@ def dim_ILSVare(
         with mssql_target_staging.get_connection() as conn:
             cursor = conn.cursor()
             try:
+                check_ilsbruger_mapped(
+                    cursor,
+                    "dim_ILSVare",
+                    "[stg].[dim_ILSVare]",
+                    ("clean_code_ILSBruger_oprettet_af",),
+                )
+
                 cursor.execute(RESOLVE_SQL)
                 resolved_count = cursor.rowcount
                 context.log.info(f"Resolved {resolved_count} rows via map")

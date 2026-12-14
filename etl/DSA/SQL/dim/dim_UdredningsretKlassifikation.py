@@ -13,7 +13,7 @@ Type 1 SCD.
 The attribute values are constant within a member by construction (the
 clean_code hashes exactly those eight values), so MAX() per group reads the
 value without inventing an order — the same idiom as DRG's classification.
-Only two of the eight live on stg.dim_UdredningsretEgenskaber, so the raw
+Only two of the eight live on stg.dim_Udredningsforloeb, so the raw
 values are read from stg.pre_Udredningsforloeb joined on the forloeb
 clean_code the two tables share (decision U12): the transaction dimension
 stays free of indicator duplicates and US-3 staging is untouched.
@@ -45,6 +45,7 @@ from DSA.SQL.staging.udredningsret_kolonner import (
     UKENDT_TEKST,
     tekst_case_sql,
 )
+from utils.sql.write_timestamp import WRITE_TIMESTAMP_UTC
 
 ATTRIBUTTER: tuple[str, ...] = KLASSIFIKATION_ATTRIBUTTER
 
@@ -108,7 +109,7 @@ _resolve_cols = ",\n    ".join(_resolve_udtryk(c) for c in KOLONNER)
 
 UNMAPPED_SQL = """
 SELECT COUNT(*)
-FROM [stg].[dim_UdredningsretEgenskaber] ds
+FROM [stg].[dim_Udredningsforloeb] ds
 LEFT JOIN [map].[UdredningsretKlassifikation] m
     ON m.[clean_code_UdredningsretKlassifikation] = ds.[clean_code_UdredningsretKlassifikation]
 WHERE m.[dw_ek_UdredningsretKlassifikation] IS NULL;
@@ -132,7 +133,7 @@ FROM (
     SELECT
         ds.[clean_code_UdredningsretKlassifikation],
         {_max_attrs}
-    FROM [stg].[dim_UdredningsretEgenskaber] ds
+    FROM [stg].[dim_Udredningsforloeb] ds
     INNER JOIN [stg].[pre_Udredningsforloeb] p
         ON p.[clean_code_Udredningsforloeb] = ds.[clean_code_Udredningsforloeb]
     GROUP BY ds.[clean_code_UdredningsretKlassifikation]
@@ -165,7 +166,7 @@ WHEN MATCHED AND EXISTS (
 ) THEN
     UPDATE SET
         {_updates},
-        tgt.[dw_timestamp_update] = CAST(SYSDATETIME() AS datetime2(0))
+        tgt.[dw_timestamp_update] = {WRITE_TIMESTAMP_UTC}
 
 WHEN NOT MATCHED BY TARGET THEN
     INSERT (
@@ -177,8 +178,8 @@ WHEN NOT MATCHED BY TARGET THEN
     VALUES (
         src.[dw_ek_UdredningsretKlassifikation],
         {_src_cols},
-        CAST(SYSDATETIME() AS datetime2(0)),
-        CAST(SYSDATETIME() AS datetime2(0))
+        {WRITE_TIMESTAMP_UTC},
+        {WRITE_TIMESTAMP_UTC}
     );
 """
 
@@ -192,8 +193,8 @@ INSERT INTO [dim].[UdredningsretKlassifikation] WITH (TABLOCK) (
 SELECT
     src.[dw_ek_UdredningsretKlassifikation],
     {_src_cols},
-    CAST(SYSDATETIME() AS datetime2(0)),
-    CAST(SYSDATETIME() AS datetime2(0))
+    {WRITE_TIMESTAMP_UTC},
+    {WRITE_TIMESTAMP_UTC}
 FROM #UdredningsretKlassifikation src;
 """
 
@@ -202,10 +203,10 @@ FROM #UdredningsretKlassifikation src;
 # forloeb were not in this delta batch only through this global refresh
 # across ALL members. Idempotent: it touches a row only when the text
 # actually differs, and never the -1 sentinel.
-FORLOEBSLABEL_REFRESH_SQL = """
+FORLOEBSLABEL_REFRESH_SQL = f"""
 UPDATE k
 SET k.[forloebslabel_tekst] = s.[display],
-    k.[dw_timestamp_update] = CAST(SYSDATETIME() AS datetime2(0))
+    k.[dw_timestamp_update] = {WRITE_TIMESTAMP_UTC}
 FROM [dim].[UdredningsretKlassifikation] k
 INNER JOIN [codesystem].[SKSConcept] s
     ON s.[code] = UPPER(LTRIM(RTRIM(k.[forloebslabel])))
@@ -219,7 +220,7 @@ WHERE k.[dw_ek_UdredningsretKlassifikation] <> -1
     compute_kind="mssql",
     deps=[
         AssetKey(["map_UdredningsretKlassifikation"]),
-        AssetKey(["udredningsret", "stg_dim_UdredningsretEgenskaber"]),
+        AssetKey(["udredningsret", "stg_dim_Udredningsforloeb"]),
         AssetKey(["udredningsret", "pre_stg_Udredningsforloeb"]),
         AssetKey(["cs_sks"]),
     ],
@@ -322,7 +323,7 @@ def dim_UdredningsretKlassifikation(
             "forloebslabel_refreshed": forloebslabel_refresh,
             "table": "dim.UdredningsretKlassifikation",
             "source_tables": (
-                "stg.dim_UdredningsretEgenskaber + stg.pre_Udredningsforloeb + "
+                "stg.dim_Udredningsforloeb + stg.pre_Udredningsforloeb + "
                 "map.UdredningsretKlassifikation + codesystem.SKSConcept"
             ),
             "scd_type": "Type 1 (overwrite)",

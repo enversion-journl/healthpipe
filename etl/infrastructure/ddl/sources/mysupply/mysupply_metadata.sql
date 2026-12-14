@@ -37,6 +37,7 @@ BEGIN
         [By]                              NVARCHAR(MAX)   NULL,
 
         -- DWH audit columns
+        [dw_is_deleted]         BIT            NOT NULL CONSTRAINT [DF_mysupply_metadata_dw_is_deleted] DEFAULT (0),
         [dw_timestamp_insert]   DATETIME2(0)   NOT NULL,
         [dw_timestamp_update]   DATETIME2(0)   NOT NULL,
 

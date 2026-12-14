@@ -267,10 +267,10 @@ SELECT 'fct.Postering duplicates' AS check_item,
         ELSE '❌ FAIL'
     END AS status
 FROM (
-        SELECT ref_ledgertrans_id,
+        SELECT bk_ref_ledgertrans_id,
             COUNT(*) AS cnt
         FROM fct.Postering
-        GROUP BY ref_ledgertrans_id
+        GROUP BY bk_ref_ledgertrans_id
         HAVING COUNT(*) > 1
     ) dups;
 -- ============================================================================

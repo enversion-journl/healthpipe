@@ -15,6 +15,15 @@ staged candidate CVR that map.Kreditor holds â€” se_nr, then cvr_nr, then lnr â€
 and is -1 when none matches, always for giro = 'Person' rows.
 kreditor_match_kilde names the code that matched.
 
+dw_ek_ILSBruger_oprettet_af and dw_ek_ILSBruger_ajourfoert_af (the supplier's creator
+and last-updating user, lev.oprbruger and lev.bruger) are resolved here via
+map.ILSBruger, from the CleanCodes stg_dim_ILSLeverandoer stages. A key is -1 only when
+staging gave the supplier no CleanCode (blank, over 6 characters or a list); any other
+unmatched value points at a derived user. A CleanCode that map.ILSBruger does not hold
+raises (check_ilsbruger_mapped): the map is insert-only, so a full_load can stage a user
+that map_ILSBruger has not minted yet. The dimension is restaged in full on every run, so
+a supplier whose user appears in ILS later is resolved on the next run.
+
 No soft delete: arc.ils_lev keeps rows the source removes (detect_deletes=False),
 so aktiv is the status as last seen in ILS.
 """
@@ -24,6 +33,8 @@ from core.dfm_manager import DfmManager
 from core.resources import MSSQLResource
 from dagster import AssetExecutionContext, AssetKey, Failure, MaterializeResult, asset
 from DSA.SQL.common.dato_dimension import dato_key
+from DSA.SQL.common.ilsbruger_map_guard import check_ilsbruger_mapped
+from utils.sql.write_timestamp import WRITE_TIMESTAMP_UTC
 
 # Outrigger cascade to dim.Kreditor, in priority order:
 # (staging clean code, map.Kreditor alias, kreditor_match_kilde value).
@@ -69,15 +80,21 @@ SOURCE_SQL = f"""
         s.standard_leveringsdage,
         {dato_key('s.dato_tid_oprettet')} AS dw_ek_Dato_oprettet,
         s.dato_tid_oprettet,
-        s.opr_bruger,
+        COALESCE(ub_oprettet.dw_ek_ILSBruger, -1) AS dw_ek_ILSBruger_oprettet_af,
         {dato_key('s.dato_tid_ajourfoert')} AS dw_ek_Dato_ajourfoert,
         s.dato_tid_ajourfoert,
-        s.ajourfoert_bruger
+        COALESCE(ub_ajourfoert.dw_ek_ILSBruger, -1) AS dw_ek_ILSBruger_ajourfoert_af
     INTO #ILSLeverandoer_Source
     FROM [stg].[dim_ILSLeverandoer] s
     INNER JOIN [map].[ILSLeverandoer] m
         ON m.clean_code_ILSLeverandoer = s.clean_code_ILSLeverandoer
-{_KREDITOR_JOINS};
+{_KREDITOR_JOINS}
+    -- ILSBRUGER_ + initials: the user lev.oprbruger names, or a derived user
+    LEFT JOIN [map].[ILSBruger] ub_oprettet
+        ON ub_oprettet.clean_code_ILSBruger = s.clean_code_ILSBruger_oprettet_af
+    -- ILSBRUGER_ + initials: the user lev.bruger names, or a derived user
+    LEFT JOIN [map].[ILSBruger] ub_ajourfoert
+        ON ub_ajourfoert.clean_code_ILSBruger = s.clean_code_ILSBruger_ajourfoert_af;
 
     CREATE UNIQUE CLUSTERED INDEX IX_ILSLeverandoer_Source_EK
     ON #ILSLeverandoer_Source(dw_ek_ILSLeverandoer);
@@ -108,11 +125,11 @@ _CHANGE_CHECK = """
                 OR ISNULL(tgt.dw_ek_Dato_oprettet, -1) <> ISNULL(src.dw_ek_Dato_oprettet, -1)
                 OR ISNULL(tgt.dato_tid_oprettet, '1900-01-01') <>
                    ISNULL(src.dato_tid_oprettet, '1900-01-01')
-                OR ISNULL(tgt.opr_bruger, '') <> ISNULL(src.opr_bruger, '')
+                OR tgt.dw_ek_ILSBruger_oprettet_af <> src.dw_ek_ILSBruger_oprettet_af
                 OR ISNULL(tgt.dw_ek_Dato_ajourfoert, -1) <> ISNULL(src.dw_ek_Dato_ajourfoert, -1)
                 OR ISNULL(tgt.dato_tid_ajourfoert, '1900-01-01') <>
                    ISNULL(src.dato_tid_ajourfoert, '1900-01-01')
-                OR ISNULL(tgt.ajourfoert_bruger, '') <> ISNULL(src.ajourfoert_bruger, '')
+                OR tgt.dw_ek_ILSBruger_ajourfoert_af <> src.dw_ek_ILSBruger_ajourfoert_af
 """
 
 MERGE_SQL = f"""
@@ -138,11 +155,11 @@ MERGE_SQL = f"""
             tgt.standard_leveringsdage = src.standard_leveringsdage,
             tgt.dw_ek_Dato_oprettet = src.dw_ek_Dato_oprettet,
             tgt.dato_tid_oprettet = src.dato_tid_oprettet,
-            tgt.opr_bruger = src.opr_bruger,
+            tgt.dw_ek_ILSBruger_oprettet_af = src.dw_ek_ILSBruger_oprettet_af,
             tgt.dw_ek_Dato_ajourfoert = src.dw_ek_Dato_ajourfoert,
             tgt.dato_tid_ajourfoert = src.dato_tid_ajourfoert,
-            tgt.ajourfoert_bruger = src.ajourfoert_bruger,
-            tgt.dw_timestamp_update = CAST(SYSDATETIME() AS datetime2(0))
+            tgt.dw_ek_ILSBruger_ajourfoert_af = src.dw_ek_ILSBruger_ajourfoert_af,
+            tgt.dw_timestamp_update = {WRITE_TIMESTAMP_UTC}
 
     WHEN NOT MATCHED BY TARGET THEN
         INSERT (
@@ -161,10 +178,10 @@ MERGE_SQL = f"""
             standard_leveringsdage,
             dw_ek_Dato_oprettet,
             dato_tid_oprettet,
-            opr_bruger,
+            dw_ek_ILSBruger_oprettet_af,
             dw_ek_Dato_ajourfoert,
             dato_tid_ajourfoert,
-            ajourfoert_bruger,
+            dw_ek_ILSBruger_ajourfoert_af,
             dw_timestamp_insert,
             dw_timestamp_update
         )
@@ -184,12 +201,12 @@ MERGE_SQL = f"""
             src.standard_leveringsdage,
             src.dw_ek_Dato_oprettet,
             src.dato_tid_oprettet,
-            src.opr_bruger,
+            src.dw_ek_ILSBruger_oprettet_af,
             src.dw_ek_Dato_ajourfoert,
             src.dato_tid_ajourfoert,
-            src.ajourfoert_bruger,
-            CAST(SYSDATETIME() AS datetime2(0)),
-            CAST(SYSDATETIME() AS datetime2(0))
+            src.dw_ek_ILSBruger_ajourfoert_af,
+            {WRITE_TIMESTAMP_UTC},
+            {WRITE_TIMESTAMP_UTC}
         )
     OUTPUT $action;
 """
@@ -201,6 +218,7 @@ MERGE_SQL = f"""
     deps=[
         AssetKey(["map_ILSLeverandoer"]),
         AssetKey(["map_Kreditor"]),
+        AssetKey(["map_ILSBruger"]),
         AssetKey(["erp", "stg_dim_ILSLeverandoer"]),
     ],
     tags={
@@ -249,6 +267,13 @@ def dim_ILSLeverandoer(
                             f"dw_ek_ILSLeverandoer in map.ILSLeverandoer (sample: {unmapped[:5]})"
                         )
                     )
+
+                check_ilsbruger_mapped(
+                    cursor,
+                    "dim_ILSLeverandoer",
+                    "[stg].[dim_ILSLeverandoer]",
+                    ("clean_code_ILSBruger_oprettet_af", "clean_code_ILSBruger_ajourfoert_af"),
+                )
 
                 cursor.execute(SOURCE_SQL)
                 cursor.execute(MERGE_SQL)

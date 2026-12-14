@@ -19,6 +19,8 @@ from functools import lru_cache
 from pathlib import Path
 from typing import Any
 
+from utils.sql.write_timestamp import WRITE_TIMESTAMP_UTC
+
 
 def conceptmap_rows_from_csv(rows: list[dict[str, Any]]) -> list[tuple]:
     """Convert DSI ``ext_csv_*`` CSV rows (dicts) to conceptmap MERGE tuples.
@@ -128,15 +130,15 @@ def merge_conceptmap_table(
                 target.[source_display] = source.[source_display],
                 target.[relationship] = source.[relationship],
                 target.[target_display] = source.[target_display],
-                target.[dw_timestamp_update] = CAST(SYSDATETIME() AS datetime2(0))
+                target.[dw_timestamp_update] = {WRITE_TIMESTAMP_UTC}
         WHEN NOT MATCHED BY TARGET THEN
             INSERT ([source_code], [source_display], [relationship],
                     [target_code], [target_display],
                     [dw_timestamp_insert], [dw_timestamp_update])
             VALUES (source.[source_code], source.[source_display], source.[relationship],
                     source.[target_code], source.[target_display],
-                    CAST(SYSDATETIME() AS datetime2(0)),
-                    CAST(SYSDATETIME() AS datetime2(0)))
+                    {WRITE_TIMESTAMP_UTC},
+                    {WRITE_TIMESTAMP_UTC})
         {delete_clause}
         OUTPUT $action;
     """

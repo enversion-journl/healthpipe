@@ -15,7 +15,7 @@ Coverage:
   4. full_load mode on RunModeConfig also enables delete detection
   5. flow_start_key populates new_checkpoint from a sibling state row
   6. checkpoint_query determines new_checkpoint from SQL after MERGE
-  7. Fallback to SYSDATETIME when no checkpoint_query and no flow_start_key
+  7. Fallback to SYSUTCDATETIME when no checkpoint_query and no flow_start_key
   8. ArchiveMergeConfig __post_init__ validates tuple fields
   9. validate_checkpoint_value accepts/rejects correct formats
 """
@@ -220,8 +220,8 @@ class TestAdvanceCheckpointTrue:
         assert result.new_checkpoint == "2025-07-01 00:00:00"
 
     @patch("core.archive_merge.DfmManager")
-    def test_falls_back_to_sysdatetime_when_no_query_no_flow_start(self, MockDfmManager):
-        """Without checkpoint_query or flow_start_key, set_checkpoint uses SYSDATETIME."""
+    def test_falls_back_to_sysutcdatetime_when_no_query_no_flow_start(self, MockDfmManager):
+        """Without checkpoint_query or flow_start_key, set_checkpoint uses SYSUTCDATETIME."""
         mock_dfm = MagicMock()
         mock_dfm.start_dfm_run.return_value = MagicMock(log_id=5, checkpoint=None)
         mock_dfm.get_checkpoint.return_value = "2025-08-01 09:00:00.000"

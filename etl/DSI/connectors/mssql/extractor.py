@@ -17,7 +17,7 @@ from __future__ import annotations
 import os
 import time
 from dataclasses import dataclass
-from datetime import date, datetime
+from datetime import UTC, date, datetime
 from decimal import Decimal
 from typing import Any, cast
 
@@ -991,7 +991,7 @@ class MssqlExtractor(SqlExtractor):
                 extract_result.columns_info,
             )
 
-            load_timestamp = datetime.utcnow().replace(microsecond=0)
+            load_timestamp = datetime.now(UTC).replace(microsecond=0, tzinfo=None)
             partition_date = _parse_partition_date(partition_key) if partition_key else None
 
             data = [
@@ -1151,7 +1151,7 @@ class MssqlExtractor(SqlExtractor):
                     avoid_max_types=use_bulkcopy,
                 )
 
-                load_timestamp = datetime.utcnow().replace(microsecond=0)
+                load_timestamp = datetime.now(UTC).replace(microsecond=0, tzinfo=None)
                 partition_date = _parse_partition_date(partition_key) if partition_key else None
 
                 if use_bulkcopy:
@@ -1293,7 +1293,7 @@ class MssqlExtractor(SqlExtractor):
                     avoid_max_types=use_bulkcopy,
                 )
 
-                load_timestamp = datetime.utcnow().replace(microsecond=0)
+                load_timestamp = datetime.now(UTC).replace(microsecond=0, tzinfo=None)
                 partition_date = _parse_partition_date(partition_key) if partition_key else None
 
                 if use_bulkcopy:

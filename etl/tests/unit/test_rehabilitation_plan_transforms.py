@@ -84,7 +84,7 @@ def _yder_receiver(**overrides):
     """A yder (practitioner) receiver row — afdeling columns are NULL.
 
     TRANSMISSION_TIME is a ``str`` (not a ``datetime``): arc's column is
-    NVARCHAR(100), and ``fetch_child_rows_for_batch`` delivers strings in
+    NVARCHAR(100), and ``chunked_in_fetch_grouped`` delivers strings in
     production.
     """
     row = {

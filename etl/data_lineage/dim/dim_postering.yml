@@ -9,14 +9,17 @@ dso_lineage:
   TableName: dim.Postering
   Domain: [ERP]
   Description: "Finanspostering-dimension fra SydAX"
-  Grain: "Én række pr. finanspostering (ref_ledgertrans_id)"
+  Grain: "Én række pr. finanspostering (bk_ref_ledgertrans_id)"
+  Privacy: >
+    transaktionstekst og posteringstekst er brugerindtastet fritekst fra SydAX og
+    kan derfor indeholde personfølsomme oplysninger (navne/CPR). Basismodellen
+    maskerer ikke felterne; maskering er datamartens ansvar.
 
   SourceSystems:
     - sydax: [Kreditor.Kreditortransaktion, Finans.Finanspostering]
 
   Columns:
     dw_ek_Postering:          { Type: PK, DataType: INT }
-    ref_ledgertrans_id:        { DataType: BIGINT, Source: [sydax.Finans.Finanspostering.ref_LedgertransId] }
     bk_ref_ledgertrans_id:     { DataType: BIGINT, Source: [sydax.Finans.Finanspostering.ref_LedgertransId] }
     ref_vend_trans_id:          { DataType: BIGINT, Source: [sydax.Kreditor.Kreditortransaktion.ref_VendTransId] }
     dokument_id:               { DataType: BIGINT, Source: [sydax.Kreditor.Kreditortransaktion.DokumentId] }

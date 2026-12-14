@@ -24,7 +24,7 @@ from DSA.CodeSystem.sor.sor import (
     build_sor_codesystem,
     build_sor_codesystem_streaming,
 )
-from DSA.FHIR.utils.sql_on_fhir.period_keys import DW_TIMEZONE
+from utils.business_time import DW_TIMEZONE
 
 pytestmark = pytest.mark.unit
 

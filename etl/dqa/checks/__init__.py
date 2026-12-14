@@ -17,6 +17,7 @@ from dqa.checks import (  # noqa: F401  (imported for registration side effects)
     completeness,
     custom_sql,
     dso_reconciliation,
+    dw_keys,
     fhir_server_reconciliation,
     freshness,
     not_null,
@@ -41,4 +42,5 @@ __all__ = [
     "patient_arc_integrity",
     "fhir_server_reconciliation",
     "dso_reconciliation",
+    "dw_keys",
 ]

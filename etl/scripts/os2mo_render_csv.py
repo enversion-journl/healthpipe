@@ -43,6 +43,7 @@ for _variable, _placeholder in _SOURCE_SYSTEM_PLACEHOLDERS.items():
     os.environ.setdefault(_variable, _placeholder)
 
 from core.resources import MSSQLResource  # noqa: E402
+from DSA.FHIR.utils.sql_on_fhir.period_keys import DW_TIMEZONE  # noqa: E402
 from DSO.export.os2mo.codesystem_assets import read_export_set  # noqa: E402
 from DSO.export.os2mo.codesystems import CODESYSTEM_EXPORTS  # noqa: E402
 from utils.os2mo.csv_format import render_csv, write_csv  # noqa: E402
@@ -77,7 +78,7 @@ def staging_from_env() -> MSSQLResource:
 
 def render(mssql: MSSQLResource, codesystems: list[str], out_dir: Path) -> list[Path]:
     """Build and write one file per codesystem; return the written paths."""
-    built_at = datetime.now().replace(microsecond=0)
+    built_at = datetime.now(DW_TIMEZONE).replace(microsecond=0, tzinfo=None)
     written = []
     for name in codesystems:
         spec = SPECS[name]

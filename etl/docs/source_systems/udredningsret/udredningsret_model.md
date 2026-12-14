@@ -22,8 +22,8 @@ Alle tal er målt på healthpipe-dev 2026-09-12 mod `arc.udredningsret_mont` med
 arc.udredningsret_mont ──► stg.pre_Helbredsforloeb ──► map.Helbredsforloeb
         │                          │ (scope)
         ├──► stg.pre_Udredningsforloeb ──► stg.fct_Udredningsforloeb ──► map.Udredningsforloeb ──► fct.Udredningsforloeb
-        │                          └────► stg.dim_UdredningsretEgenskaber ─┬► map.UdredningsretKlassifikation ──► dim.UdredningsretKlassifikation
-        │                                                                  └► dim.UdredningsretEgenskaber (delt PK)
+        │                          └────► stg.dim_Udredningsforloeb ─┬► map.UdredningsretKlassifikation ──► dim.UdredningsretKlassifikation
+        │                                                                  └► dim.Udredningsforloeb (delt PK)
         ├──► stg.dim_Forloebsmarkoer ──► map.Forloebsmarkoer ──► dim.Forloebsmarkoer
         └──► stg.fct_UdredningsretMarkoer ──► map.UdredningsretMarkoer ──► fct.UdredningsretMarkoer
 ```
@@ -33,12 +33,12 @@ arc.udredningsret_mont ──► stg.pre_Helbredsforloeb ──► map.Helbredsf
 | kolonner/SQL | `DSA/SQL/staging/udredningsret_kolonner.py`, `udredningsret_staging_sql.py` | — | — |
 | fælles opslag | `DSA/SQL/common/dimension_lookup_temp_tables.py` (`create_borger_cpr_lookup_tables_sql`, `create_organisation_sor_lookup_table_sql`, flyttet fra `drg_staging_sql.py`, som re-eksporterer dem) | — | — |
 | pre_stg | `pre_stg_Helbredsforloeb.py`, `pre_stg_Udredningsforloeb.py` | `["udredningsret","pre_stg_Helbredsforloeb"]`, `["udredningsret","pre_stg_Udredningsforloeb"]` | `udredningsret_pre_staging` |
-| stg | `stg_fct_Udredningsforloeb.py`, `stg_dim_UdredningsretEgenskaber.py`, `stg_fct_UdredningsretMarkoer.py`, `stg_dim_Forloebsmarkoer.py` | `["udredningsret","stg_..."]` | `udredningsret_staging` |
+| stg | `stg_fct_Udredningsforloeb.py`, `stg_dim_Udredningsforloeb.py`, `stg_fct_UdredningsretMarkoer.py`, `stg_dim_Forloebsmarkoer.py` | `["udredningsret","stg_..."]` | `udredningsret_staging` |
 | borger | `DSA/FHIR/Patient/Patient_Udredningsret.py` (`fhir_patient_udredningsret`) | `fhir_patient_udredningsret` | `udredningsret_borger` (i `udredningsret_ingest_job`) |
 | map | `map_Helbredsforloeb.py`, `map_Udredningsforloeb.py`, `map_UdredningsretKlassifikation.py`, `map_Forloebsmarkoer.py` (US-4); `map_UdredningsretMarkoer.py` (US-5) | `map_<Tabel>` | `udredningsret_map` |
-| dim | `dim_UdredningsretKlassifikation.py`, `dim_UdredningsretEgenskaber.py`, `dim_Forloebsmarkoer.py` (US-4) | `dim_<Tabel>` | `udredningsret_dimension` |
+| dim | `dim_UdredningsretKlassifikation.py`, `dim_Udredningsforloeb.py`, `dim_Forloebsmarkoer.py` (US-4) | `dim_<Tabel>` | `udredningsret_dimension` |
 | fct | `fct_Udredningsforloeb.py` (US-4); `fct_UdredningsretMarkoer.py` (US-5) | `fct_<Tabel>` | `udredningsret_fact` |
-| lineage | `data_lineage/dim/dim_udredningsretklassifikation.yml`, `dim_udredningsretegenskaber.yml`, `dim_forloebsmarkoer.yml`, `data_lineage/fct/fct_udredningsforloeb.yml` (US-4); `data_lineage/fct/fct_udredningsretmarkoer.yml` (US-5) | — | — |
+| lineage | `data_lineage/dim/dim_udredningsretklassifikation.yml`, `dim_udredningsforloeb.yml`, `dim_forloebsmarkoer.yml`, `data_lineage/fct/fct_udredningsforloeb.yml` (US-4); `data_lineage/fct/fct_udredningsretmarkoer.yml` (US-5) | — | — |
 | DQA | `dqa/config/dwh_subjects.py` (`_FACTS`-post pr. fact, US-4/US-5), `dqa/config/udredningsret_subjects.py` (§9, US-6, registreret i `dqa/config/__init__.py`'s `ALL_SUBJECTS`); sensor-specen `dqa_udredningsret_after_publish` i `dqa/sensors.py` (US-6) | — | — |
 | DSO | `DSO/load/sync_udredningsret.py`, `UDREDNINGSRET_SYNC_CONFIGS` i `sync_configs.py` (også i `ALL_SYNC_CONFIGS`, som `dqa/dso.py` udleder `dso_reconciliation` af) | `dso_sync_<tabel i små bogstaver>`, fx `dso_sync_fct_udredningsretmarkoer` | `udredningsret_dso_sync` |
 | DDL | `infrastructure/ddl/tables/udredningsret/02_maps.sql`, `03_dims.sql`, `04_facts.sql`, `05_seeds.sql` | `staging_infra_udredningsret` (findes), `dso_infra_udredningsret` | infrastructure |
@@ -47,7 +47,7 @@ arc.udredningsret_mont ──► stg.pre_Helbredsforloeb ──► map.Helbredsf
 | tests | `tests/unit/test_udredningsret_dwh.py`, `test_udredningsret_markoer.py` (US-4/US-5), `test_udredningsret_dso.py` (US-6: sync-configs, assets, views, sensor, subjects) | — | — |
 
 Asset-form, DFM-håndtering og metadata følger DRG 1:1 (`pre_stg_DRGKontakt.py`, `stg_fct_DRGKontakt.py`,
-`map_DRGKontakt.py`, `dim_DRGKontaktKlassifikation.py`, `dim_DRGKontaktEgenskaber.py`, `fct_DRGKontakt.py`).
+`map_DRGKontakt.py`, `dim_DRGKontaktKlassifikation.py`, `dim_DRGKontakt.py`, `fct_DRGKontakt.py`).
 Prosa i kode er engelsk (review F21 på MR !94); identifikatorer, tests og docs er danske.
 
 ## 2. Forretningsnøgler og clean_codes
@@ -67,7 +67,7 @@ Læsbar sammenkædning frem for hash overalt, hvor den holder sig under 255 tegn
 `clean_code_DRGKontakt` `VARCHAR(255)`); kun klassifikationen hashes (læsbarheden bæres af dimensionsrækken).
 
 **Løbenummer på udredningsforløb** bevares fra `map.Udredningsforloeb` og
-`dim.UdredningsretEgenskaber`, også for retirerede forløb. Et eksisterende forløb genfindes inden for
+`dim.Udredningsforloeb`, også for retirerede forløb. Et eksisterende forløb genfindes inden for
 samme `(helbredsforløb, startdato)` på første forløbselement-UUID og startmarkør-UUID. Hvis
 forløbselementet er entydigt i både historik og aktuel leverance, kan en genudstedt startmarkør-UUID
 også genfindes. NULL-markør-id matches NULL eksplicit; det gælder også historik uden begge UUID’er.
@@ -82,10 +82,10 @@ clean_code og de eksisterende `dw_ek` bevares; der kræves ingen ændring af tab
 
 ### 3.1 Scope og delta-vindue (`stg.pre_Helbredsforloeb` er scope-tabellen)
 
-- Checkpoint = MIN over de downstream ejere `("dim","UdredningsretEgenskaber")`,
+- Checkpoint = MIN over de downstream ejere `("dim","Udredningsforloeb")`,
   `("dim","UdredningsretKlassifikation")`, `("dim","Forloebsmarkoer")`, `("fct","Udredningsforloeb")`,
-  `("fct","UdredningsretMarkoer")` (som `pre_stg_DRGKontakt`) — men **en ejer uden checkpoint tvinger fuld load** (U11,
-  afviger fra DRG, som springer `None` over). `mode=full_load` ⇒ intet checkpoint.
+  `("fct","UdredningsretMarkoer")` (som `pre_stg_DRGKontakt`) — og **en ejer uden checkpoint tvinger fuld load** (U11,
+  `resolve_min_checkpoint` i `core/dfm_manager.py`). `mode=full_load` ⇒ intet checkpoint.
 - Delta-scope = helbredsforløb (`helbredsforloeb_noegle`) med **mindst én arc-række** (levende eller
   soft-slettet) med `dw_timestamp_update > checkpoint` **∪** helbredsforløb, hvis levende
   `fct.Udredningsforloeb`-rækker står med `dw_ek_Borger = -1` (så en borger, som natkæden har mintet
@@ -193,7 +193,7 @@ COUNT/COUNT DISTINCT-kontrol i assettet); nonclustered på `(helbredsforloeb_noe
 
 Unikt clustered index på `clean_code_UdredningsretMarkoer`.
 
-### 3.6 `stg.fct_Udredningsforloeb` og `stg.dim_UdredningsretEgenskaber` (fra `stg.pre_Udredningsforloeb`, samme grain)
+### 3.6 `stg.fct_Udredningsforloeb` og `stg.dim_Udredningsforloeb` (fra `stg.pre_Udredningsforloeb`, samme grain)
 
 `stg.fct_Udredningsforloeb`: `clean_code_Udredningsforloeb`, `clean_code_Helbredsforloeb`,
 `clean_code_UdredningsretKlassifikation`, `dw_ek_Borger` + `borger_opslag` (fra `stg.pre_Helbredsforloeb`),
@@ -207,7 +207,7 @@ mønster `[1-4]K[0-9][0-9]`, århundrede 20; andet → `''` ⇒ BLANK), `udredni
 `aktionsdiagnose_kode`, `diagnosekontakt_uuid`, `helbredsforloeb_id`, `antal_markoerer`, `antal_udredningsplaner`,
 `antal_afbrydelser`, `dw_haendelsestidspunkt` = `TRY_CONVERT(DATETIME2, startdato)`, `dw_is_deleted`, `dw_timestamp_update`.
 
-`stg.dim_UdredningsretEgenskaber`: `clean_code_Udredningsforloeb`, `clean_code_UdredningsretKlassifikation` og
+`stg.dim_Udredningsforloeb`: `clean_code_Udredningsforloeb`, `clean_code_UdredningsretKlassifikation` og
 attributterne `f_id`, `pk`, `start_markoer_kode`, `start_markoer_uuid`, `slut_markoer_kode`, `slut_markoer_uuid`,
 `seneste_markoer_dato`, `foerste_forloebselement_uuid`, `helbredsforloeb_id`, `forloeb_enhed_sor`,
 `kontakt_enhed_sor`, `aktionsdiagnose_kode`, `diagnosekontakt_uuid`, `opgoerelseskvartal`, `opgoerelsesmaaned`,
@@ -216,7 +216,7 @@ Attributlisten er ÉN tuple i `udredningsret_kolonner.py` (`EGENSKABER_ATTRIBUTT
 
 **Klassifikationens otte attributter** (`KLASSIFIKATION_ATTRIBUTTER`, i denne rækkefølge): `overholdt`,
 `aarsag`, `inden_30_dage`, `psykiatri`, `hjerteomraade`, `forloebslabel`, `bopaelsregion_forloeb`, `speciale`.
-Målt på dev 2026-09-13: **2.948** kombinationer i `stg.dim_UdredningsretEgenskaber` efter en fuld kørsel (< 10.000). Profileringens 3.105 var talt direkte på slutmarkørerne og tæller derfor også kombinationer fra markører, der ikke danner et forløb.
+Målt på dev 2026-09-13: **2.948** kombinationer i `stg.dim_Udredningsforloeb` efter en fuld kørsel (< 10.000). Profileringens 3.105 var talt direkte på slutmarkørerne og tæller derfor også kombinationer fra markører, der ikke danner et forløb.
 
 ## 4. map, dim og fct (US-4/US-5)
 
@@ -226,7 +226,7 @@ Som DRG (`tables/drg/02_maps.sql` … `05_seeds.sql`): map = `dw_ek_<Tabel> INT 
 clustered + `IX_Map_<Tabel>_DW_EK`; dims og facts PK på `dw_ek_*`; FK'er `INT NOT NULL CONSTRAINT [DF_<Tabel>_<kolonne>] DEFAULT -1`;
 sentinel-seeds -1 `'UNKNOWN'` for map og dim (aldrig for fct); constraint-navne `PK_Map_*`, `PK_Dim_*`, `PK_Fct_*`, `IX_*`, `DF_*`
 (søskende-konventionen fra DRG vinder over KONTEKST-blokkens `PK_udredningsret_*`, som allerede er brudt af `sources/udredningsret/UdredningsretLeverance.sql`).
-Audit `dw_timestamp_insert/update DATETIME2 NOT NULL DEFAULT SYSDATETIME()`. Ingen migration nødvendig: tabellerne er nye.
+Audit `dw_timestamp_insert/update DATETIME2 NOT NULL DEFAULT SYSUTCDATETIME()`. Ingen migration nødvendig: tabellerne er nye.
 
 ### 4.2 Tabeller
 
@@ -234,7 +234,7 @@ Audit `dw_timestamp_insert/update DATETIME2 NOT NULL DEFAULT SYSDATETIME()`. Ing
 `map.UdredningsretKlassifikation` (`NVARCHAR(100)`), `map.Forloebsmarkoer` (`VARCHAR(50)`), `map.UdredningsretMarkoer` (`VARCHAR(100)`).
 Insert-only: ét `INSERT … SELECT DISTINCT … WHERE NOT EXISTS` pr. map (hver har præcis én kilde, så DRG's `UNION ALL` over
 flere kilder er ikke nødvendig), aldrig MERGE/UPDATE/DELETE. Kilder: hf ← `stg.pre_Helbredsforloeb`;
-forløb + klassifikation ← `stg.dim_UdredningsretEgenskaber`; markør ← `stg.fct_UdredningsretMarkoer`; forløbsmarkør ← `stg.dim_Forloebsmarkoer`.
+forløb + klassifikation ← `stg.dim_Udredningsforloeb`; markør ← `stg.fct_UdredningsretMarkoer`; forløbsmarkør ← `stg.dim_Forloebsmarkoer`.
 `map.UdredningsretMarkoer` minter nøgler for **både levende og soft-slettede** stagede markører: en retireret markør skal
 beholde sit `dw_ek`, så den genoplives på den samme fact-række, når leverancen bringer den tilbage (§6). Sentinel -1 seedes
 som for de øvrige maps, men facten opløser sin egen nøgle med en INNER JOIN og skriver den derfor aldrig.
@@ -247,7 +247,7 @@ som for de øvrige maps, men facten opløser sin egen nøgle med en INNER JOIN o
 Kolonnetuplen afledes i dim-modulet af `KLASSIFIKATION_ATTRIBUTTER` (rå værdi efterfulgt af `<attribut>_tekst`, undtagen
 `speciale`, som er fritekst fra leverancen og forklarer sig selv); en unit-test holder den statiske DDL til samme tuple.
 
-**Kilden til de otte rå værdier (U12):** Kun `forloebslabel` og `speciale` ligger på `stg.dim_UdredningsretEgenskaber`. Medlemmet
+**Kilden til de otte rå værdier (U12):** Kun `forloebslabel` og `speciale` ligger på `stg.dim_Udredningsforloeb`. Medlemmet
 grupperes derfor på den stagede `clean_code_UdredningsretKlassifikation`, mens værdierne hentes fra `stg.pre_Udredningsforloeb`,
 joinet på det `clean_code_Udredningsforloeb`, de to stagingtabeller deler (samme grain, én række hver), med `MAX()` pr. attribut.
 Værdierne er konstante inden for gruppen, fordi hashen er dannet af netop de otte værdier, så `MAX()` opfinder ingen orden
@@ -271,7 +271,7 @@ Derfor har dimensionen også en dep på `cs_sks`.
 Sentinel -1 bærer `overholdt_tekst = 'Ukendt'` og `aarsag_tekst = 'Ukendt'`, så en rapport på tekstkolonnerne aldrig viser en tom
 celle for en uopløst nøgle.
 
-**dim.UdredningsretEgenskaber** (transaktionsdimension, delt PK `dw_ek_Udredningsforloeb` med facten via `map.Udredningsforloeb`, Type 1):
+**dim.Udredningsforloeb** (transaktionsdimension, delt PK `dw_ek_Udredningsforloeb` med facten via `map.Udredningsforloeb`, Type 1):
 PK + `clean_code_Udredningsforloeb` + `EGENSKABER_ATTRIBUTTER` (§3.6) + audit. Præcis én række pr. fact-række; ingen CPR.
 
 **dim.Forloebsmarkoer** (fælles, Type 1): `dw_ek_Forloebsmarkoer`, `clean_code_Forloebsmarkoer`, `kode`, `tekst`, `gruppe`,
@@ -284,8 +284,8 @@ PK + `clean_code_Udredningsforloeb` + `EGENSKABER_ATTRIBUTTER` (§3.6) + audit. 
 `indgaar_i_indikator BIT NOT NULL DEFAULT 0`, `overholdt BIT NULL`, `inden_30_dage BIT NULL`, `alder_ved_henvisning SMALLINT NULL`,
 `aktionsdiagnose_kode NVARCHAR(20) NULL`, `diagnosekontakt_uuid NVARCHAR(36) NULL`, `helbredsforloeb_id NVARCHAR(50) NULL`,
 `antal_markoerer INT NULL`, `antal_udredningsplaner INT NULL`, `antal_afbrydelser INT NULL`, `dw_haendelsestidspunkt DATETIME2 NULL`,
-`dw_is_deleted BIT NOT NULL DEFAULT 0`, audit. **Ingen** `dw_ek_UdredningsretEgenskaber`-kolonne: egenskabsdimensionen deler PK
-(som `fct.DRGKontakt`/`dim.DRGKontaktEgenskaber`; T4.5's kolonneliste rettes tilsvarende). Indexes: unikt filtreret på clean_code,
+`dw_is_deleted BIT NOT NULL DEFAULT 0`, audit. **Ingen** separat dimensionsnøgle: transaktionsdimensionen deler PK
+(som `fct.DRGKontakt`/`dim.DRGKontakt`; T4.5's kolonneliste rettes tilsvarende). Indexes: unikt filtreret på clean_code,
 Borger, Helbredsforloeb, Klassifikation, Organisation_Forloeb, Dato_Start, Dato_Opgoerelse, Watermark (`dw_timestamp_update`).
 
 **fct.UdredningsretMarkoer**: `dw_ek_UdredningsretMarkoer INT` PK, `clean_code_UdredningsretMarkoer VARCHAR(100) NULL`,
@@ -327,7 +327,7 @@ Udredningsforloeb, Helbredsforloeb, Forloebsmarkoer, Borger, Dato_Markoer, Water
   facts har en sentinel, så enhver række dér vælger MERGE-stien.
 - Hvert resolve-sæt (`#Temp`) får en **clustered nøgle på sin `dw_ek_*`, før MERGE'n kører** — både de tre dims og begge facts.
   MERGE'n matcher mod målets clustered PK på samme kolonne, så uden nøglen skal kilden sorteres eller hashes ved hver
-  kørsel; det betyder mest for `dim.UdredningsretEgenskaber` og de to facts, der bærer samme kardinalitet som kilden.
+  kørsel; det betyder mest for `dim.Udredningsforloeb` og de to facts, der bærer samme kardinalitet som kilden.
   Nøglen er bevidst **ikke** unik, så en dublet nås af tællingen nedenfor i stedet for at dø på en indeksbygning.
 - Grain-validering på hver facts resolve-sæt (COUNT vs COUNT DISTINCT på `clean_code_Udredningsforloeb` hhv.
   `clean_code_UdredningsretMarkoer`), hard-fail.
@@ -433,7 +433,7 @@ Teksterne er formuleret af os ud fra SDS' SKS-tekster og datamart-beskrivelsens 
   (den er `FK-None` i lineage og får kun sentinel-rate, intet referentielt tjek). Den læsbare identifikator rejser i
   stedet med som `helbredsforloeb_id` på begge facter.
   Én **kolonne** holdes også tilbage: `clean_code_Udredningsforloeb` på `fct.Udredningsforloeb` og
-  `dim.UdredningsretEgenskaber` bærer arkivets CPR-hash ordret og er derfor i `exclude_columns` på begge configs
+  `dim.Udredningsforloeb` bærer arkivets CPR-hash ordret og er derfor i `exclude_columns` på begge configs
   (**U18**); kolonnen findes på DSO-tabellen, men står NULL.
 - **DDL.** `dso_infra_udredningsret` kører kun `03_dims.sql` og `04_facts.sql` på DSO — aldrig `02_maps.sql`
   eller `05_seeds.sql`; -1-sentinellerne ankommer med synkroniseringen. **Dette repo bygger ingen views over
@@ -502,7 +502,7 @@ ville her sprede tjekkene på `fct.Udredningsforloeb` over to jobs uden gevinst.
 | 5 | `lang_udredningstid` | `fct.Udredningsforloeb.udredningstid_dage > 730` på levende rækker. Nævneren er kun rækker med `udredningstid_dage IS NOT NULL` (dvs. `indgaar_i_indikator`, U2), så raten følger udfaldene og ikke andelen af åbne forløb | INFO | 4.788 |
 | 6 | `aendret_indikatorvaerdi` | levende fact-rækker med `dw_timestamp_update > dw_timestamp_insert` **og** `dw_timestamp_update >= MAX(leverance_tidsstempel)` fra `meta.UdredningsretLeverance`. **Definitionen er ændret for at kunne udtrykkes** — se noten nedenfor | INFO | ~5.000/md forventet |
 | 7 | `soft_slettede_forloeb` | `fct.Udredningsforloeb` med `dw_is_deleted = 1`; nævneren er **hele** facten (levende + retirerede), så tallet er en andel af facten og ikke af det, der overlevede | INFO | 0 (første leverance) |
-| 8 | `sor_uden_opslag` | `dw_ek_Organisation_* = -1` samtidig med at den rå kode i `dim.UdredningsretEgenskaber` er ikke-blank (blank står lovligt på -1 og tælles ikke). **To checks**, ét pr. rolle (`forloeb_enhed_sor`, `kontakt_enhed_sor`), fordi rollerne fejler af hver sin grund | WARN | 0 og 0 |
+| 8 | `sor_uden_opslag` | `dw_ek_Organisation_* = -1` samtidig med at den rå kode i `dim.Udredningsforloeb` er ikke-blank (blank står lovligt på -1 og tælles ikke). **To checks**, ét pr. rolle (`forloeb_enhed_sor`, `kontakt_enhed_sor`), fordi rollerne fejler af hver sin grund | WARN | 0 og 0 |
 | 9 | `skiftet_foerste_markoer` | helbredsforløb med en **retireret** fact-række, hvor der findes en levende række under et **andet** `dw_ek_Helbredsforloeb` med samme `dw_ek_Borger` og samme `foerste_forloebselement_uuid`. **Præciseret** — se noten nedenfor | INFO | 0 (første leverance) |
 | 10 | `forloeb_pr_helbredsforloeb` | `FULL OUTER JOIN` på `clean_code_Helbredsforloeb` mellem arkivets `(helbredsforloeb_noegle, ikke-blankt F_ID)`-grupper og levende fact-rækker opløst gennem `map.Helbredsforloeb`; tæller helbredsforløb, hvor antallet afviger. Den årsagsuafhængige bagstopper for U13's net-globale kontroltotal og for U15 | ERROR | forventet 0 |
 
@@ -588,7 +588,7 @@ helbredsforløb, hvis `F_ID` er omnummereret (31 %/md), stå med gamle `F_ID` p�
 splittet i to grupper, dvs. fantomforløb med forkert startdato og splittede indikatormarkører. (b) ville genindføre 1,5 M
 tidsstempel-opdateringer om ugen og re-stage hele arkivet downstream (beslutning 2026-09-08 imod). U1 bevarer beslutningens
 hensigt (renummerering er ingen ændring) og gør staging korrekt.
-Aftager: `dim.UdredningsretEgenskaber.f_id`/`pk` er "senest leverede" for forløb, hvis markører er blevet re-staget; et forløb uden
+Aftager: `dim.Udredningsforloeb.f_id`/`pk` er "senest leverede" for forløb, hvis markører er blevet re-staget; et forløb uden
 nogen indholdsændring beholder den `F_ID`, det havde ved sidste staging (kun en egenskab — nøglen er `dw_ek_Udredningsforloeb`).
 Status: Fastlagt 2026-09-12.
 Kendt begrænsning (review 2026-09-12, lukket 2026-09-13 med U15): en **omgruppering** af markører mellem F_ID'er uden anden
@@ -615,7 +615,7 @@ varierer mellem markørerne (enhed, label eller bopælsregion) — én regel, é
 den tidligste vinder. Status: Fastlagt.
 
 **U5. Markører uden F_ID peger på sentinel -1, ikke -2.** Begrundelse: repoets map-baserede dimensioner har kun -1-seeds, og
-DQA's referentielle tjek ignorerer kun -1; -2 ville kræve et ekstra seedmedlem i `dim.UdredningsretEgenskaber`. Andelen (14 %)
+DQA's referentielle tjek ignorerer kun -1; -2 ville kræve et ekstra seedmedlem i `dim.Udredningsforloeb`. Andelen (14 %)
 er design, og DQA-cappen for rollen sættes med luft (0,20). Status: Fastlagt.
 
 **U6. Tællerne `antal_markoerer/antal_udredningsplaner/antal_afbrydelser` dannes i pre_stg fra arkivet, ikke fra markørfacten.**
@@ -632,8 +632,8 @@ verificeret. Status: Foreløbig.
 kørsel, indtil natkæden har mintet borgeren. Status: Fastlagt.
 
 **U11. En downstream-ejer uden checkpoint tvinger pre_stg til fuld load.** Valgt: `pre_stg_Helbredsforloeb` sætter
-checkpoint = `None`, hvis blot én af de fem ejere (§3.1) mangler checkpoint; ellers MIN. Alternativ: DRG's regel (spring `None` over,
-MIN over resten). Begrundelse: efter en delvis fejl (fx markørfacten fejler på første fulde kørsel) ville DRG-reglen krympe
+checkpoint = `None`, hvis blot én af de fem ejere (§3.1) mangler checkpoint; ellers MIN. Alternativ: DRG's daværende regel (spring
+`None` over, MIN over resten). Begrundelse: efter en delvis fejl (fx markørfacten fejler på første fulde kørsel) ville den regel krympe
 delta-vinduet til de øvrige ejeres checkpoint, så den haltende ejer aldrig fik sine rækker, og dens kontroltotal mod hele arkivet
 ville fejle ved hver kørsel, indtil nogen kørte `full_load` manuelt. Én fuld load efter en delvis fejl er den billigere fejltilstand;
 i normal drift har alle ejere checkpoint, og reglen koster intet. Aftager: ingen. Status: Fastlagt 2026-09-12 (review-fund).
@@ -642,15 +642,15 @@ i normal drift har alle ejere checkpoint, og reglen koster intet. Aftager: ingen
 `drg_staging_sql.py` (som re-eksporterer dem), så DRG og udredningsret deler ét udtryk (review-reglen om delte udtryk i `DSA/SQL/common`).
 Status: Fastlagt.
 
-**U12. Klassifikationens rå attributter læses fra `stg.pre_Udredningsforloeb`, ikke fra `stg.dim_UdredningsretEgenskaber`.**
+**U12. Klassifikationens rå attributter læses fra `stg.pre_Udredningsforloeb`, ikke fra `stg.dim_Udredningsforloeb`.**
 Valgt: `dim_UdredningsretKlassifikation` grupperer på den stagede `clean_code_UdredningsretKlassifikation` og henter de otte
 værdier med `MAX()` fra `stg.pre_Udredningsforloeb`, joinet på det `clean_code_Udredningsforloeb`, de to stagingtabeller deler.
-Alternativ: udvide `EGENSKABER_ATTRIBUTTER` med de seks indikatorflag, så alt kunne læses fra egenskabstabellen alene.
-Begrundelse: kun `forloebslabel` og `speciale` af de otte ligger på `stg.dim_UdredningsretEgenskaber`. At lægge de øvrige seks
+Alternativ: udvide `EGENSKABER_ATTRIBUTTER` med de seks indikatorflag, så alt kunne læses fra `stg.dim_Udredningsforloeb` alene.
+Begrundelse: kun `forloebslabel` og `speciale` af de otte ligger på `stg.dim_Udredningsforloeb`. At lægge de øvrige seks
 derind ville duplikere indikatorværdierne i transaktionsdimensionen — samme værdi to steder og dermed to sandheder ved en
 rettelse — og kræve en ændring af US-3-staging, der allerede er reviewet og målt. Join'et er 1:1 på samme grain, og hashen
 garanterer, at værdierne er konstante inden for gruppen, så `MAX()` ikke opfinder en orden (samme idiom som DRG).
-Aftager: dimensionen har en dep på `pre_stg_Udredningsforloeb` ud over `stg_dim_UdredningsretEgenskaber` og `cs_sks`; en
+Aftager: dimensionen har en dep på `pre_stg_Udredningsforloeb` ud over `stg_dim_Udredningsforloeb` og `cs_sks`; en
 fremtidig ændring af de otte attributter skal rettes ét sted (`KLASSIFIKATION_ATTRIBUTTER`), men i to stagingtabeller.
 Status: Fastlagt 2026-09-12.
 
@@ -699,11 +699,11 @@ ingen nye falske positive: et sådant par kan kun opstå på rækker, mergen ikk
 De markerede helbredsforløb får bagefter `dw_timestamp_update` bumpet (`build_regroup_bump_sql`) — aldrig
 `leverance_dato`, som fortsat betyder "den leverance, rækken sidst ændrede sig i". Rækker, som mergen selv har ændret i **denne
 kørsel**, prunes fra detektionen, så et halvt opdateret helbredsforløb ikke ligner en omgruppering; målet er
-derfor "helbredsforløb, der mangler et bump", ikke "helbredsforløb, der er omgrupperet". Grænsen for prunet er serverens eget ur
+derfor "helbredsforløb, der mangler et bump", ikke "helbredsforløb, der er omgrupperet". Grænsen for prunet er serverens UTC-ur
 læst **før** mergen (`read_merge_start`), ikke leverancedatoen: intet forbyder to leverancer pakket samme dato (retningsguarden
 afviser kun en strengt ældre, og DFM-identiteten er pakketidspunktet på sekundet), og et dato-prune ville så også fjerne rækker,
 som en *tidligere* kørsel ændrede — og dermed evidensen for en omgruppering, der aldrig ville blive bumpet. Mergen og bumpet
-stempler begge `CAST(SYSDATETIME() AS datetime2(0))`, så hver række, kørslen selv skrev, ligger på eller efter grænsen. Bumpet har ingen grænse for antallet. Springes over
+stempler begge `WRITE_TIMESTAMP_UTC`, så hver række, kørslen selv skrev, ligger på eller efter grænsen. Bumpet har ingen grænse for antallet. Springes over
 ved `backfill_historical` som resten af U1. Antallet rapporteres som `omgrupperinger` i assetets metadata.
 Alternativ: (a) tage `F_ID` med i change-detect igen (beslutning 2026-09-08 imod: ~1,5 M tidsstempel-opdateringer om ugen
 og re-staging af hele arkivet hver uge); (b) en tredje gren i delta-scopet (`_scope_sql`), der sammenligner gruppeantal ved hver
@@ -727,7 +727,7 @@ Alternativ: (a) pass-through-views for de tre dimensioner og begge facter, som T
 2026-09-14); (b) kun dimensionsviews, som DRG har.
 Begrundelse: beslutning 2026-09-14 efter review. `fct.Udredningsforloeb` er personhenførbar — den bærer
 `dw_ek_Borger` og `alder_ved_henvisning` — og `fct.DRGKontakt` har af præcis den grund bevidst intet view i dette repo
-(`tests/unit/test_drg_dso_sync.py` forbyder det aktivt). Egenskabsdimensionen deler PK med facten og er lige så tæt på
+(`tests/unit/test_drg_dso_sync.py` forbyder det aktivt). `dim.Udredningsforloeb` deler PK med facten og er lige så tæt på
 personen. Frem for at udstille to af fem objekter usikret og lade resten vente på security-repoet, ejer det repo hele
 fladen for dette domæne.
 Aftager: en aftager uden DPA-view læser basistabellen på DSO og skal selv filtrere `dw_is_deleted = 0` — begge facter
@@ -739,7 +739,7 @@ Status: Fastlagt 2026-09-14 (erstatter U16, som handlede om fact-viewenes filtre
 
 **U18. `clean_code_Udredningsforloeb` synkroniseres ikke til DSO.**
 Valgt: `exclude_columns=["clean_code_Udredningsforloeb"]` på både `fct_Udredningsforloeb` og
-`dim_UdredningsretEgenskaber` i `UDREDNINGSRET_SYNC_CONFIGS`. Kolonnen findes fortsat på DSO-tabellen (samme DDL som
+`dim_Udredningsforloeb` i `UDREDNINGSRET_SYNC_CONFIGS`. Kolonnen findes fortsat på DSO-tabellen (samme DDL som
 DSA, og `validate_table_schemas_match` kræver identiske skemaer), men står NULL; `dw_ek_Udredningsforloeb` er
 join-nøglen dér.
 Alternativ: (a) tage kolonnen med og skrive en persondatavurdering, der accepterer eksponeringen; (b) gøre clean_code'en
@@ -783,7 +783,7 @@ Status: Fastlagt 2026-09-14. Endnu ikke målt på dev — første fulde DSO-load
 
 ### Review: F_ID og genforsøg
 
-`F_ID` bevares som `NVARCHAR(500)` fra arkiv til staging og egenskabsdimension på DSA/DSO.
+`F_ID` bevares som `NVARCHAR(500)` fra arkiv til staging og `dim.Udredningsforloeb` på DSA/DSO.
 Migrationen `20260917_udredningsret_f_id_width.sql` udvider eksisterende dimensioner uden at
 ændre værdier eller nøgler. Kør de normale staging-/DSO-migrationer før publicering af denne version.
 Det sammensatte opslag på helbredsforløb og F_ID er nonclustered, så også 500 tegn holder sig

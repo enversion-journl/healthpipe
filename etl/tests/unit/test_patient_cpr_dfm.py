@@ -6,6 +6,7 @@
 
 """The register's producer: who is rebuilt, and where the checkpoint lands."""
 
+import re
 from types import SimpleNamespace
 
 import dagster as dg
@@ -19,13 +20,13 @@ pytestmark = pytest.mark.unit
 
 
 def test_full_load_is_the_registers_live_persons():
-    q = modul._changed_persons_query(None, RunModeConfig(mode="full_load"))
+    q = modul._changed_persons_query(None, RunModeConfig(mode="full_load"), 0)
     assert "[arc].[cpr_001_person]" in q and "[dw_is_deleted] = 0" in q
     assert "UNION" not in q
 
 
 def test_delta_is_the_union_of_all_tables_including_022_on_pnrgaeld():
-    q = modul._changed_persons_query("2026-09-16 22:00:00", RunModeConfig(mode="delta"))
+    q = modul._changed_persons_query("2026-09-16 22:00:00", RunModeConfig(mode="delta"), 0)
     for table, _ in REGISTER_TABLES.values():
         schema, name = table.split(".")
         assert f"[{schema}].[{name}]" in q, table
@@ -36,9 +37,64 @@ def test_delta_is_the_union_of_all_tables_including_022_on_pnrgaeld():
     assert "> '2026-09-16 22:00:00'" in q
 
 
+@pytest.mark.parametrize(
+    ("mode", "pending", "selected"),
+    [("delta", 1, True), ("delta", 0, False), ("ids", 1, False), ("period", 1, False)],
+)
+def test_only_delta_also_rebuilds_protected_persons_not_yet_stored(mode, pending, selected):
+    from DSA.FHIR.Patient.Patient_IFDB_dfm import _build_patient_query
+
+    config = RunModeConfig(
+        mode=mode,
+        date_from="2026-09-01",
+        id_filter_column="pnr",
+        id_filter_values=["x"],
+    )
+    queries = {
+        "register": modul._changed_persons_query("2026-09-16 22:00:00", config, pending),
+        "epj": _build_patient_query("2026-09-16 22:00:00", config, pending, 0),
+    }
+    for source, query in queries.items():
+        found = re.search(
+            r"in\s*\(select\s+p\.\[(patient_ssn|ifdb_patient_id)\]\s+from\s+\[fhir\]\.\[patient\]"
+            r".*?address_protection\s*=\s*1.*?not\s+exists.*?\[ref\]\.\[beskyttetpatientkommune\]",
+            query,
+            re.IGNORECASE | re.DOTALL,
+        )
+        assert bool(found) == selected, source
+
+
+@pytest.mark.parametrize(
+    ("mode", "pending", "selected"),
+    [("delta", 1, True), ("delta", 0, False), ("ids", 1, False), ("period", 1, False)],
+)
+def test_only_epj_delta_rebuilds_persons_in_the_region_without_address_municipality(
+    mode, pending, selected
+):
+    from DSA.FHIR.Patient.Patient_IFDB_dfm import _build_patient_query
+
+    config = RunModeConfig(
+        mode=mode,
+        date_from="2026-09-01",
+        id_filter_column="pnr",
+        id_filter_values=["x"],
+    )
+    pattern = re.compile(
+        r"in\s*\(select\s+p\.\[ifdb_patient_id\]\s+from\s+\[fhir\]\.\[patient\]"
+        r".*?\[ref\]\.\[kommunetopopulationsansvar\].*?not\s+exists.*?"
+        r"\[fhir\]\.\[patient_address\].*?municipality_code\s+is\s+not\s+null",
+        re.IGNORECASE | re.DOTALL,
+    )
+    epj = _build_patient_query("2026-09-16 22:00:00", config, 0, pending)
+    # Both the CPR-deduplicated branch and the branch without CPR take the persons.
+    assert len(pattern.findall(epj)) == (2 if selected else 0)
+    # Register persons have the register's addresses with municipality.
+    assert not pattern.search(modul._changed_persons_query("2026-09-16 22:00:00", config, 1))
+
+
 def test_period_mode_limits_on_dates():
     q = modul._changed_persons_query(
-        None, RunModeConfig(mode="period", date_from="2026-09-01", date_to="2026-09-02")
+        None, RunModeConfig(mode="period", date_from="2026-09-01", date_to="2026-09-02"), 0
     )
     assert ">= '2026-09-01'" in q and "DATEADD(day, 1, CAST('2026-09-02' AS DATE))" in q
 

@@ -96,18 +96,19 @@ lagerbeholdning_extract_assets = create_dfm_extraction_assets(
 # schemes are distinct.
 #
 # Two patterns:
-#   A) Full load (15): vareart, varegrp, varetype, varetype2, projekt, moms, lev,
+#   A) Full load: vareart, varegrp, varetype, varetype2, projekt, moms, lev,
 #      sgh, lgr, rekv, rekvgrp, postdi, lafth, lafthsgh, zz_oper — small reference
 #      tables, truncate-and-load each run.
-#   B) Delta on [sysdato] (8): laftdpris, laftdstam, laftd, udlev, lgrvare,
-#      pmdm, indkfak, ordh — sysdato is the canonical "row touched at" column for
-#      ILS (evidenced by the existing arc.ils_vare precedent using MAX([sysdato])),
-#      read with _SYSDATO_LOOKBACK_DAYS of lookback like unspsc and vare above.
-#   C) Manual full load (1): rekvUndtagne via select_from_expr from ils_pro2_log
+#   B) Delta on [sysdato]: laftdpris, laftdstam, laftd, udlev, lgrvare,
+#      pmdm, indkfak, ordh, ordvare, indkob, ordvlev — sysdato is the canonical "row
+#      touched at" column for ILS (evidenced by the existing arc.ils_vare
+#      precedent using MAX([sysdato])), read with _SYSDATO_LOOKBACK_DAYS of
+#      lookback like unspsc and vare above.
+#   C) Manual full load: rekvUndtagne via select_from_expr from ils_pro2_log
 #      (override with ILS_REKVUNDTAGNE_FQN for local seed).
-#   D) Delta on [Dato] (1): changelog — append-only log without sysdato.
+#   D) Delta on [Dato]: changelog — append-only log without sysdato.
 #
-# All 25 archive into arc.ils_<t>. Already-archived ILS tables
+# All of them archive into arc.ils_<t>. Already-archived ILS tables
 # (lgrbeh, afdlgrbeh, unspsc, vare) are NOT in this list — see
 # ils_unspsc_extract_assets and lagerbeholdning_extract_assets above.
 
@@ -140,6 +141,9 @@ _ILS_SYSDATO_TABLES = (
     "pmdm",
     "indkfak",
     "ordh",
+    "ordvare",
+    "indkob",
+    "ordvlev",
 )
 
 

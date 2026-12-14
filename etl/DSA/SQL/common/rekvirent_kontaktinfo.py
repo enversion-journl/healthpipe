@@ -19,11 +19,9 @@ properties instead was tried and rejected, for two reasons that still hold:
 * The CodeSystem merge and the join deduplicated ``arc.ils_rekv`` differently,
   so one dim row could mix values from two different physical source rows.
 
-The PII columns must stay out of the CodeSystem regardless of the above:
-``codesystem.RekvirentProperties`` syncs to DSO **with no masking view**, and
-``adr``/``adr2``/``kontakt`` hold home-patient PII (flagged by Strategisk
-Indkoeb). Reaching them through the dimension puts them behind
-``vw_dim.Rekvirent``'s ``rtyp IN ('HP','OHP')`` mask.
+``adr``/``adr2``/``kontakt`` hold home-patient PII for ``rtyp IN ('HP','OHP')``
+(flagged by Strategisk Indkoeb). The base model does not mask
+them; the datamart does.
 
 Naming: columns are named for what they are, in Danish, not with the ILS
 abbreviations. ``source_column`` below is only the technical translation the SQL
@@ -70,9 +68,3 @@ KONTAKTINFO_COLUMN_TYPES: dict[str, str] = {a.name: a.sql_type for a in REKVIREN
 REKV_SOURCE_COLUMNS: tuple[tuple[str, str], ...] = tuple(
     (a.name, a.source_column) for a in REKVIRENT_ATTRIBUTES if a.source_column is not None
 )
-
-# The subset carrying home-patient PII for rtyp = 'HP'/'OHP', masked in
-# vw_dim.Rekvirent. adresse/adresse2 were flagged by Strategisk Indkoeb;
-# kontaktperson is masked on the same rule, because an HP/OHP contact is the
-# patient or a relative. None of them may ever live in the CodeSystem.
-KONTAKTINFO_PII_COLUMNS: tuple[str, ...] = ("adresse", "adresse2", "kontaktperson")

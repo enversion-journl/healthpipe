@@ -34,7 +34,6 @@ dso_lineage:
     projektnummer:            { DataType: NVARCHAR(100), Source: [ils.dbo.udlev.projnr] }
     projektnavn:              { DataType: NVARCHAR(80), Source: [ils.dbo.projekt.navn] }
     kontonummer_kode:         { DataType: NVARCHAR(100), Source: [ils.dbo.udlev.kto] }
-    bruger:                   { DataType: NVARCHAR(100), Source: [ils.dbo.udlev.bruger] }
     bk_prrowid:               { DataType: NVARCHAR(100), Source: [ils.dbo.udlev.id] }
     referencenummer:          { DataType: NVARCHAR(100), Source: [ils.dbo.udlev.refnr] }
     referencelinje:           { DataType: NVARCHAR(100), Source: [ils.dbo.udlev.reflinie] }

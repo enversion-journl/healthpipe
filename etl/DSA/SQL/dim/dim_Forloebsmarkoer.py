@@ -22,6 +22,7 @@ from core.dfm_config import RunModeConfig
 from core.dfm_manager import DfmManager
 from core.resources import MSSQLResource
 from dagster import AssetExecutionContext, AssetKey, MaterializeResult, asset
+from utils.sql.write_timestamp import WRITE_TIMESTAMP_UTC
 
 # DDL order of the descriptive columns (infrastructure/ddl/tables/
 # udredningsret/03_dims.sql); a unit test holds the DDL to this tuple.
@@ -76,7 +77,7 @@ WHEN MATCHED AND EXISTS (
 ) THEN
     UPDATE SET
         {_updates},
-        tgt.[dw_timestamp_update] = CAST(SYSDATETIME() AS datetime2(0))
+        tgt.[dw_timestamp_update] = {WRITE_TIMESTAMP_UTC}
 
 WHEN NOT MATCHED BY TARGET THEN
     INSERT (
@@ -88,8 +89,8 @@ WHEN NOT MATCHED BY TARGET THEN
     VALUES (
         src.[dw_ek_Forloebsmarkoer],
         {_src_cols},
-        CAST(SYSDATETIME() AS datetime2(0)),
-        CAST(SYSDATETIME() AS datetime2(0))
+        {WRITE_TIMESTAMP_UTC},
+        {WRITE_TIMESTAMP_UTC}
     );
 """
 
@@ -103,8 +104,8 @@ INSERT INTO [dim].[Forloebsmarkoer] WITH (TABLOCK) (
 SELECT
     src.[dw_ek_Forloebsmarkoer],
     {_src_cols},
-    CAST(SYSDATETIME() AS datetime2(0)),
-    CAST(SYSDATETIME() AS datetime2(0))
+    {WRITE_TIMESTAMP_UTC},
+    {WRITE_TIMESTAMP_UTC}
 FROM #Forloebsmarkoer src;
 """
 

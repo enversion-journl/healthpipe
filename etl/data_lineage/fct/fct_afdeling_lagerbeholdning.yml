@@ -68,4 +68,4 @@ dso_lineage:
     dw_is_deleted:                               { DataType: BIT, Expr: "1 når rækken forsvinder fra snapshot (blød sletning)" }
 
   Notes:
-    - "SOR organisation for reporting: vw_fct.AfdelingLagerbeholdning.DW_EK_Organisation_Lager and DW_EK_Organisation_Rekvirent (ConceptMap via dw_ek_Lager / dw_ek_Rekvirent). fct has no dw_ek_Organisation column."
+    - "SOR organisation for reporting: opløses via conceptmap.LagerToSOR (dw_ek_Lager) og conceptmap.RekvirentToSOR (dw_ek_Rekvirent). fct has no dw_ek_Organisation column."

@@ -34,10 +34,13 @@ from .Encounter_dfm import sof_encounter_dfm
 from .Encounter_Location_dfm import sof_encounter_location_dfm
 from .DWKeys_dfm import (
     fhir_dw_keys_appointment,
+    fhir_dw_keys_bed,
     fhir_dw_keys_careplan,
     fhir_dw_keys_careplan_activity,
     fhir_dw_keys_documentreference,
     fhir_dw_keys_encounter,
+    fhir_dw_keys_encounter_bed_space,
+    fhir_dw_keys_encounter_location,
     fhir_dw_keys_episode_of_care,
     fhir_dw_keys_location,
     fhir_dw_keys_service_request,
@@ -106,6 +109,9 @@ all_assets = [
     fhir_dw_keys_encounter,
     fhir_dw_keys_service_request,
     fhir_dw_keys_ward_unit,
+    fhir_dw_keys_bed,
+    fhir_dw_keys_encounter_location,
+    fhir_dw_keys_encounter_bed_space,
     sof_questionnaire_dfm,
     sof_questionnaire_item_dfm,
     sof_questionnaire_response_dfm,

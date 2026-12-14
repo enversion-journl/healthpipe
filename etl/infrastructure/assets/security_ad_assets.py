@@ -8,7 +8,8 @@
 
 Wraps the AD extraction/load modules (infrastructure/security/export_healthpipe_ad_groups.py,
 infrastructure/security/load_healthpipe_ad_to_mssql.py) as Dagster assets so the full chain
-runs in security_daily_job: extract_security -> populate_security -> dso_sync_sec_* -> views.
+runs in security_daily_job: extract_security -> populate_security / populate_security_ad_grupper
+-> dso_sync_sec_*.
 (Those modules live in the app package — NOT under scripts/, which is dev-only tooling and
 is not importable in the deployed Dagster runtime.)
 
@@ -21,6 +22,7 @@ import os
 import dagster as dg
 from core.dfm_manager import DfmManager
 from core.resources import ActiveDirectoryLDAPResource, MSSQLResource
+from pydantic import Field
 
 
 @dg.asset(
@@ -29,8 +31,8 @@ from core.resources import ActiveDirectoryLDAPResource, MSSQLResource
     compute_kind="python",
     tags={"domain": "security", "layer": "extract"},
     description=(
-        "Extract HealthPipe AD groups (roles/org) and the failed member lookups over "
-        "LDAPS; returns rows in-memory (+ writes JSONL for audit)."
+        "Extract HealthPipe AD groups (roles/org), every group under the OU with its members and "
+        "the failed member lookups over LDAPS; returns rows in-memory (+ writes JSONL for audit)."
     ),
 )
 def extract_security(
@@ -47,6 +49,38 @@ def extract_security(
     return data
 
 
+def _staging_connection_settings() -> tuple[str, int, str, str, str]:
+    """Host, port, database, user and password of staging from MSSQL_TARGET_STAGING_*."""
+    host = (os.environ.get("MSSQL_TARGET_STAGING_HOST") or "mssql").strip()
+    port = int((os.environ.get("MSSQL_TARGET_STAGING_PORT") or "1433").strip())
+    db = (os.environ.get("MSSQL_TARGET_STAGING_DB") or "staging").strip()
+    user = (os.environ.get("MSSQL_TARGET_STAGING_USER") or "").strip()
+    password = (os.environ.get("MSSQL_TARGET_STAGING_PASSWORD") or "").strip()
+    if not user or not password:
+        raise ValueError("MSSQL_TARGET_STAGING_USER and MSSQL_TARGET_STAGING_PASSWORD must be set")
+    return host, port, db, user, password
+
+
+class PopulateSecurityConfig(dg.Config):
+    """Run config that approves a load the size guard blocked."""
+
+    godkend_load_log_id: int | None = Field(
+        default=None,
+        description=(
+            "LoadLogId from the block message of sec.RBOrganisation. Swaps the load in when "
+            "it is the newest blocked load and the new extract is not worse."
+        ),
+    )
+    godkend_rolledomaene_raekker: int | None = Field(
+        default=None,
+        ge=1,
+        description=(
+            "Row count from the block message of sec.RolleDomaene. Loads the table when the "
+            "new extract has at least this many rows."
+        ),
+    )
+
+
 @dg.asset(
     name="populate_security",
     group_name="populate_security",
@@ -58,11 +92,13 @@ def extract_security(
         "Load extracted AD data into staging: sec.RolleDomaene (TRUNCATE+INSERT), "
         "sec.RBOrganisation (swap), and the historised sec.RolleDomaeneHistorik and "
         "sec.SORTildelingHistorik. Adds the fixed test users to sec.RolleDomaene and "
-        "sec.RBOrganisation when SECURITY_SEED_ENABLED is on (never in prod)."
+        "sec.RBOrganisation when SECURITY_SEED_ENABLED is on (never in prod). "
+        "The run config approves a load that the size guard blocked."
     ),
 )
 def populate_security(
     context: dg.AssetExecutionContext,
+    config: PopulateSecurityConfig,
     extract_security: dict,
     mssql_target_staging: MSSQLResource,
 ) -> dg.MaterializeResult:
@@ -83,14 +119,7 @@ def populate_security(
     )
     from infrastructure.security.security_seed import seed_enabled
 
-    host = (os.environ.get("MSSQL_TARGET_STAGING_HOST") or "mssql").strip()
-    port = int((os.environ.get("MSSQL_TARGET_STAGING_PORT") or "1433").strip())
-    db = (os.environ.get("MSSQL_TARGET_STAGING_DB") or "staging").strip()
-    user = (os.environ.get("MSSQL_TARGET_STAGING_USER") or "").strip()
-    password = (os.environ.get("MSSQL_TARGET_STAGING_PASSWORD") or "").strip()
-    if not user or not password:
-        raise ValueError("MSSQL_TARGET_STAGING_USER and MSSQL_TARGET_STAGING_PASSWORD must be set")
-
+    host, port, db, user, password = _staging_connection_settings()
     min_ratio = _min_count_ratio()
     max_removed_grants_ratio = _max_removed_grants_ratio()
     max_lost_users_ratio = _max_lost_users_ratio()
@@ -123,8 +152,12 @@ def populate_security(
             source_user=source.get("user"),
             source_host=source.get("host"),
         ) as rows:
-            rd_ins = _load_rolle_domaene(
-                conn, rolle_domaene_rows, dry_run=False, min_ratio=min_ratio
+            rd_ins, rd_approved = _load_rolle_domaene(
+                conn,
+                rolle_domaene_rows,
+                dry_run=False,
+                min_ratio=min_ratio,
+                approved_rows=config.godkend_rolledomaene_raekker,
             )
             rows["RolleDomaene"] = rd_ins
             rb = _load_rb_organisation(
@@ -134,6 +167,8 @@ def populate_security(
                 min_ratio=min_ratio,
                 max_removed_grants_ratio=max_removed_grants_ratio,
                 max_lost_users_ratio=max_lost_users_ratio,
+                run_id=context.run_id,
+                approved_load_log_id=config.godkend_load_log_id,
             )
             rows["RBOrganisation"] = rb["rows_new"] if rb["swapped"] else 0
             for tabel, tabel_rows in historik:
@@ -156,6 +191,8 @@ def populate_security(
             f"{rb['rows_new']} rows/{rb['users_new']} users swapped in "
             f"(before: {rb['rows_old']}/{rb['users_old']})"
         )
+        if rb["approved_load_log_id"] is not None:
+            rb_msg += f", approved by LoadLogId {rb['approved_load_log_id']}"
     else:
         rb_msg = "load skipped (empty extract) — live table untouched"
     context.log.info(
@@ -177,6 +214,10 @@ def populate_security(
             "rborganisation_removed_grants": rb["removed_grants"],
             "rborganisation_lost_users": rb["lost_users"],
             "rborganisation_swapped": rb["swapped"],
+            "rborganisation_approved_load_log_id": rb["approved_load_log_id"],
+            "rolledomaene_approved_rows": (
+                config.godkend_rolledomaene_raekker if rd_approved else None
+            ),
             **{
                 f"{name.lower()}_{key}": value
                 for name, m in historik_metrics.items()
@@ -186,4 +227,62 @@ def populate_security(
     )
 
 
-all_security_ad_assets = [extract_security, populate_security]
+@dg.asset(
+    name="populate_security_ad_grupper",
+    group_name="populate_security",
+    compute_kind="mssql",
+    deps=["staging_infra_security"],
+    tags={"domain": "security", "layer": "populate"},
+    description=(
+        "Load every AD group under the HealthPipe OU and its members into staging: "
+        "sec.ADGruppe and sec.ADGruppeMedlem (TRUNCATE+INSERT in one transaction). "
+        "Fails before it writes when a member lookup in any group failed."
+    ),
+)
+def populate_security_ad_grupper(
+    context: dg.AssetExecutionContext,
+    extract_security: dict,
+    mssql_target_staging: MSSQLResource,
+) -> dg.MaterializeResult:
+    from infrastructure.security.load_healthpipe_ad_to_mssql import (
+        _build_ad_gruppe_rows,
+        _connect,
+        _load_ad_grupper,
+        _validate_no_failed_lookups,
+    )
+
+    host, port, db, user, password = _staging_connection_settings()
+    source = extract_security.get("source") or {}
+    base_dn = source.get("table")
+    gruppe_rows, medlem_rows = _build_ad_gruppe_rows(extract_security["grupper"])
+    _validate_no_failed_lookups(
+        extract_security["fejlede_opslag"] + extract_security["fejlede_opslag_grupper"]
+    )
+    conn = _connect(host, port, db, user, password)
+    try:
+        with DfmManager(mssql_target_staging, context).target_runs(
+            "sec",
+            {"ADGruppe": base_dn, "ADGruppeMedlem": base_dn},
+            dagster_run_id=context.run_id,
+            mode="full_load",
+            source_user=source.get("user"),
+            source_host=source.get("host"),
+        ) as rows:
+            inserted = _load_ad_grupper(conn, gruppe_rows, medlem_rows, dry_run=False)
+            rows.update(inserted)
+    finally:
+        conn.close()
+
+    context.log.info(
+        f"sec.ADGruppe: {inserted['ADGruppe']} inserted; "
+        f"sec.ADGruppeMedlem: {inserted['ADGruppeMedlem']} inserted"
+    )
+    return dg.MaterializeResult(
+        metadata={
+            "adgruppe_inserted": inserted["ADGruppe"],
+            "adgruppemedlem_inserted": inserted["ADGruppeMedlem"],
+        }
+    )
+
+
+all_security_ad_assets = [extract_security, populate_security, populate_security_ad_grupper]

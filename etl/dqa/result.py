@@ -20,9 +20,10 @@ import json
 from typing import Any
 
 import dagster as dg
-from dqa.checks.helpers import dqa_environment, get_conn, sql_nliteral
+from dqa.checks.helpers import dqa_environment, get_conn
 from dqa.model import CheckOutcome, CheckSpecification, DqaSubject, Severity
 from DSA.FHIR.utils.gdpr_masking import mask_cpr_numbers
+from utils.sql_safety import sql_nliteral
 
 
 def _json(value: Any) -> dg.MetadataValue:

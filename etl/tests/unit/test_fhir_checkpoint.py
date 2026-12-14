@@ -23,7 +23,10 @@ from core.dfm_manager import DfmManager
 from DSA.FHIR.utils.fhir_checkpoint import advance_fhir_checkpoint
 
 _FHIR_DIR = pathlib.Path(__file__).resolve().parents[2] / "DSA" / "FHIR"
-_FINISH_TIME_QUERY = "SELECT CONVERT(NVARCHAR(50), SYSDATETIME(), 121)"
+_FINISH_TIME_QUERIES = (
+    "SELECT CONVERT(NVARCHAR(50), SYSDATETIME(), 121)",
+    "SELECT CONVERT(NVARCHAR(50), SYSUTCDATETIME(), 121)",
+)
 
 # Captures taken BEFORE reading are fine; these are the known ones.
 _ALLOWED_BEFORE_READ = {
@@ -85,7 +88,7 @@ class TestSafeReaderCheckpoint:
         assert "[status] = 'running'" in sql
         assert "MIN([run_started_at])" in sql
         # A 'running' row older than a day is a crashed run, not a MERGE.
-        assert "DATEADD(hour, -24, SYSDATETIME())" in sql
+        assert "DATEADD(hour, -24, SYSUTCDATETIME())" in sql
 
     @pytest.mark.unit
     @pytest.mark.parametrize(
@@ -123,7 +126,8 @@ class TestNoBuilderMovesItsCheckpointToTheFinishTime:
             rel = path.relative_to(_FHIR_DIR).as_posix()
             if rel in _ALLOWED_BEFORE_READ:
                 continue
-            if _FINISH_TIME_QUERY in path.read_text(encoding="utf-8"):
+            source = path.read_text(encoding="utf-8")
+            if any(query in source for query in _FINISH_TIME_QUERIES):
                 offenders.append(rel)
         assert not offenders, (
             "these builders set their checkpoint to the time they finished; "

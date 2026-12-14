@@ -27,19 +27,22 @@ from DSA.ConceptMap.utils import (
     update_conceptmap_dw_ek,
 )
 
-# (asset/CSV name, conceptmap table)
-_CSV_CONCEPTMAPS: list[tuple[str, str]] = [
-    ("ean_to_sor", "EANToSOR"),
-    ("lager_to_sor", "LagerToSOR"),
-    ("rekvirent_to_sor", "RekvirentToSOR"),
-    ("okosted_to_sor", "OkostedToSOR"),
+# (asset/CSV name, conceptmap table, map asset the dw_ek_* lookup waits for)
+_CSV_CONCEPTMAPS: list[tuple[str, str, str | None]] = [
+    ("ean_to_sor", "EANToSOR", "map_EAN"),
+    # stg_dim_Lager and stg_dim_Rekvirent read these two conceptmaps and feed
+    # map_Lager and map_Rekvirent, so waiting for those maps would make a cycle.
+    ("lager_to_sor", "LagerToSOR", None),
+    ("rekvirent_to_sor", "RekvirentToSOR", None),
+    ("okosted_to_sor", "OkostedToSOR", "map_Okosted"),
 ]
 
 
-def _build_csv_sor_conceptmap_asset(name: str, table: str):
+def _build_csv_sor_conceptmap_asset(name: str, table: str, map_asset: str | None):
     @dg.asset(
         name=f"cm_{name}",
         ins={"csv_rows": dg.AssetIn(f"ext_csv_{name}")},
+        deps=[map_asset] if map_asset else [],
         group_name="conceptmap",
         compute_kind="mssql",
         tags={"domain": "conceptmap", "layer": "conceptmap", "module": name},

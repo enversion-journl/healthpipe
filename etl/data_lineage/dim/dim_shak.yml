@@ -8,7 +8,7 @@ dso_lineage:
   Type: dimension
   TableName: dim.SHAK
   Domain: [Shared]
-  Description: "SHAK (Sygehus-Afdelingsklassifikation) hierarki — selvrefererende forælder-barn udledt af koderne"
+  Description: "SHAK (Sygehus-Afdelingsklassifikation) hierarki — selvrefererende forælder-barn udledt af koderne, udfoldet i kode_niveau/navn_niveau"
   Grain: "Én række pr. SHAK-kode"
 
   SourceSystems:
@@ -22,5 +22,13 @@ dso_lineage:
     dw_ek_SHAK_parent:    { Type: FK, DataType: INT, FK-Target: dim.SHAK, Description: "Forælderens dw_ek_SHAK udledt af kodepræfiks" }
     parent_code:           { DataType: VARCHAR(50), Description: "Forældrekode i SHAK-hierarki" }
     active:               { DataType: BIT, Description: "aktiv (SHAK-koder fra nyeste SOR-snapshot)" }
-    dw_timestamp_insert:  { Type: Audit, DataType: DATETIME2(0), Expr: "SYSDATETIME() ved første INSERT" }
-    dw_timestamp_update:  { Type: Audit, DataType: DATETIME2(0), Expr: "SYSDATETIME() ved UPDATE" }
+    dw_timestamp_insert:  { Type: Audit, DataType: DATETIME2(0), Expr: "SYSUTCDATETIME() (UTC) ved første INSERT" }
+    dw_timestamp_update:  { Type: Audit, DataType: DATETIME2(0), Expr: "SYSUTCDATETIME() (UTC) ved UPDATE" }
+    kode_niveau1:         { DataType: VARCHAR(50), Source: [sor.SHAKSORMap.ShakId], Description: "SHAK-kode på hierarkiniveau 1 (rod, normalt sygehus)" }
+    navn_niveau1:         { DataType: NVARCHAR(500), Source: [sor.SHAKSORMap.ShakName], Description: "Navn på hierarkiniveau 1 (rod, normalt sygehus)" }
+    kode_niveau2:         { DataType: VARCHAR(50), Source: [sor.SHAKSORMap.ShakId], Description: "SHAK-kode på hierarkiniveau 2" }
+    navn_niveau2:         { DataType: NVARCHAR(500), Source: [sor.SHAKSORMap.ShakName], Description: "Navn på hierarkiniveau 2" }
+    kode_niveau3:         { DataType: VARCHAR(50), Source: [sor.SHAKSORMap.ShakId], Description: "SHAK-kode på hierarkiniveau 3" }
+    navn_niveau3:         { DataType: NVARCHAR(500), Source: [sor.SHAKSORMap.ShakName], Description: "Navn på hierarkiniveau 3" }
+    kode_niveau4:         { DataType: VARCHAR(50), Source: [sor.SHAKSORMap.ShakId], Description: "SHAK-kode på hierarkiniveau 4" }
+    navn_niveau4:         { DataType: NVARCHAR(500), Source: [sor.SHAKSORMap.ShakName], Description: "Navn på hierarkiniveau 4" }

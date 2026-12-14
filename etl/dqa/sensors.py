@@ -41,12 +41,14 @@ from __future__ import annotations
 
 import calendar
 from datetime import date, datetime
-from zoneinfo import ZoneInfo
 
 import dagster as dg
+from dqa.config import ARC_SOURCES
+from dqa.jobs import dqa_job_name
+from dqa.model import Cadence, Track
 from schedules.schedule_default_status import get_sensor_default_status
+from utils.business_time import DW_TIMEZONE
 
-_TZ = ZoneInfo("Europe/Copenhagen")
 _SATURDAY = 5  # datetime.weekday(): Monday=0 .. Sunday=6
 
 # Per pipeline: the ETL job(s) that must have succeeded (AND-join) before the DQA
@@ -119,16 +121,19 @@ DQA_AFTER_ETL_SENSOR_SPECS: list[dict] = [
         "daily_job": "dqa_dwh_haiba_daily_job",
         "weekly_jobs": [],
     },
-    {
-        "name": "dqa_arc_ifdb_after_archive",
-        # The arc.* IFDB tables are settled once the IFDB -> FHIR job succeeds.
-        # Triggering here (Saturday only) instead of a cron removes the race where
-        # the flow-start-bounded reconciliation reads a checkpoint the archive merge
-        # hasn't caught up to. No daily arc checks.
-        "monitored": ["ifdb_dfm_daily_job"],
-        "daily_job": None,
-        "weekly_jobs": ["dqa_arc_ifdb_weekly_job"],
-    },
+    # One per arc.* source: its tables are settled once its ETL job succeeds.
+    # Triggering here (Saturday only) instead of a cron removes the race where
+    # the flow-start-bounded reconciliation reads a checkpoint the archive merge
+    # hasn't caught up to. No daily arc checks.
+    *(
+        {
+            "name": f"dqa_{Track.ARCHIVE.value}_{source.name}_after_archive",
+            "monitored": list(source.monitored_jobs),
+            "daily_job": None,
+            "weekly_jobs": [dqa_job_name(Track.ARCHIVE, source.name, Cadence.WEEKLY)],
+        }
+        for source in ARC_SOURCES
+    ),
 ]
 
 
@@ -143,12 +148,12 @@ def _business_date(context: dg.RunStatusSensorContext) -> date:
     record = context.instance.get_run_record_by_id(context.dagster_run.run_id)
     start_time = getattr(record, "start_time", None) if record else None
     if start_time:
-        return datetime.fromtimestamp(start_time, tz=_TZ).date()
+        return datetime.fromtimestamp(start_time, tz=DW_TIMEZONE).date()
     context.log.warning(
         f"Run '{context.dagster_run.run_id}' has no start_time on its record; "
         f"falling back to wall-clock now() for the DQA day gate."
     )
-    return datetime.now(tz=_TZ).date()
+    return datetime.now(tz=DW_TIMEZONE).date()
 
 
 def _job_succeeded_on(instance, job_name: str, business_date: date) -> bool:
@@ -159,7 +164,7 @@ def _job_succeeded_on(instance, job_name: str, business_date: date) -> bool:
     )
     for r in records:
         st = getattr(r, "start_time", None)
-        if st and datetime.fromtimestamp(st, tz=_TZ).date() == business_date:
+        if st and datetime.fromtimestamp(st, tz=DW_TIMEZONE).date() == business_date:
             return True
     return False
 

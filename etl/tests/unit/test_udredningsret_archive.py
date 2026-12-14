@@ -36,7 +36,7 @@ MANIFEST = "[ext].[udredningsret_leverance_manifest]"
 TMP = udredningsret_archive.REGROUP_TABLE  # "#omgruppering"
 COUNT_TMP = f"SELECT COUNT(*) FROM {TMP}"
 REFRESH_IDS = "UPDATE tgt SET tgt.[PK]"
-CLOCK = "CAST(SYSDATETIME() AS datetime2(0)), 126"  # read_merge_start's SELECT
+CLOCK = "CAST(SYSUTCDATETIME() AS datetime2(0)), 126"  # read_merge_start's SELECT
 MERGE_START = "2026-09-07T19:40:00"
 BUMP = "UPDATE tgt SET tgt.[dw_timestamp_update]"
 MANIFEST_ROW = (
@@ -276,7 +276,7 @@ def test_regroup_bump_sql_saetter_kun_tidsstemplet_paa_de_fundne_helbredsforloeb
     next delivery."""
     sql = " ".join(udredningsret_archive.build_regroup_bump_sql(D).split())
     set_list = sql.split("UPDATE tgt SET ", 1)[1].split(" FROM ", 1)[0]
-    assert set_list == "tgt.[dw_timestamp_update] = CAST(SYSDATETIME() AS datetime2(0))"
+    assert set_list == "tgt.[dw_timestamp_update] = CAST(SYSUTCDATETIME() AS datetime2(0))"
     assert f"FROM {ARC} AS tgt JOIN {TMP} AS o ON o.[hf] = tgt.[helbredsforloeb_noegle]" in sql
     assert "WHERE tgt.[dw_is_deleted] = 0" in sql
     assert "leverance_dato" not in sql
@@ -289,14 +289,14 @@ def test_regroup_bump_sql_saetter_kun_tidsstemplet_paa_de_fundne_helbredsforloeb
 
 def test_read_merge_start_laeser_serverens_ur_i_sekundoploesning():
     """The detector's prune threshold must come from the SERVER and be comparable with
-    the stamps the merge writes (CAST(SYSDATETIME() AS datetime2(0))) — not from Python's
+    the stamps the merge writes (CAST(SYSUTCDATETIME() AS datetime2(0))) — not from Python's
     clock, and not from the delivery date: two deliveries can be packed on the same date,
     and a date prune would also drop rows an EARLIER run changed. ISO 8601 (style 126)
     parses back to datetime2 whatever the server's language setting is."""
     conn = FakeConn({CLOCK: [(MERGE_START,)]})
     assert udredningsret_archive.read_merge_start(conn) == MERGE_START
     (sql,) = conn.executed
-    assert sql == ("SELECT CONVERT(NVARCHAR(19), CAST(SYSDATETIME() AS datetime2(0)), 126)")
+    assert sql == ("SELECT CONVERT(NVARCHAR(19), CAST(SYSUTCDATETIME() AS datetime2(0)), 126)")
     assert conn.commits == 0
 
 

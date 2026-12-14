@@ -110,7 +110,7 @@ def test_stub_cannot_overwrite_full_patient_created_after_preflight(db):
     stub = patient("synthetic-a")  # stale preflight: still has no id
     result = write(db, stub, only_new=True)
     assert result[0:2] == (0, 0) and result.skipped == 1
-    assert stub.id == full.id
+    assert stub.id == full.id and result.written_ids == frozenset()
     assert rows(db)[0][1]["name"][0]["family"] == "Full"
 
 
@@ -286,6 +286,7 @@ def test_same_batch_create_only_duplicates_are_counted_as_existing(db):
     result = write(db, first, second, only_new=True)
     assert result[0:2] == (1, 0) and result.skipped == 1
     assert first.id == second.id and len(rows(db)) == 1
+    assert result.written_ids == {first.id}
 
 
 def test_deletion_requires_all_source_aliases_to_be_missing(db):

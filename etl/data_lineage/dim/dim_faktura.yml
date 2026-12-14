@@ -99,7 +99,7 @@ dso_lineage:
     gebyr_tillaeg_finanskonto: { DataType: NVARCHAR(MAX), Source: [mysupply.dbo.statistic_invoice_header_allowance_charge.GebyrKategoriFinanskonto], Expr: "STRING_AGG '#'-delimiteret (ORDER BY id) for rækker med Indikering<>'false'/NULL og Total <> 0/NULL" }
     statistic_invoice_header_id: { DataType: BIGINT, Source: [mysupply.dbo.statistic_invoice_header.id], Expr: "Header-identitet båret fra MySupply-staging til faktura<->postering-broen" }
     header_dw_timestamp_update:  { DataType: DATETIME2, Source: [mysupply.dbo.statistic_invoice_header.DW_Timestamp_Update], Expr: "Header-opdateringstimestamp båret fra MySupply-staging (rank 'nyeste faktura pr. postering')" }
-    dw_timestamp_insert: { Type: Audit, DataType: DATETIME2(0), Expr: "SYSDATETIME() ved første INSERT" }
-    dw_timestamp_update: { Type: Audit, DataType: DATETIME2(0), Expr: "SYSDATETIME() ved UPDATE (NULL indtil første opdatering)" }
+    dw_timestamp_insert: { Type: Audit, DataType: DATETIME2(0), Expr: "SYSUTCDATETIME() ved første INSERT" }
+    dw_timestamp_update: { Type: Audit, DataType: DATETIME2(0), Expr: "SYSUTCDATETIME() ved UPDATE (NULL indtil første opdatering)" }
   Notes:
     - "Gebyr-kolonner: statistic_invoice_header_allowance_charge er 1:n pr. faktura. Splittet i Rabat (Indikering='false') og Tillaeg (Indikering='true'/NULL). Rækker med Total = 0/NULL ekskluderes. Aarsag er en composite '{Aarsag}:{Total}' per position. Kolonner '#'-delimiteret, position-aligned (ORDER BY id), '#' strippet fra kildeværdier, ':' strippet fra Aarsag (composite-delimiter)."

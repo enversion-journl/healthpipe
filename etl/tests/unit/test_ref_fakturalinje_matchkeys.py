@@ -11,6 +11,7 @@ import sys
 import DSA.SQL.ref.fakturalinje_matchkeys  # noqa: F401
 import pytest
 from DSA.SQL.ref.fakturalinje_matchkeys import build_matchkeys_merge_sql
+from utils.sql.write_timestamp import WRITE_TIMESTAMP_UTC
 
 pytestmark = pytest.mark.unit
 
@@ -61,8 +62,8 @@ class TestMatchkeysMergeSql:
         sql = build_matchkeys_merge_sql()
         assert "[dw_timestamp_insert]," in sql
         assert "[dw_timestamp_update]" in sql
-        # Two SYSDATETIME() literals in the INSERT VALUES (insert + update).
-        assert sql.count("CAST(SYSDATETIME() AS datetime2(0))") >= 3  # update-set + 2 insert
+        # Two stamps in the INSERT VALUES (insert + update).
+        assert sql.count(WRITE_TIMESTAMP_UTC) >= 3  # update-set + 2 insert
 
     def test_change_detection_is_null_safe(self):
         sql = build_matchkeys_merge_sql()

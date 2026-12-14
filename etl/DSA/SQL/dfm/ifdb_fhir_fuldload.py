@@ -70,7 +70,6 @@ import time
 from dataclasses import dataclass
 from datetime import UTC, date, datetime, timedelta
 from typing import Any, NamedTuple
-from zoneinfo import ZoneInfo
 
 import dagster as dg
 from core.branch_postfix import get_postfixed_name
@@ -84,6 +83,7 @@ from DSA.FHIR.utils.sql_on_fhir.sof_utils import (
     SOF_SLICE_TIME_BUDGET_MINUTES_TAG,
 )
 from DSA.SQL.dfm.period_orchestrator import DatePartition, build_period_run_config
+from utils.business_time import DW_TIMEZONE
 
 # Markøren: hvor langt fuldindlæsningen er nået. Scope 'backfill' holder den fri af
 # de checkpoints, den daglige kæde flytter. Skemaet skal være kendt af DfmManager.
@@ -242,12 +242,9 @@ def beregn_deadline(koer_indtil: str, start: datetime) -> datetime | None:
     return graense
 
 
-_KOEBENHAVN = ZoneInfo("Europe/Copenhagen")
-
-
 def _dansk_tid() -> datetime:
     """Klokken i København uden tidszone; koer_indtil er dansk tid uanset containerens zone."""
-    return datetime.now(_KOEBENHAVN).replace(tzinfo=None)
+    return datetime.now(DW_TIMEZONE).replace(tzinfo=None)
 
 
 def deadline_vagt(deadline: datetime | None, nu: datetime, stop: Any) -> threading.Timer | None:
@@ -659,7 +656,7 @@ def _koer_natten(
     laengste_vindue = 0.0
 
     while True:
-        vindue = eksplicit or naeste_vindue(markoer, date.today())
+        vindue = eksplicit or naeste_vindue(markoer, datetime.now(DW_TIMEZONE).date())
         if vindue is None:
             context.log.info(
                 "Historikken er inde til og med %s. Den daglige kæde tager over herfra.", markoer

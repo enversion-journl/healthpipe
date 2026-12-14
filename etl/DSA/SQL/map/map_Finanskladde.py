@@ -17,6 +17,7 @@ Uses staging table:
 import dagster as dg
 from core.resources import MSSQLResource
 from dagster import AssetKey
+from utils.sql.write_timestamp import WRITE_TIMESTAMP_UTC
 
 
 @dg.asset(
@@ -40,7 +41,7 @@ def map_Finanskladde(
         cursor = conn.cursor()
         try:
             cursor.execute(
-                """
+                f"""
             INSERT INTO [map].[Finanskladde] (
                 clean_code_Finanskladde,
                 dw_timestamp_insert,
@@ -48,8 +49,8 @@ def map_Finanskladde(
             )
             SELECT
                 src.clean_code_Finanskladde,
-                CAST(SYSDATETIME() AS datetime2(0)),
-                CAST(SYSDATETIME() AS datetime2(0))
+                {WRITE_TIMESTAMP_UTC},
+                {WRITE_TIMESTAMP_UTC}
             FROM [stg].[dim_Finanskladde_sydax] src
             WHERE NOT EXISTS (
                   SELECT 1

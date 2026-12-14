@@ -18,6 +18,8 @@ import re
 from pathlib import Path
 
 import pytest
+from DSA.SQL.common.hierarchy_unfold import hierarchy_update_sql
+from DSA.SQL.dim.dim_Organisation import ORGANISATION_HIERARCHY
 
 pytestmark = pytest.mark.unit
 
@@ -84,8 +86,11 @@ def test_dim_organisation_mirrors_ref_deleted_flag():
 
 @pytest.mark.unit
 def test_dim_organisation_unfolds_parent_hierarchy():
-    sql = _DIM_ORGANISATION.read_text()
-    assert "kode_niveau1" in sql, "pass 2 must persist unfolded SOR hierarchy"
-    assert "hierarki_niveau" in sql
-    assert "f.type_display" not in sql, "type was dropped from dim.Organisation"
+    assert (
+        "f.type_display" not in _DIM_ORGANISATION.read_text()
+    ), "type was dropped from dim.Organisation"
+    assert (
+        "unfold_hierarchy(cursor, ORGANISATION_HIERARCHY" in _DIM_ORGANISATION.read_text()
+    ), "dim_Organisation must refresh the niveau columns"
+    sql = hierarchy_update_sql(ORGANISATION_HIERARCHY)
     assert "EXCEPT" in sql, "hierarchy UPDATE must skip unchanged rows (watermark)"

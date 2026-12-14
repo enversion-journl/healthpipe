@@ -26,6 +26,7 @@ from DSI.csv_files.udredningsret_datasets import (
     UDREDNINGSRET_MONT,
     VALUE_WIDTH,
 )
+from tests.utils.ddl_text import read_ddl
 
 pytestmark = pytest.mark.unit
 
@@ -39,7 +40,7 @@ TAIL_COLUMNS = ("leverance_dato", "dw_is_deleted", "dw_timestamp_insert", "dw_ti
 def _parse_tables(sql: str) -> dict[str, dict]:
     tables: dict[str, dict] = {}
     pattern = re.compile(
-        r"CREATE TABLE \[(?P<schema>\w+)\]\.\[(?P<name>\w+)\] \((?P<body>.*?)\n    \);", re.DOTALL
+        r"CREATE TABLE (?P<schema>\w+)\.(?P<name>\w+) \((?P<body>.*?)\n    \);", re.DOTALL
     )
     for m in pattern.finditer(sql):
         columns: list[str] = []
@@ -47,7 +48,7 @@ def _parse_tables(sql: str) -> dict[str, dict]:
         types: dict[str, str] = {}
         for line in m.group("body").splitlines():
             col = re.match(
-                r"\[(\w+)\]\s+(NVARCHAR\(\d+\)|CHAR\(\d+\)|DATE|BIT|INT|BIGINT|DECIMAL\([\d,]+\)|DATETIME2\(0\))\s+(NOT NULL|NULL)",
+                r"(\w+)\s+(NVARCHAR\(\d+\)|CHAR\(\d+\)|DATE|BIT|INT|BIGINT|DECIMAL\([\d,]+\)|DATETIME2\(0\))\s+(NOT NULL|NULL)",
                 line.strip(),
             )
             if col:
@@ -56,7 +57,7 @@ def _parse_tables(sql: str) -> dict[str, dict]:
                 if col.group(3) == "NOT NULL":
                     not_null.add(col.group(1))
         pk_match = re.search(r"PRIMARY KEY CLUSTERED \(\s*(.*?)\s*\)", m.group("body"), re.DOTALL)
-        pk = re.findall(r"\[(\w+)\]", pk_match.group(1)) if pk_match else []
+        pk = re.findall(r"\w+", pk_match.group(1)) if pk_match else []
         tables[f"{m.group('schema')}.{m.group('name')}"] = {
             "columns": columns,
             "pk": pk,
@@ -68,9 +69,7 @@ def _parse_tables(sql: str) -> dict[str, dict]:
 
 @pytest.fixture(scope="module")
 def ddl_sql() -> str:
-    return "\n".join(
-        p.read_text(encoding="utf-8") for d in DDL_DIRS for p in sorted(d.glob("*.sql"))
-    )
+    return "\n".join(read_ddl(p) for d in DDL_DIRS for p in sorted(d.glob("*.sql")))
 
 
 @pytest.fixture(scope="module")
@@ -123,7 +122,7 @@ def test_ingen_clean_code_og_ingen_domaenepraefiks_paa_arc_pk(ddl_sql, ddl_table
     ]
     assert arc_kolonner, "arkivtabellen blev ikke parset — guarden ville passere tomt"
     assert not [k for k in arc_kolonner if k.startswith("clean_code")]
-    assert "CONSTRAINT [PK_arc_udredningsret_mont]" in ddl_sql
+    assert "CONSTRAINT PK_arc_udredningsret_mont" in ddl_sql
     assert "PK_udredningsret_arc" not in ddl_sql
 
 
@@ -132,7 +131,7 @@ def test_defaults_er_navngivne(ddl_sql):
     assert "NOT NULL DEFAULT (0)" not in ddl_sql
     assert "NOT NULL DEFAULT SYSDATETIME()" not in ddl_sql
     assert "NOT NULL DEFAULT (CAST(SYSDATETIME()" not in ddl_sql
-    assert "CONSTRAINT [DF_udredningsret_mont_dw_is_deleted]" in ddl_sql
+    assert "CONSTRAINT DF_udredningsret_mont_dw_is_deleted" in ddl_sql
 
 
 def test_meta_tabel_har_kolonnerne_record_delivery_skriver(ddl_tables):

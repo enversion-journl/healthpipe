@@ -46,7 +46,7 @@ Business key: bk_ref_ledgertrans_id
 """
 
 from core.dfm_config import RunModeConfig
-from core.dfm_manager import DfmManager
+from core.dfm_manager import DfmManager, resolve_min_checkpoint
 from core.resources import MSSQLResource
 from dagster import AssetExecutionContext, AssetKey, MaterializeResult, asset
 
@@ -102,15 +102,25 @@ def pre_stg_Finanskladdelinje_sydax(
     try:
         # ------------------------------------------------------------------
         # Delta filter from downstream checkpoints (MIN of dim/fct owners).
-        # full_load mode rebuilds everything; first run (no checkpoints) too.
+        # full_load mode rebuilds everything.
         # ------------------------------------------------------------------
-        cps = [
-            dfm.get_checkpoint("dim", "Finanskladdelinje"),
-            dfm.get_checkpoint("fct", "Finanskladdelinje"),
-            dfm.get_checkpoint("dim", "Finanskladde"),
-        ]
-        known = [c for c in cps if c]
-        min_checkpoint = min(known) if known else None
+        dim_finanskladdelinje_checkpoint = dfm.get_checkpoint("dim", "Finanskladdelinje")
+        fct_finanskladdelinje_checkpoint = dfm.get_checkpoint("fct", "Finanskladdelinje")
+        dim_finanskladde_checkpoint = dfm.get_checkpoint("dim", "Finanskladde")
+        context.log.info(
+            "DFM-checkpoints: dim.Finanskladdelinje=%s, fct.Finanskladdelinje=%s, "
+            "dim.Finanskladde=%s",
+            dim_finanskladdelinje_checkpoint,
+            fct_finanskladdelinje_checkpoint,
+            dim_finanskladde_checkpoint,
+        )
+        min_checkpoint = resolve_min_checkpoint(
+            [
+                dim_finanskladdelinje_checkpoint,
+                fct_finanskladdelinje_checkpoint,
+                dim_finanskladde_checkpoint,
+            ]
+        )
         if config.mode == "full_load":
             min_checkpoint = None  # full rebuild ignores checkpoint
 

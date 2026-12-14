@@ -230,14 +230,16 @@ i `arc.*`, og arkivnøgler, der er forsvundet fra kilden, skal være markeret so
 slettede frem for at stå tilbage som forældede.
 
 Opret `dqa/config/arc_{kilde}_subjects.py` efter mønstret i
-`dqa/config/arc_subjects.py`, og læg listen ind i `ALL_SUBJECTS` i
-`dqa/config/__init__.py`. Sætter du `source="{kilde}"`, får kilden automatisk sine
-egne anchor assets (de assets, DQA-tjekkene er knyttet til), sit eget ugentlige job
-og sin egen tidsplan.
+`dqa/config/arc_mysupply_subjects.py`: beskriv kilden én gang som en `ArchiveSource`
+(dialect, source resource, de ETL-jobs der gør arkivet færdigt, og arkivets
+soft-delete-kolonne), og byg ét subject pr. arkivtabel med `build_arc_subject`. Læg
+listen ind i `ALL_SUBJECTS` og kilden ind i `ARC_SOURCES` i `dqa/config/__init__.py`.
+Så får kilden sine egne anchor assets (de assets, DQA-tjekkene er knyttet til), sit
+eget ugentlige job og en sensor, der kører det om lørdagen efter ETL-jobbene.
 
-Tag `key_columns` **fra selve `ArchiveMergeConfig`-objektet** i stedet for at skrive
-dem af. Det er dét, der forhindrer DQA i at glide fra arkivets faktiske grain, når
-en merge-nøgle ændres.
+`build_arc_subject` tager nøglen fra `ArchiveMergeConfig.merge_keys` og
+delta-vinduet fra `DfmExtractConfig`, så DQA ikke glider fra arkivets grain eller
+extractets vindue, når en af dem ændres.
 
 ### 9. Tilføj testfixtures
 
@@ -466,7 +468,7 @@ rækkefølge:
    Pak altid datoer i `CONVERT(NVARCHAR(50), ..., 121)`. Et almindeligt `CAST` af en
    `datetime` giver format 0 (`Jun 23 2026 12:00AM`), som valideringen afviser — og
    kørslen fejler til allersidst, efter den dyre del.
-3. **Ingen af delene** — så sættes checkpointet til `SYSDATETIME()`, altså
+3. **Ingen af delene** — så sættes checkpointet til `SYSUTCDATETIME()`, altså
    kørselstidspunktet. Det er tilfældet for full load-tabeller, hvor extractet
    alligevel ikke bruger checkpointet til at afgrænse læsningen.
 
@@ -488,8 +490,26 @@ håndteres bevidst.
 | Situation | Konfiguration |
 |---|---|
 | Kilden laver hard delete, og extract er et **full load** | `detect_deletes=True` + `upstream_is_full_load=True` |
-| Kilden har sin egen sletteflag-kolonne | `source_delete_column="DELETED"` |
+| Kilden har sin egen slettekolonne: et flag (0/1) eller et tidspunkt for sletningen | `source_delete_column="DELETED"` |
 | Rækker slettes aldrig | Behold standardværdierne |
+
+`source_delete_column` behandler en række som "ikke slettet", når kolonnen er NULL eller
+kan konverteres til tallet 0 (`0`, `0.00`, `'0.0'`, `''`). Enhver anden værdi betyder
+"slettet". Derfor virker både et flag (`bit`, `int`, `decimal` eller tekst) og et
+tidspunkt (`date`/`datetime`, fx `DeletedTime`). Et tekstflag (`'Y'`/`'N'`), en statuskode
+(`'A'`/`'D'`) og et decimalkomma (`'0,0'`) markerer alle rækker som slettet med
+standardreglen.
+
+For sådan en kolonne angiver `source_delete_values` de værdier, der betyder "slettet", og
+erstatter standardreglen: fx `("N",)` for en `Active`-kolonne med `'Y'`/`'N'` eller `("D",)`
+for en statuskode. Alle andre værdier, også NULL, betyder "ikke slettet". En fast dato for
+"ikke slettet" (`1900-01-01`) kan ikke udtrykkes sådan: lad `source_delete_column` være tom,
+så arkiveres kolonnen uændret, og flaget kan udledes nedstrøms.
+
+De to mekanismer kan kombineres. På et full load markerer `detect_deletes` de rækker,
+der er forsvundet fra kilden, og `source_delete_column` sætter markeringen for de
+rækker, der stadig findes. En række, der kommer tilbage efter en hard delete, får
+derfor fjernet sin slettemarkering.
 
 Der er en sikkerhedsspærre indbygget:
 `detect_deletes` genererer `WHEN NOT MATCHED BY SOURCE THEN ... dw_is_deleted = 1`,

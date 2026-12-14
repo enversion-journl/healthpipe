@@ -18,16 +18,17 @@ from core.dfm_config import RunModeConfig
 from core.dfm_manager import DfmManager
 from core.resources import MSSQLResource
 from dagster import AssetExecutionContext, AssetKey, MaterializeResult, asset
+from utils.sql.write_timestamp import WRITE_TIMESTAMP_UTC
 
-INSERT_SQL = """
+INSERT_SQL = f"""
 INSERT INTO [map].[UdredningsretKlassifikation] (
     [clean_code_UdredningsretKlassifikation],
     [dw_timestamp_insert]
 )
 SELECT DISTINCT
     src.[clean_code_UdredningsretKlassifikation],
-    CAST(SYSDATETIME() AS datetime2(0))
-FROM [stg].[dim_UdredningsretEgenskaber] src
+    {WRITE_TIMESTAMP_UTC}
+FROM [stg].[dim_Udredningsforloeb] src
 WHERE src.[clean_code_UdredningsretKlassifikation] IS NOT NULL
   AND src.[clean_code_UdredningsretKlassifikation] <> ''
   AND NOT EXISTS (
@@ -42,7 +43,7 @@ WHERE src.[clean_code_UdredningsretKlassifikation] IS NOT NULL
 @asset(
     group_name="udredningsret_map",
     compute_kind="mssql",
-    deps=[AssetKey(["udredningsret", "stg_dim_UdredningsretEgenskaber"])],
+    deps=[AssetKey(["udredningsret", "stg_dim_Udredningsforloeb"])],
     tags={"domain": "udredningsret", "layer": "maps", "module": "datawarehouse"},
     description=(
         "Assign dw_ek_UdredningsretKlassifikation via IDENTITY using the "
@@ -86,7 +87,7 @@ def map_UdredningsretKlassifikation(
             "total_rows": total_count,
             "table": "map.UdredningsretKlassifikation",
             "natural_key": "clean_code_UdredningsretKlassifikation",
-            "source_table": "stg.dim_UdredningsretEgenskaber",
+            "source_table": "stg.dim_Udredningsforloeb",
             "mode": config.mode,
         }
     )

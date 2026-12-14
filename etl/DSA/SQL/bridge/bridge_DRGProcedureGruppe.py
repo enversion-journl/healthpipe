@@ -16,6 +16,7 @@ from core.dfm_config import RunModeConfig
 from core.dfm_manager import DfmManager
 from core.resources import MSSQLResource
 from dagster import AssetExecutionContext, AssetKey, MaterializeResult, RetryPolicy, asset
+from utils.sql.write_timestamp import WRITE_TIMESTAMP_UTC
 
 UNRESOLVED_SQL = """
 SELECT COUNT(*)
@@ -25,14 +26,14 @@ LEFT JOIN [map].[DRGProcedure] mp ON mp.[clean_code_DRGProcedure] = s.[clean_cod
 WHERE mg.[dw_ek_DRGProcedureGruppe] IS NULL OR mp.[dw_ek_DRGProcedure] IS NULL;
 """
 
-INSERT_SQL = """
+INSERT_SQL = f"""
 INSERT INTO [bridge].[DRGProcedureGruppe] (
     [dw_ek_DRGProcedureGruppe], [dw_ek_DRGProcedure], [dw_ek_Organisation_producerende],
     [dw_is_deleted], [dw_timestamp_insert], [dw_timestamp_update]
 )
 SELECT DISTINCT
     mg.[dw_ek_DRGProcedureGruppe], mp.[dw_ek_DRGProcedure], s.[dw_ek_Organisation_producerende], 0,
-    CAST(SYSDATETIME() AS datetime2(0)), CAST(SYSDATETIME() AS datetime2(0))
+    {WRITE_TIMESTAMP_UTC}, {WRITE_TIMESTAMP_UTC}
 FROM [stg].[DRGProcedureGruppeMedlem] s
 INNER JOIN [map].[DRGProcedureGruppe] mg ON mg.[clean_code_DRGProcedureGruppe] = s.[clean_code_DRGProcedureGruppe]
 INNER JOIN [map].[DRGProcedure] mp ON mp.[clean_code_DRGProcedure] = s.[clean_code_DRGProcedure]

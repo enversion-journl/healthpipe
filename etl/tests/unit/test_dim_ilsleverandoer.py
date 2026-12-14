@@ -44,7 +44,8 @@ def _attribute_columns() -> list[str]:
 def _stg_output_columns() -> set[str]:
     """Column names of the outer SELECT that creates stg.dim_ILSLeverandoer."""
     outer = STG_SQL.split("INTO [stg].[dim_ILSLeverandoer]")[0]
-    outer = outer.split("SELECT", 1)[1]
+    # The WITH clause in front holds SELECTs of its own; the outer list is the last one.
+    outer = outer.rsplit("SELECT", 1)[1]
     names = set()
     for item in outer.split(","):
         item = item.strip()

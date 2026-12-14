@@ -43,6 +43,8 @@ LDAP_BIND_USER                 EXAMPLE\\svc-ldap      Bind-brugernavn (DOMAIN\\u
 LDAP_PASSWORD                  *(påkrævet)*                Bind-password
 LDAP_USE_SSL                   true                        Brug SSL/TLS fra start
 LDAP_AUTH                      NTLM                        Autentificeringsmetode (NTLM | SIMPLE)
+LDAP_TLS_VALIDATE              false                       Validér serverens certifikat (true | false)
+LDAP_TLS_CA_FILE               *(systemets CA'er)*         CA-fil (PEM) til certifikatvalidering
 =============================  ==========================  =========================================
 
 Kørsel
@@ -112,12 +114,12 @@ from __future__ import annotations
 
 import json
 import os
-import ssl
 from pathlib import Path
 from typing import Any
 
+from core.resources import build_ldap_tls
 from dotenv import load_dotenv
-from ldap3 import ALL, BASE, NTLM, SIMPLE, SUBTREE, Connection, Server, Tls
+from ldap3 import ALL, BASE, NTLM, SIMPLE, SUBTREE, Connection, Server
 from ldap3.core.exceptions import (
     LDAPBindError,
     LDAPException,
@@ -168,7 +170,7 @@ def _connect() -> tuple[Server, Connection]:
     if not ldap_password:
         raise ValueError("LDAP_PASSWORD er ikke sat")
 
-    tls = Tls(validate=ssl.CERT_NONE)
+    tls = build_ldap_tls(ldap_use_ssl)
     auth_method = NTLM if ldap_auth == "NTLM" else SIMPLE
 
     server = Server(

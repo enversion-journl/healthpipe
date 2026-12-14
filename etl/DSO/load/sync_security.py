@@ -63,7 +63,53 @@ def dso_sync_sec_rborganisation(
     )
 
 
+@dg.asset(
+    name="dso_sync_sec_adgruppe",
+    group_name="dso_sync_security",
+    compute_kind="mssql",
+    deps=["populate_security_ad_grupper", "dso_infra_security"],
+    tags={"domain": "security", "layer": "dso_sync", "type": "security"},
+    description="Sync sec.ADGruppe from staging to DSO database",
+)
+def dso_sync_sec_adgruppe(
+    context: dg.AssetExecutionContext,
+    mssql_target_dso: MSSQLResource,
+    mssql_source_staging: MSSQLResource,
+) -> dg.MaterializeResult:
+    return _materialize_sync_result(
+        context,
+        mssql_target_dso,
+        mssql_source_staging,
+        "sec_adgruppe",
+        SECURITY_SYNC_CONFIGS,
+    )
+
+
+@dg.asset(
+    name="dso_sync_sec_adgruppemedlem",
+    group_name="dso_sync_security",
+    compute_kind="mssql",
+    deps=["populate_security_ad_grupper", "dso_infra_security"],
+    tags={"domain": "security", "layer": "dso_sync", "type": "security"},
+    description="Sync sec.ADGruppeMedlem from staging to DSO database",
+)
+def dso_sync_sec_adgruppemedlem(
+    context: dg.AssetExecutionContext,
+    mssql_target_dso: MSSQLResource,
+    mssql_source_staging: MSSQLResource,
+) -> dg.MaterializeResult:
+    return _materialize_sync_result(
+        context,
+        mssql_target_dso,
+        mssql_source_staging,
+        "sec_adgruppemedlem",
+        SECURITY_SYNC_CONFIGS,
+    )
+
+
 all_dso_sync_sec_assets = [
     dso_sync_sec_rolledomaene,
     dso_sync_sec_rborganisation,
+    dso_sync_sec_adgruppe,
+    dso_sync_sec_adgruppemedlem,
 ]

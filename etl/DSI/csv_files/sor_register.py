@@ -201,8 +201,8 @@ def _write_to_ext_table(
                 col_defs.append(f"[{col}] NVARCHAR(50) NULL")
             else:
                 col_defs.append(f"[{col}] NVARCHAR(500) NULL")
-        col_defs.append("[dw_timestamp_insert] DATETIME2(0) NOT NULL DEFAULT GETDATE()")
-        col_defs.append("[dw_timestamp_update] DATETIME2(0) NOT NULL DEFAULT GETDATE()")
+        col_defs.append("[dw_timestamp_insert] DATETIME2(0) NOT NULL DEFAULT SYSUTCDATETIME()")
+        col_defs.append("[dw_timestamp_update] DATETIME2(0) NOT NULL DEFAULT SYSUTCDATETIME()")
 
         ddl = f"CREATE TABLE [ext].[sor_register] (\n    {','.join(col_defs)}\n)"
         cursor.execute(ddl)

@@ -24,7 +24,7 @@ BEGIN
     INSERT INTO [map].[Helbredsforloeb] (
         [dw_ek_Helbredsforloeb], [clean_code_Helbredsforloeb], [dw_timestamp_insert], [dw_timestamp_update]
     ) VALUES (
-        -1, 'UNKNOWN', CAST(SYSDATETIME() AS DATETIME2), CAST(SYSDATETIME() AS DATETIME2)
+        -1, 'UNKNOWN', CAST(SYSUTCDATETIME() AS DATETIME2), CAST(SYSUTCDATETIME() AS DATETIME2)
     );
     SET IDENTITY_INSERT [map].[Helbredsforloeb] OFF;
 END
@@ -38,20 +38,20 @@ BEGIN
     INSERT INTO [map].[Udredningsforloeb] (
         [dw_ek_Udredningsforloeb], [clean_code_Udredningsforloeb], [dw_timestamp_insert], [dw_timestamp_update]
     ) VALUES (
-        -1, 'UNKNOWN', CAST(SYSDATETIME() AS DATETIME2), CAST(SYSDATETIME() AS DATETIME2)
+        -1, 'UNKNOWN', CAST(SYSUTCDATETIME() AS DATETIME2), CAST(SYSUTCDATETIME() AS DATETIME2)
     );
     SET IDENTITY_INSERT [map].[Udredningsforloeb] OFF;
 END
 GO
 
--- dim.UdredningsretEgenskaber sentinel (shares the key with map.Udredningsforloeb)
-IF EXISTS (SELECT * FROM sys.objects WHERE object_id = OBJECT_ID(N'[dim].[UdredningsretEgenskaber]') AND type = 'U')
-   AND NOT EXISTS (SELECT 1 FROM [dim].[UdredningsretEgenskaber] WHERE [dw_ek_Udredningsforloeb] = -1)
+-- dim.Udredningsforloeb sentinel (shares the key with map.Udredningsforloeb)
+IF EXISTS (SELECT * FROM sys.objects WHERE object_id = OBJECT_ID(N'[dim].[Udredningsforloeb]') AND type = 'U')
+   AND NOT EXISTS (SELECT 1 FROM [dim].[Udredningsforloeb] WHERE [dw_ek_Udredningsforloeb] = -1)
 BEGIN
-    INSERT INTO [dim].[UdredningsretEgenskaber] (
+    INSERT INTO [dim].[Udredningsforloeb] (
         [dw_ek_Udredningsforloeb], [clean_code_Udredningsforloeb], [dw_timestamp_insert], [dw_timestamp_update]
     ) VALUES (
-        -1, 'UNKNOWN', CAST(SYSDATETIME() AS DATETIME2), CAST(SYSDATETIME() AS DATETIME2)
+        -1, 'UNKNOWN', CAST(SYSUTCDATETIME() AS DATETIME2), CAST(SYSUTCDATETIME() AS DATETIME2)
     );
 END
 GO
@@ -65,7 +65,7 @@ BEGIN
         [dw_ek_UdredningsretKlassifikation], [clean_code_UdredningsretKlassifikation],
         [dw_timestamp_insert], [dw_timestamp_update]
     ) VALUES (
-        -1, N'UNKNOWN', CAST(SYSDATETIME() AS DATETIME2), CAST(SYSDATETIME() AS DATETIME2)
+        -1, N'UNKNOWN', CAST(SYSUTCDATETIME() AS DATETIME2), CAST(SYSUTCDATETIME() AS DATETIME2)
     );
     SET IDENTITY_INSERT [map].[UdredningsretKlassifikation] OFF;
 END
@@ -79,7 +79,7 @@ BEGIN
         [dw_ek_UdredningsretKlassifikation], [clean_code_UdredningsretKlassifikation],
         [overholdt_tekst], [aarsag_tekst], [dw_timestamp_insert], [dw_timestamp_update]
     ) VALUES (
-        -1, N'UNKNOWN', N'Ukendt', N'Ukendt', CAST(SYSDATETIME() AS DATETIME2), CAST(SYSDATETIME() AS DATETIME2)
+        -1, N'UNKNOWN', N'Ukendt', N'Ukendt', CAST(SYSUTCDATETIME() AS DATETIME2), CAST(SYSUTCDATETIME() AS DATETIME2)
     );
 END
 GO
@@ -92,7 +92,7 @@ BEGIN
     INSERT INTO [map].[Forloebsmarkoer] (
         [dw_ek_Forloebsmarkoer], [clean_code_Forloebsmarkoer], [dw_timestamp_insert], [dw_timestamp_update]
     ) VALUES (
-        -1, 'UNKNOWN', CAST(SYSDATETIME() AS DATETIME2), CAST(SYSDATETIME() AS DATETIME2)
+        -1, 'UNKNOWN', CAST(SYSUTCDATETIME() AS DATETIME2), CAST(SYSUTCDATETIME() AS DATETIME2)
     );
     SET IDENTITY_INSERT [map].[Forloebsmarkoer] OFF;
 END
@@ -106,7 +106,7 @@ BEGIN
         [dw_ek_Forloebsmarkoer], [clean_code_Forloebsmarkoer], [tekst],
         [dw_timestamp_insert], [dw_timestamp_update]
     ) VALUES (
-        -1, 'UNKNOWN', N'Ukendt', CAST(SYSDATETIME() AS DATETIME2), CAST(SYSDATETIME() AS DATETIME2)
+        -1, 'UNKNOWN', N'Ukendt', CAST(SYSUTCDATETIME() AS DATETIME2), CAST(SYSUTCDATETIME() AS DATETIME2)
     );
 END
 GO
@@ -123,7 +123,7 @@ BEGIN
     INSERT INTO [map].[UdredningsretMarkoer] (
         [dw_ek_UdredningsretMarkoer], [clean_code_UdredningsretMarkoer], [dw_timestamp_insert], [dw_timestamp_update]
     ) VALUES (
-        -1, 'UNKNOWN', CAST(SYSDATETIME() AS DATETIME2), CAST(SYSDATETIME() AS DATETIME2)
+        -1, 'UNKNOWN', CAST(SYSUTCDATETIME() AS DATETIME2), CAST(SYSUTCDATETIME() AS DATETIME2)
     );
     SET IDENTITY_INSERT [map].[UdredningsretMarkoer] OFF;
 END

@@ -33,6 +33,9 @@ services:
       # set the same variable in the Dockerfile (ENV PYTHONPATH=…/etl).
       - PYTHONPATH=/workspaces/healthpipe/etl
       - DATA_DIR=/workspaces/healthpipe/data
+      # Read by setup-git-signing.sh: signing on/off (unset means off) and the key's name in ~/.ssh.
+      - GIT_COMMIT_SIGNING=${GIT_COMMIT_SIGNING:-}
+      - GIT_SIGNING_KEY=${GIT_SIGNING_KEY:-}
     env_file:
       - ../.env
 

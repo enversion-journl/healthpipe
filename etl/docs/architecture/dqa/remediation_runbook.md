@@ -8,7 +8,7 @@
 
 # DQA remediation runbook
 
-Five **operator-triggered** assets fix problems the weekly DQA checks detect. All
+Four **operator-triggered** assets fix problems the weekly DQA checks detect. All
 are manual (never scheduled), all mutate production data, and all take a
 `dry_run` flag — **always run `dry_run: true` first** and review the counts.
 
@@ -17,8 +17,7 @@ are manual (never scheduled), all mutate production data, and all take a
 | `dqa_remediation_replay` | Dangling FHIR references; arc rows never posted/delete-propagated | `referential_integrity` + `archive_fhir_reconciliation` |
 | `dqa_fhir_server_cleanup` | Flat rows whose resource was deleted on the FHIR server | `fhir_server_reconciliation` (`stale_in_flat`) |
 | `dqa_patient_delete_propagation` | Patient rows deleted in arc with no active CPR sibling | `patient_arc_integrity` (`delete_mismatch`) |
-| `dqa_arc_ifdb_replay` | IFDB keys that never reached the `arc.*` archive (ids-mode re-extract + merge, checkpoint untouched) | `source_archive_reconciliation` (`missing_in_arc`, captured to the queue) |
-| `dqa_arc_ifdb_vanished_cleanup` | Active `arc.*` rows whose key vanished from IFDB (source hard-delete) — sets `dw_is_deleted = 1` | `source_archive_reconciliation` (`vanished_not_marked_deleted`) |
+| `dqa_arc_remediation` | `arc.*` keys of IFDB and MySupply: replays keys missing or soft-deleted in arc, soft-deletes keys gone from the source | `source_archive_reconciliation` (`missing_in_arc`, `vanished_not_marked_deleted`, `present_but_marked_deleted`, all captured to the queue) |
 
 `patient_arc_integrity`'s **`kept_deleted_dup`** (fhir kept a deleted PATIENT_ID
 while an active CPR sibling exists — the person is *alive* under another id) is
@@ -150,7 +149,7 @@ ops:
 
 The op key is `dqa_<subject>_<cadence>_<full_check_name>` (it is **not**
 branch-postfixed — only asset keys are). `max_keys` only affects checks that
-enqueue (`archive_fhir_reconciliation` / `source_archive_reconciliation` w/ `capture_replay`,
+enqueue (`archive_fhir_reconciliation` w/ `capture_replay`, `source_archive_reconciliation` w/ `capture_remediation`,
 `referential_integrity`, `patient_arc_integrity`); it's a no-op elsewhere.
 
 - **Persistent** — set the env var `DQA_REMEDIATION_MAX_KEYS` on the code-location
@@ -165,18 +164,11 @@ stale active flat rows. One entity can cover several flat tables at different
 grains — `encounter` cleans **both** `fhir.Encounter` and `fhir.Encounter_Location`
 in one atomic run.
 
-Wired entities (one per Aidbox resource that projects to an `dw_is_deleted`-bearing
-flat table): `encounter` (→ `fhir.Encounter` + `fhir.Encounter_Location`),
-`episode_of_care` (→ `fhir.EpisodeOfCare`), `patient` (→ `fhir.Patient`),
-`organization` (→ `fhir.Organization`), `location` (→ `fhir.Location`) — both via
-migration `20260702_fhir_org_location_add_is_deleted` — plus `appointment`
-(→ `fhir.Appointment`) and `service_request` (→ `fhir.ServiceRequest`). The last
-two are **not DFM-migrated** (no replay pipeline), but the cleanup is
-DFM-independent, so server-deletion staleness is still fixable for them. The
-remaining non-DFM tables (Condition, Observation, Procedure, CarePlan,
-Questionnaire, QuestionnaireResponse + sub-grain projections) have no `dw_is_deleted`
-column — their `fhir_server_reconciliation` check (WARN) is detection-only until
-the column is added.
+Wired entities are listed in `_ENTITIES` in
+`etl/dqa/remediation/fhir_server_cleanup.py` together with the flat tables each
+one cleans — for example `encounter` (→ `fhir.Encounter` + `fhir.Encounter_Location`)
+and `care_plan` (→ `fhir.CarePlan` + `fhir.CarePlan_Activity`). The cleanup does not
+depend on a replay pipeline, so it also covers resources without a `ReplaySpec`.
 
 Launchpad config (Dagster UI → Jobs → `dqa_fhir_server_cleanup_job`):
 
@@ -184,8 +176,7 @@ Launchpad config (Dagster UI → Jobs → `dqa_fhir_server_cleanup_job`):
 ops:
   dqa_fhir_server_cleanup:
     config:
-      entity: "encounter"        # encounter | episode_of_care | patient |
-                                 # organization | location | appointment | service_request
+      entity: "encounter"        # valid values are listed in the field description in Launchpad
       dry_run: true              # flip to false to execute
       # max_rows: 100000         # abort if a target table exceeds this (systemic)
 ```
@@ -200,12 +191,12 @@ Soft-delete is reversible (`dw_is_deleted = 0`). Consumers of `fhir.Encounter` /
 or the soft-deleted rows still appear.
 
 **Propagation to DSO.** The soft-delete also bumps `dw_timestamp_update`
-(`= SYSDATETIME()`) — the DSO-sync watermark — so the next DSO-sync delta carries
+(`= SYSUTCDATETIME()`, UTC) — the DSO-sync watermark — so the next DSO-sync delta carries
 the `dw_is_deleted = 1` to the DSO copy. (It deliberately does **not** touch
 `last_updated`, which mirrors the FHIR server's `meta.lastUpdated`.) Rows
 soft-deleted by an **earlier** cleanup run, before this watermark bump existed,
 won't have propagated — re-stamp them once with a one-off `UPDATE` on DSA that
-sets `dw_timestamp_update = SYSDATETIME()` on the affected `dw_is_deleted = 1`
+sets `dw_timestamp_update = SYSUTCDATETIME()` on the affected `dw_is_deleted = 1`
 rows older than a chosen cutoff (the previously referenced
 `backfill_dw_timestamp_update_after_cleanup.sql` was never committed), then let
 the next DSO-sync pick them up.
@@ -235,68 +226,64 @@ same one-off re-stamp described under `dqa_fhir_server_cleanup` above.
 
 ---
 
-## `dqa_arc_ifdb_replay_job` — re-extract missing archive keys
+## `dqa_arc_remediation_job` — replay and soft-delete for the arc sources
 
-Fixes `source_archive_reconciliation`'s **`missing_in_arc`**: IFDB merge keys the weekly
-check found in Oracle but not in the archive. The check auto-captures them to
-`dqa.RemediationQueue` (`reference_column='source_archive_reconciliation'`,
-`replay_entity=arc_ifdb_<entity>` — a separate namespace, so they never appear in
-the FHIR `dqa.v_replay_*` feeder views). The replay launches child run(s) over
-`ext_<entity>_ifdb` + `arc_<entity>_ifdb` in **ids mode**:
+Fixes all three findings of `source_archive_reconciliation` for an arc source with
+`ArchiveSource.remediation` (IFDB and MySupply). The weekly check captures each kind to
+`dqa.RemediationQueue` under its own `reference_column`:
 
-- keys are passed **inline** (`id_filter_values`) because the extract's filter
-  runs on Oracle, where the MSSQL queue views don't exist — chunked at 1000 keys
-  per child run (Oracle's IN-list cap);
-- **the DFM checkpoint is not advanced** (`advance_checkpoint=false`, also the
-  ids-mode default), so the next daily delta window is unaffected;
-- afterwards each key is re-checked against arc and flipped to `resolved`
-  (still-missing keys bump `attempts`; `unresolvable` after `unresolvable_after`,
-  default 3 — reset to `pending` manually to retry).
+| `reference_column` | Finding |
+|---|---|
+| `source_archive_reconciliation` | `missing_in_arc` |
+| `source_archive_reconciliation_vanished` | `vanished_not_marked_deleted` |
+| `source_archive_reconciliation_present_but_marked_deleted` | `present_but_marked_deleted` |
 
-```yaml
-ops:
-  dqa_arc_ifdb_replay:
-    config:
-      entity: "arc_ifdb_encounter"   # arc_ifdb_encounter | arc_ifdb_episode_of_care | arc_ifdb_patient
-      dry_run: true                  # flip to false to execute
-      # max_keys: 5000               # abort above this (systemic gap -> investigate)
-```
+One run handles one entity. It looks the pending keys up in the source and in arc
+**now**, in IN-list chunks (`ArchiveSource.in_list_chunk_size`), and never copies the
+whole source:
 
-**Location is deliberately not supported**: composite merge key
-(`OBJECT_ID, PERIOD_START`), and its archive merge runs NOT-MATCHED-BY-SOURCE
-delete detection (`upstream_is_full_load`) — an ids-mode *partial* ext would
-mass-soft-delete every row outside the batch. Location gaps self-heal on the next
-daily full load. Don't run this concurrently with `ifdb_dfm_daily_job` for the
-same entity (both write ext/arc).
+- **replay** — a key in the source that is missing from arc or soft-deleted there is
+  re-extracted in ids mode (`ext_*` + `arc_*` child runs, `advance_checkpoint=false`).
+  The archive merge's `revive_soft_deleted` clears `dw_is_deleted`. Each key is then
+  re-checked; a key still missing or deleted bumps `attempts` and turns
+  `unresolvable` after `unresolvable_after` (default 3).
+  A composite merge key (e.g. Location's `OBJECT_ID, PERIOD_START`) is queued as its
+  parts joined by `" | "` and replayed through its first column, so every row of that
+  value is re-merged. A join extract filters on the alias-qualified column
+  (`l.OBJECT_ID`). A full-load table's check queues only vanished keys, because its
+  next load heals the rest.
+- **soft_delete** — a key gone from the source but active in arc gets
+  `dw_is_deleted = 1`.
+- a key whose state changed since the check is marked `resolved` without being
+  touched.
 
----
+The run refuses before anything changes when:
 
-## `dqa_arc_ifdb_vanished_cleanup_job` — soft-delete keys gone from IFDB
+- the queue holds an `overflow` marker for the entity: the check found more keys of
+  one kind than the capture guard (`DQA_REMEDIATION_MAX_KEYS`, default 100 000)
+  allows, so the queue is incomplete. Investigate the gap; to queue the keys anyway,
+  rerun the entity's check with a higher `max_keys` in its run config.
+- the source table has no rows, which would send every queued key to soft-delete.
 
-Fixes `source_archive_reconciliation`'s **`vanished_not_marked_deleted`**: active arc rows
-whose merge key no longer exists in the IFDB source at all (a source hard-delete —
-invisible to the delta extract, so `dw_is_deleted` never gets set). Stages the
-source's *current* live keys and sets `dw_is_deleted = 1` on the active arc rows
-whose key is gone — the arc analogue of `dqa_fhir_server_cleanup`, with the same
-safeguards: snapshot cutoff (only rows archived *before* the staging snapshot are
-eligible), refusal on 0 staged keys, `dry_run`, and a `max_rows` guard (default
-10 000 — IFDB *retains* logically-deleted rows via its own `DELETED`/`SLETTET`
-flags, so genuine hard-deletes should be rare; a spike is systemic).
+Review the dry run's `to_replay` and `to_soft_delete` counts before executing.
 
 ```yaml
 ops:
-  dqa_arc_ifdb_vanished_cleanup:
+  dqa_arc_remediation:
     config:
-      entity: "arc_ifdb_encounter"   # arc_ifdb_encounter | arc_ifdb_episode_of_care | arc_ifdb_patient
-      dry_run: true                  # flip to false to execute
-      # max_rows: 10000
+      entity: "arc_mysupply_statistic_invoice_line"   # or e.g. arc_ifdb_location
+      dry_run: true          # flip to false to execute
+      # replay: true
+      # soft_delete: true
 ```
 
-Location is again excluded — its daily full-load archive merge already
-soft-deletes vanished rows via NOT MATCHED BY SOURCE. Confirm afterwards by
-re-running the entity's `source_archive_reconciliation` check (`dqa_arc_ifdb_weekly_job`):
-the rows reclassify from `vanished_not_marked_deleted` to `vanished_marked_deleted`
-(expected). Soft-delete is reversible (`dw_is_deleted = 0`). NB: soft-deleting in
-arc does **not** propagate to the flat `fhir.*` tables by itself — the next
-`archive_fhir_reconciliation` run will surface any resulting delete-status mismatches,
-and (for Encounter/EoC) capture them for the FHIR replay.
+Confirm afterwards by re-running the entity's check (`dqa_arc_ifdb_weekly_job` or
+`dqa_arc_mysupply_weekly_job`, or its anchor alone). Soft-delete stays in the archive:
+the MySupply DWH assets do not filter on `dw_is_deleted`. A row that IFDB itself marks
+deleted (`DELETED = 1`) reaches FHIR through the normal delta. A row hard-deleted in IFDB
+is soft-deleted only in the archive (`dw_is_deleted = 1`, while `DELETED` stays 0), and
+that does not reach FHIR on its own: the FHIR transforms (e.g. Encounter, EpisodeOfCare)
+take the delete status from `DELETED`.
+Don't run this concurrently with the
+source's daily job (`ifdb_dfm_daily_job` or `erp_daily_dfm_job`): both write the
+entity's ext/arc tables.

@@ -33,15 +33,15 @@ from DSA.SQL.staging import (
     pre_stg_Udredningsforloeb,
     staging_assets,
     stg_dim_Forloebsmarkoer,
-    stg_dim_UdredningsretEgenskaber,
+    stg_dim_Udredningsforloeb,
     stg_fct_Udredningsforloeb,
     stg_fct_UdredningsretMarkoer,
     udredningsret_staging_sql,
 )
 from DSA.SQL.staging.udredningsret_kolonner import (
     AARSAG_TEKSTER,
-    DIM_EGENSKABER_TABLE,
     DIM_FORLOEBSMARKOER_TABLE,
+    DIM_UDREDNINGSFORLOEB_TABLE,
     DOWNSTREAM_CHECKPOINT_EJERE,
     EGENSKABER_ATTRIBUTTER,
     FCT_FORLOEB_TABLE,
@@ -96,8 +96,8 @@ from DSA.SQL.staging.udredningsret_staging_sql import (
     build_pre_helbredsforloeb_sql,
     build_pre_udredningsforloeb_sql,
     build_sor_coverage_sql,
-    build_stg_dim_egenskaber_sql,
     build_stg_dim_forloebsmarkoer_sql,
+    build_stg_dim_udredningsforloeb_sql,
     build_stg_fct_markoer_sql,
     build_stg_fct_udredningsforloeb_sql,
     create_borger_cpr_lookup_tables_sql,
@@ -113,7 +113,7 @@ pytestmark = pytest.mark.unit
 pre_hf_module = importlib.import_module("DSA.SQL.staging.pre_stg_Helbredsforloeb")
 pre_forloeb_module = importlib.import_module("DSA.SQL.staging.pre_stg_Udredningsforloeb")
 dim_forloebsmarkoer_module = importlib.import_module("DSA.SQL.staging.stg_dim_Forloebsmarkoer")
-dim_egenskaber_module = importlib.import_module("DSA.SQL.staging.stg_dim_UdredningsretEgenskaber")
+dim_udredningsforloeb_module = importlib.import_module("DSA.SQL.staging.stg_dim_Udredningsforloeb")
 fct_forloeb_module = importlib.import_module("DSA.SQL.staging.stg_fct_Udredningsforloeb")
 fct_markoer_module = importlib.import_module("DSA.SQL.staging.stg_fct_UdredningsretMarkoer")
 
@@ -224,7 +224,7 @@ FCT_FORLOEB_KOLONNER = [
     "dw_is_deleted",
     "dw_timestamp_update",
 ]
-DIM_EGENSKABER_KOLONNER = [
+DIM_UDREDNINGSFORLOEB_KOLONNER = [
     "clean_code_Udredningsforloeb",
     "clean_code_UdredningsretKlassifikation",
     *EGENSKABER_ATTRIBUTTER,
@@ -239,7 +239,11 @@ STAGEDE_TABELLER = [
     (build_stg_dim_forloebsmarkoer_sql, DIM_FORLOEBSMARKOER_TABLE, DIM_FORLOEBSMARKOER_KOLONNER),
     (build_stg_fct_markoer_sql, FCT_MARKOER_TABLE, FCT_MARKOER_KOLONNER),
     (build_stg_fct_udredningsforloeb_sql, FCT_FORLOEB_TABLE, FCT_FORLOEB_KOLONNER),
-    (build_stg_dim_egenskaber_sql, DIM_EGENSKABER_TABLE, DIM_EGENSKABER_KOLONNER),
+    (
+        build_stg_dim_udredningsforloeb_sql,
+        DIM_UDREDNINGSFORLOEB_TABLE,
+        DIM_UDREDNINGSFORLOEB_KOLONNER,
+    ),
 ]
 STAGEDE_IDS = [
     "pre_hf",
@@ -247,7 +251,7 @@ STAGEDE_IDS = [
     "dim_forloebsmarkoer",
     "fct_markoer",
     "fct_forloeb",
-    "dim_egenskaber",
+    "dim_udredningsforloeb",
 ]
 
 
@@ -526,12 +530,12 @@ def test_klassifikation_clean_code_hasher_praecis_de_otte_laengde_praefikset():
     assert sql.count("ISNULL(UPPER(LTRIM(RTRIM(p.[") == 2 * 8
 
 
-def test_fct_og_dim_egenskaber_bruger_identisk_klassifikationsudtryk():
+def test_fct_og_dim_udredningsforloeb_bruger_identisk_klassifikationsudtryk():
     """map.UdredningsretKlassifikation mintes fra dim-staging og opsloges fra facten —
     to forskellige udtryk ville give facten -1 paa alle raekker."""
     udtryk = klassifikation_clean_code_sql("p") + " AS [clean_code_UdredningsretKlassifikation]"
     assert udtryk in build_stg_fct_udredningsforloeb_sql()
-    assert udtryk in build_stg_dim_egenskaber_sql()
+    assert udtryk in build_stg_dim_udredningsforloeb_sql()
 
 
 # ---------------------------------------------------------------------------
@@ -606,7 +610,7 @@ def test_checkpoint_vaerdi_escapes():
 def test_pre_hf_asset_laeser_alle_downstream_ejere_og_bruger_min(monkeypatch, ctx):
     """Delta-vinduet er MIN over ejerne: en ejer, der haenger bagud, bestemmer vinduet."""
     cps = {
-        ("dim", "UdredningsretEgenskaber"): "2026-03-01 00:00:00",
+        ("dim", "Udredningsforloeb"): "2026-03-01 00:00:00",
         ("dim", "UdredningsretKlassifikation"): "2026-03-01 00:00:00",
         ("dim", "Forloebsmarkoer"): "2026-04-01 00:00:00",
         ("fct", "Udredningsforloeb"): "2026-02-01 00:00:00",
@@ -631,11 +635,11 @@ def test_pre_hf_asset_laeser_alle_downstream_ejere_og_bruger_min(monkeypatch, ct
 
 
 def test_pre_hf_asset_koerer_fuld_load_naar_en_ejer_mangler_checkpoint(monkeypatch, ctx):
-    """U11: én ejer uden checkpoint (fejlet/aldrig koert) tvinger fuld load — DRG's regel
-    (spring None over) ville krympe vinduet til de oevrige ejeres checkpoint, saa den
-    haltende ejer aldrig fik sine raekker og dens kontroltotal fejlede hver koersel."""
+    """U11: én ejer uden checkpoint (fejlet/aldrig koert) tvinger fuld load — at springe None
+    over ville krympe vinduet til de oevrige ejeres checkpoint, saa den haltende ejer aldrig
+    fik sine raekker og dens kontroltotal fejlede hver koersel."""
     cps = {
-        ("dim", "UdredningsretEgenskaber"): "2026-03-01 00:00:00",
+        ("dim", "Udredningsforloeb"): "2026-03-01 00:00:00",
         ("dim", "UdredningsretKlassifikation"): "2026-03-01 00:00:00",
         ("dim", "Forloebsmarkoer"): "2026-03-01 00:00:00",
         ("fct", "Udredningsforloeb"): "2026-03-01 00:00:00",
@@ -687,7 +691,7 @@ def test_kun_pre_hf_roerer_cpr_og_kun_i_opslag_og_tomhedstest():
         build_stg_dim_forloebsmarkoer_sql,
         build_stg_fct_markoer_sql,
         build_stg_fct_udredningsforloeb_sql,
-        build_stg_dim_egenskaber_sql,
+        build_stg_dim_udredningsforloeb_sql,
         build_borger_coverage_sql,
     ):
         assert "cpr" not in bygger().lower(), bygger.__name__
@@ -899,7 +903,7 @@ def test_loebenummer_bevarer_historik_og_tildeler_nye_over_hoejeste_reservation(
     assert "MAX([loebenummer]) AS [sidste_loebenummer]" in sql
     assert "COALESCE(f.[gemt_loebenummer], ISNULL(h.[sidste_loebenummer], 0)" in sql
     assert "FROM [map].[Udredningsforloeb] AS m" in sql
-    assert "LEFT JOIN [dim].[UdredningsretEgenskaber] AS d" in sql
+    assert "LEFT JOIN [dim].[Udredningsforloeb] AS d" in sql
     assert "h.[start_markoer_uuid] = f.[start_markoer_uuid]" in sql
     assert "h.[antal_foer] = 1 AND f.[antal_nu] = 1" in sql
     assert "Ambiguous udredningsforloeb identity" in sql
@@ -1040,8 +1044,8 @@ def test_dim_forloebsmarkoer_er_global_med_sks_tekst_og_ukendt_fallback():
     assert clean_code_forloebsmarkoer_sql("k.[kode]") + " AS [clean_code_Forloebsmarkoer]" in sql
 
 
-def test_dim_egenskaber_laeser_kun_pre_forloeb_uden_borger():
-    sql = build_stg_dim_egenskaber_sql()
+def test_dim_udredningsforloeb_laeser_kun_pre_forloeb_uden_borger():
+    sql = build_stg_dim_udredningsforloeb_sql()
     assert f"FROM {PRE_FORLOEB_TABLE} AS p;" in sql
     assert "JOIN" not in sql
     assert "dw_ek_Borger" not in sql  # borgernoeglen hoerer til fct-siden
@@ -1137,7 +1141,7 @@ FORVENTEDE_ASSETS = {
     "udredningsret/stg_dim_Forloebsmarkoer": "udredningsret_staging",
     "udredningsret/stg_fct_UdredningsretMarkoer": "udredningsret_staging",
     "udredningsret/stg_fct_Udredningsforloeb": "udredningsret_staging",
-    "udredningsret/stg_dim_UdredningsretEgenskaber": "udredningsret_staging",
+    "udredningsret/stg_dim_Udredningsforloeb": "udredningsret_staging",
 }
 # US-3's, US-4's, US-5's og US-6's grupper — hele publish-selektionen.
 PUBLISH_GRUPPER = (
@@ -1157,7 +1161,7 @@ FORVENTEDE_DWH_ASSETS = {
     "map_UdredningsretKlassifikation",
     "map_Forloebsmarkoer",
     "map_UdredningsretMarkoer",
-    "dim_UdredningsretEgenskaber",
+    "dim_Udredningsforloeb",
     "dim_UdredningsretKlassifikation",
     "dim_Forloebsmarkoer",
     "fct_Udredningsforloeb",
@@ -1167,7 +1171,7 @@ FORVENTEDE_DWH_ASSETS = {
 # saa en omdoebt config-noegle ville flytte asset'et her uden at fejle andre
 # steder.
 FORVENTEDE_DSO_SYNC_ASSETS = {
-    "dso_sync_dim_udredningsretegenskaber",
+    "dso_sync_dim_udredningsforloeb",
     "dso_sync_dim_udredningsretklassifikation",
     "dso_sync_dim_forloebsmarkoer",
     "dso_sync_fct_udredningsforloeb",
@@ -1214,7 +1218,7 @@ def test_asset_deps_foelger_laesningerne():
         pre_forloeb,
         "dim_Organisation",
     }
-    assert deps["udredningsret/stg_dim_UdredningsretEgenskaber"] == {pre_forloeb}
+    assert deps["udredningsret/stg_dim_Udredningsforloeb"] == {pre_forloeb}
 
 
 def test_publish_og_ingest_job_deler_ingen_grupper():
@@ -1409,10 +1413,10 @@ ASSET_KOERSLER = [
         {"indikatorforloeb": 3, "dato_slut_blank": 2, "dato_opgoerelse_blank": 1},
     ),
     (
-        stg_dim_UdredningsretEgenskaber,
-        dim_egenskaber_module,
-        ("stg", "dim_UdredningsretEgenskaber"),
-        [build_stg_dim_egenskaber_sql()],
+        stg_dim_Udredningsforloeb,
+        dim_udredningsforloeb_module,
+        ("stg", "dim_Udredningsforloeb"),
+        [build_stg_dim_udredningsforloeb_sql()],
         dict(fetchone=[(5,)]),
         5,
         {},

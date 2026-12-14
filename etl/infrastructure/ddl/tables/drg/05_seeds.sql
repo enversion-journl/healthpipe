@@ -20,20 +20,20 @@ BEGIN
     INSERT INTO [map].[DRGKontakt] (
         [dw_ek_DRGKontakt], [clean_code_DRGKontakt], [dw_timestamp_insert], [dw_timestamp_update]
     ) VALUES (
-        -1, 'UNKNOWN', CAST(SYSDATETIME() AS DATETIME2), CAST(SYSDATETIME() AS DATETIME2)
+        -1, 'UNKNOWN', CAST(SYSUTCDATETIME() AS DATETIME2), CAST(SYSUTCDATETIME() AS DATETIME2)
     );
     SET IDENTITY_INSERT [map].[DRGKontakt] OFF;
 END
 GO
 
--- dim.DRGKontaktEgenskaber sentinel
-IF EXISTS (SELECT * FROM sys.objects WHERE object_id = OBJECT_ID(N'[dim].[DRGKontaktEgenskaber]') AND type = 'U')
-   AND NOT EXISTS (SELECT 1 FROM [dim].[DRGKontaktEgenskaber] WHERE [dw_ek_DRGKontakt] = -1)
+-- dim.DRGKontakt sentinel
+IF EXISTS (SELECT * FROM sys.objects WHERE object_id = OBJECT_ID(N'[dim].[DRGKontakt]') AND type = 'U')
+   AND NOT EXISTS (SELECT 1 FROM [dim].[DRGKontakt] WHERE [dw_ek_DRGKontakt] = -1)
 BEGIN
-    INSERT INTO [dim].[DRGKontaktEgenskaber] (
+    INSERT INTO [dim].[DRGKontakt] (
         [dw_ek_DRGKontakt], [clean_code_DRGKontakt], [dw_timestamp_insert], [dw_timestamp_update]
     ) VALUES (
-        -1, 'UNKNOWN', CAST(SYSDATETIME() AS DATETIME2), CAST(SYSDATETIME() AS DATETIME2)
+        -1, 'UNKNOWN', CAST(SYSUTCDATETIME() AS DATETIME2), CAST(SYSUTCDATETIME() AS DATETIME2)
     );
 END
 GO
@@ -47,7 +47,7 @@ BEGIN
         [dw_ek_DRGKontaktKlassifikation], [clean_code_DRGKontaktKlassifikation],
         [dw_timestamp_insert], [dw_timestamp_update]
     ) VALUES (
-        -1, N'UNKNOWN', CAST(SYSDATETIME() AS DATETIME2), CAST(SYSDATETIME() AS DATETIME2)
+        -1, N'UNKNOWN', CAST(SYSUTCDATETIME() AS DATETIME2), CAST(SYSUTCDATETIME() AS DATETIME2)
     );
     SET IDENTITY_INSERT [map].[DRGKontaktKlassifikation] OFF;
 END
@@ -61,7 +61,7 @@ BEGIN
         [dw_ek_DRGKontaktKlassifikation], [clean_code_DRGKontaktKlassifikation],
         [dw_timestamp_insert], [dw_timestamp_update]
     ) VALUES (
-        -1, N'UNKNOWN', CAST(SYSDATETIME() AS DATETIME2), CAST(SYSDATETIME() AS DATETIME2)
+        -1, N'UNKNOWN', CAST(SYSUTCDATETIME() AS DATETIME2), CAST(SYSUTCDATETIME() AS DATETIME2)
     );
 END
 GO
@@ -72,7 +72,7 @@ IF EXISTS (SELECT * FROM sys.objects WHERE object_id = OBJECT_ID(N'[map].[DRGDia
 BEGIN
     SET IDENTITY_INSERT [map].[DRGDiagnose] ON;
     INSERT INTO [map].[DRGDiagnose] ([dw_ek_DRGDiagnose], [clean_code_DRGDiagnose], [dw_timestamp_insert], [dw_timestamp_update])
-    VALUES (-1, N'UNKNOWN', CAST(SYSDATETIME() AS DATETIME2), CAST(SYSDATETIME() AS DATETIME2));
+    VALUES (-1, N'UNKNOWN', CAST(SYSUTCDATETIME() AS DATETIME2), CAST(SYSUTCDATETIME() AS DATETIME2));
     SET IDENTITY_INSERT [map].[DRGDiagnose] OFF;
 END
 GO
@@ -82,7 +82,7 @@ IF EXISTS (SELECT * FROM sys.objects WHERE object_id = OBJECT_ID(N'[dim].[DRGDia
    AND NOT EXISTS (SELECT 1 FROM [dim].[DRGDiagnose] WHERE [dw_ek_DRGDiagnose] = -1)
 BEGIN
     INSERT INTO [dim].[DRGDiagnose] ([dw_ek_DRGDiagnose], [clean_code_DRGDiagnose], [dw_timestamp_insert], [dw_timestamp_update])
-    VALUES (-1, N'UNKNOWN', CAST(SYSDATETIME() AS DATETIME2), CAST(SYSDATETIME() AS DATETIME2));
+    VALUES (-1, N'UNKNOWN', CAST(SYSUTCDATETIME() AS DATETIME2), CAST(SYSUTCDATETIME() AS DATETIME2));
 END
 GO
 
@@ -92,7 +92,7 @@ IF EXISTS (SELECT * FROM sys.objects WHERE object_id = OBJECT_ID(N'[map].[DRGPro
 BEGIN
     SET IDENTITY_INSERT [map].[DRGProcedure] ON;
     INSERT INTO [map].[DRGProcedure] ([dw_ek_DRGProcedure], [clean_code_DRGProcedure], [dw_timestamp_insert], [dw_timestamp_update])
-    VALUES (-1, N'UNKNOWN', CAST(SYSDATETIME() AS DATETIME2), CAST(SYSDATETIME() AS DATETIME2));
+    VALUES (-1, N'UNKNOWN', CAST(SYSUTCDATETIME() AS DATETIME2), CAST(SYSUTCDATETIME() AS DATETIME2));
     SET IDENTITY_INSERT [map].[DRGProcedure] OFF;
 END
 GO
@@ -102,7 +102,7 @@ IF EXISTS (SELECT * FROM sys.objects WHERE object_id = OBJECT_ID(N'[dim].[DRGPro
    AND NOT EXISTS (SELECT 1 FROM [dim].[DRGProcedure] WHERE [dw_ek_DRGProcedure] = -1)
 BEGIN
     INSERT INTO [dim].[DRGProcedure] ([dw_ek_DRGProcedure], [clean_code_DRGProcedure], [dw_timestamp_insert], [dw_timestamp_update])
-    VALUES (-1, N'UNKNOWN', CAST(SYSDATETIME() AS DATETIME2), CAST(SYSDATETIME() AS DATETIME2));
+    VALUES (-1, N'UNKNOWN', CAST(SYSUTCDATETIME() AS DATETIME2), CAST(SYSUTCDATETIME() AS DATETIME2));
 END
 GO
 
@@ -113,7 +113,7 @@ IF EXISTS (SELECT * FROM sys.objects WHERE object_id = OBJECT_ID(N'[map].[DRGDia
 BEGIN
     SET IDENTITY_INSERT [map].[DRGDiagnoseGruppe] ON;
     INSERT INTO [map].[DRGDiagnoseGruppe] ([dw_ek_DRGDiagnoseGruppe], [clean_code_DRGDiagnoseGruppe], [dw_timestamp_insert], [dw_timestamp_update])
-    VALUES (-1, N'UNKNOWN', CAST(SYSDATETIME() AS DATETIME2), CAST(SYSDATETIME() AS DATETIME2));
+    VALUES (-1, N'UNKNOWN', CAST(SYSUTCDATETIME() AS DATETIME2), CAST(SYSUTCDATETIME() AS DATETIME2));
     SET IDENTITY_INSERT [map].[DRGDiagnoseGruppe] OFF;
 END
 GO
@@ -124,7 +124,7 @@ IF EXISTS (SELECT * FROM sys.objects WHERE object_id = OBJECT_ID(N'[map].[DRGPro
 BEGIN
     SET IDENTITY_INSERT [map].[DRGProcedureGruppe] ON;
     INSERT INTO [map].[DRGProcedureGruppe] ([dw_ek_DRGProcedureGruppe], [clean_code_DRGProcedureGruppe], [dw_timestamp_insert], [dw_timestamp_update])
-    VALUES (-1, N'UNKNOWN', CAST(SYSDATETIME() AS DATETIME2), CAST(SYSDATETIME() AS DATETIME2));
+    VALUES (-1, N'UNKNOWN', CAST(SYSUTCDATETIME() AS DATETIME2), CAST(SYSUTCDATETIME() AS DATETIME2));
     SET IDENTITY_INSERT [map].[DRGProcedureGruppe] OFF;
 END
 GO

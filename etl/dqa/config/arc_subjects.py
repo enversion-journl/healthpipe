@@ -7,31 +7,25 @@
 """
 DQA subjects for the IFDB archive tables (arc.* on the Staging server / DSA).
 
-Each arc table is reconciled weekly against its IFDB Oracle source via the
-source-generic ``source_archive_reconciliation`` check (pinned here with
-``dialect="oracle"`` / ``source_resource="ifdb_oracle"``): every current IFDB
-merge key must be archived (missing_in_arc = archive gap), and arc keys absent
-from IFDB must be soft-deleted (dw_is_deleted) rather than left stale. This is
-the upstream half of the lineage IFDB -> arc -> fhir.
+Each arc table is reconciled weekly against its IFDB Oracle source with
+``source_archive_reconciliation``: every current IFDB merge key must be archived
+(missing_in_arc = archive gap), and arc keys absent from IFDB must be soft-deleted
+(dw_is_deleted) rather than left stale. This is the upstream half of the lineage
+IFDB -> arc -> fhir.
 
-The reconciliation key is the archive's **merge key**, taken straight from
-``ArchiveMergeConfig.merge_keys`` so DQA can't drift from the archive's grain --
-e.g. Location is keyed by ``(OBJECT_ID, PERIOD_START)`` (composite), not OBJECT_ID
-alone. Only the source-table name (Oracle) and the Oracle resource differ from the
-archive config.
-
-Own track (Track.ARCHIVE), split per source (``source="ifdb"``) -> anchors
-``dqa_arc_ifdb_<entity>_weekly``, job ``dqa_arc_ifdb_weekly_job`` + its weekly
-schedule, built automatically by the factory/jobs/schedules machinery. arc.* spans
-several sources (IFDB today; KMD/ILS/Sydax/MySupply archives later, each its own
-source -> its own ``dqa_arc_<source>_weekly_job``).
+The subjects are built by ``dqa.config.arc_common.build_arc_subject``: the key is
+the archive's merge key (Location is keyed by ``(OBJECT_ID, PERIOD_START)``), and
+the missing direction is bounded by the extract's flow-start ceiling. The gaps are
+queued for ``dqa_arc_remediation``. Anchors are ``dqa_arc_ifdb_<entity>_weekly`` in
+``dqa_arc_ifdb_weekly_job``.
 """
 
 from __future__ import annotations
 
 from typing import Any
 
-from dqa.model import Cadence, CheckSpecification, DqaSubject, ReplaySpec, Severity, Track
+from dqa.config.arc_common import ArchiveSource, build_arc_subject
+from dqa.model import DqaSubject
 from DSI.oracle.ifdb_archive import (
     ABSENCE_ARCHIVE_CONFIG,
     ADM_PROCEDURE_SUPPL_CODES_ARCHIVE_CONFIG,
@@ -43,6 +37,7 @@ from DSI.oracle.ifdb_archive import (
     BOM_IFDB_AFTALERESSOURCEDELTAGER_ARCHIVE_CONFIG,
     BOM_IFDB_ORGENHED_SOR_ARCHIVE_CONFIG,
     BOM_IFDB_PATIENTINFO_ARCHIVE_CONFIG,
+    BOM_IFDB_RESSOURCE_ARCHIVE_CONFIG,
     DIAGNOSE_ARCHIVE_CONFIG,
     DIAGNOSE_TILLAEGSKODE_ARCHIVE_CONFIG,
     ENCOUNTER_ARCHIVE_CONFIG,
@@ -62,6 +57,7 @@ from DSI.oracle.ifdb_archive import (
     SENGEENHED_ARCHIVE_CONFIG,
     SENGEENHED_DISPONIBLE_ARCHIVE_CONFIG,
     SENGEENHED_NORMEREDE_ARCHIVE_CONFIG,
+    ifdb_archive_assets,
 )
 from DSI.oracle.ifdb_extract import (
     ABSENCE_EXTRACT_CONFIG,
@@ -74,6 +70,7 @@ from DSI.oracle.ifdb_extract import (
     BOM_IFDB_AFTALERESSOURCEDELTAGER_EXTRACT_CONFIG,
     BOM_IFDB_ORGENHED_SOR_EXTRACT_CONFIG,
     BOM_IFDB_PATIENTINFO_EXTRACT_CONFIG,
+    BOM_IFDB_RESSOURCE_EXTRACT_CONFIG,
     DIAGNOSE_EXTRACT_CONFIG,
     DIAGNOSE_TILLAEGSKODE_EXTRACT_CONFIG,
     ENCOUNTER_BED_SPACE_HISTORY_EXTRACT_CONFIG,
@@ -95,18 +92,27 @@ from DSI.oracle.ifdb_extract import (
     SENGEENHED_NORMEREDE_EXTRACT_CONFIG,
 )
 
-_RES = "mssql_target_staging"  # arc.* live on the Staging server (DSA)
-_DELETED = "dw_is_deleted"  # archive's "removed from source" marker
+IFDB_ARC_SOURCE = ArchiveSource(
+    name="ifdb",
+    dialect="oracle",
+    source_resource="ifdb_oracle",
+    monitored_jobs=("ifdb_dfm_daily_job",),
+    deleted_column="dw_is_deleted",
+    remediation=True,
+)
 
-# (name, arc_table, ifdb_oracle_source_table, archive_config, extract_config).
-# merge_keys come from the archive config; the IFDB flow-start upper-bound column
-# comes from the extract config. Both stay single-sourced from the DFM configs.
-#
+# The IFDB archive assets are named arc_<entity>_ifdb, not arc_<archive target table>.
+_ARC_ASSET_BY_EXT = {
+    dep.path[-1]: asset.key.path[-1]
+    for asset in ifdb_archive_assets
+    for dep in asset.asset_deps[asset.key]
+    if dep.path[-1].startswith("ext_")
+}
+
+# (name, arc_table, ifdb_oracle_source_table, archive_config, extract_config
+#  [, normalize_columns]); name -> anchor dqa_<name>_weekly.
 # A join-delta extract's bound column lives on the parent, so its subject repeats
 # the join as a derived table -- otherwise the column isn't in scope (ORA-00904).
-_SOURCE = "ifdb"  # IFDB Oracle; other arc.* sources (kmd/ils/...) get their own
-
-# name -> anchor dqa_<name>_weekly (source in the name so it namespaces by source).
 _ARC: list[tuple[Any, ...]] = [
     (
         "arc_ifdb_encounter",
@@ -257,7 +263,7 @@ _ARC: list[tuple[Any, ...]] = [
     # BOM_IFDB (Appointment-familien + Location_SOR). Ingen af tabellerne har
     # delete detection i det daglige flow (join-delta/delta-slices), saa den
     # ugentlige reconciliation her ER mekanismen, der goer fjernede raekker
-    # synlige (vanished_not_marked_deleted), og dqa_arc_ifdb_vanished_cleanup
+    # synlige (vanished_not_marked_deleted), og dqa_arc_remediation
     # er den, der pensionerer dem. Noeglerne er Oracle NUMBER uden _ID-suffix,
     # derfor eksplicit normalize_columns.
     (
@@ -267,6 +273,14 @@ _ARC: list[tuple[Any, ...]] = [
         BOM_IFDB_AFTALE_ARCHIVE_CONFIG,
         BOM_IFDB_AFTALE_EXTRACT_CONFIG,
         ["OID"],
+    ),
+    (
+        "arc_bom_ifdb_ressource",
+        "arc.bom_ifdb_ressource",
+        "BOM_IFDB.RESSOURCE",
+        BOM_IFDB_RESSOURCE_ARCHIVE_CONFIG,
+        BOM_IFDB_RESSOURCE_EXTRACT_CONFIG,
+        ["RESSOURCEOID"],
     ),
     (
         "arc_bom_ifdb_aftaleressourcedeltager",
@@ -336,74 +350,9 @@ _ARC: list[tuple[Any, ...]] = [
     ),
 ]
 
-
-def _arc(
-    name: str,
-    table: str,
-    source_table: str,
-    cfg,
-    extract_cfg,
-    normalize_columns: list[str] | None = None,
-) -> DqaSubject:
-    key_columns = list(cfg.merge_keys)
-    params: dict[str, Any] = {
-        "source_table": source_table,
-        "key_columns": key_columns,
-        "deleted_column": _DELETED,
-        # source_archive_reconciliation is source-generic; these pin it to IFDB Oracle.
-        # A future arc source (SydAX/MySupply/...) passes dialect="mssql" + its
-        # own source_resource in its arc_<source>_subjects.py.
-        "dialect": "oracle",
-        "source_resource": "ifdb_oracle",
-    }
-    if normalize_columns:
-        params["normalize_columns"] = list(normalize_columns)
-    # Delta tables: bound the MISSING direction by the same flow-start +
-    # upper-bound column the extract uses -- both taken from the extract config
-    # (flow_start_from names the meta.DFMState row), so DQA can't drift from the
-    # extract's delta window. A full-load source has neither -> reconciled
-    # unbounded.
-    bound_col = getattr(extract_cfg, "upper_bound_column", None)
-    if bound_col:
-        bound_col = bound_col.split(".")[-1]  # join-delta qualifies it; the view doesn't
-    fs_from = getattr(extract_cfg, "flow_start_from", None)
-    if bound_col:
-        params["flow_start_bound_column"] = bound_col
-        if fs_from:
-            params["flow_start_state"] = list(fs_from)
-
-    # Delta tables with a SINGLE merge key get an arc replay: missing_in_arc keys
-    # are captured to dqa.RemediationQueue (replay_entity = the subject name, so
-    # they never leak into the FHIR dqa.v_replay_* feeder views) and fixed by
-    # dqa_arc_ifdb_replay -- an ids-mode re-extract + archive merge that does NOT
-    # advance the DFM checkpoint. Location is excluded: its merge key is
-    # composite (OBJECT_ID + PERIOD_START) and the replay filters on a single
-    # column, so its gaps are closed with a period_orchestrator full_load
-    # instead.
-    replay = None
-    if bound_col and len(key_columns) == 1:
-        replay = ReplaySpec(key_column=key_columns[0], entity=name, filter_column=key_columns[0])
-        params["capture_replay"] = True
-
-    return DqaSubject(
-        name=name,
-        track=Track.ARCHIVE,
-        source=_SOURCE,
-        table=table,
-        resource_key=_RES,
-        identity_column=key_columns[0],
-        checks=(
-            CheckSpecification(
-                check_type="source_archive_reconciliation",
-                severity=Severity.ERROR,
-                cadence=Cadence.WEEKLY,
-                params=params,
-                name_suffix="vs_ifdb",
-                requires=("ifdb_oracle",),
-            ),
-        ),
-        replay=replay,
+ARC_SUBJECTS: list[DqaSubject] = [
+    build_arc_subject(
+        IFDB_ARC_SOURCE, *spec, arc_asset=_ARC_ASSET_BY_EXT[f"ext_{spec[4].target_table}"]
     )
-
-
-ARC_SUBJECTS: list[DqaSubject] = [_arc(*spec) for spec in _ARC]
+    for spec in _ARC
+]

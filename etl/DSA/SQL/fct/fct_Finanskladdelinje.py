@@ -21,6 +21,7 @@ from core.dfm_config import RunModeConfig
 from core.dfm_manager import DfmManager
 from core.resources import MSSQLResource
 from dagster import AssetKey
+from utils.sql.write_timestamp import WRITE_TIMESTAMP_UTC
 
 
 @dg.asset(
@@ -148,7 +149,7 @@ def fct_Finanskladdelinje(
                 """
                 )
 
-                merge_sql = """
+                merge_sql = f"""
                 MERGE [fct].[Finanskladdelinje] AS tgt
                 USING #Finanskladdelinje_Facts AS src
                 ON tgt.dw_ek_Finanskladdelinje = src.dw_ek_Finanskladdelinje
@@ -182,7 +183,7 @@ def fct_Finanskladdelinje(
                         tgt.dw_ek_Dato_oprettet = src.dw_ek_Dato_oprettet,
                         tgt.dato_tid_oprettet = src.dato_tid_oprettet,
                         tgt.dw_haendelsestidspunkt = src.dw_haendelsestidspunkt,
-                        tgt.dw_timestamp_update = CAST(SYSDATETIME() AS datetime2(0))
+                        tgt.dw_timestamp_update = {WRITE_TIMESTAMP_UTC}
 
                 WHEN NOT MATCHED BY TARGET THEN
                     INSERT (
@@ -214,12 +215,12 @@ def fct_Finanskladdelinje(
                         src.dw_ek_Dato_oprettet,
                         src.dato_tid_oprettet,
                         src.dw_haendelsestidspunkt,
-                        CAST(SYSDATETIME() AS datetime2(0)),
-                        CAST(SYSDATETIME() AS datetime2(0))
+                        {WRITE_TIMESTAMP_UTC},
+                        {WRITE_TIMESTAMP_UTC}
                     );
             """
 
-                insert_sql = """
+                insert_sql = f"""
                 INSERT INTO [fct].[Finanskladdelinje] WITH (TABLOCK) (
                     dw_ek_Finanskladdelinje,
                     bk_ref_ledgertrans_id,
@@ -249,8 +250,8 @@ def fct_Finanskladdelinje(
                     src.dw_ek_Dato_oprettet,
                     src.dato_tid_oprettet,
                     src.dw_haendelsestidspunkt,
-                    CAST(SYSDATETIME() AS datetime2(0)),
-                    CAST(SYSDATETIME() AS datetime2(0))
+                    {WRITE_TIMESTAMP_UTC},
+                    {WRITE_TIMESTAMP_UTC}
                 FROM #Finanskladdelinje_Facts src;
             """
 

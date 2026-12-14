@@ -10,30 +10,12 @@ Staging Asset: Fakturalinje from MySupply (Fact Layer)
 Base pre-staging for MySupply - joins invoice lines, headers and metadata.
 """
 
-from typing import cast
-
 from core.dfm_config import RunModeConfig
-from core.dfm_manager import DfmManager
+from core.dfm_manager import DfmManager, resolve_min_checkpoint
 from core.resources import MSSQLResource
 from dagster import AssetExecutionContext, AssetKey, MaterializeResult, asset
+from utils.sql.leverandoervare_ilsvare_sql import LVNR_CC
 from utils.sql.tax_id_sql import sql_cvr_cleancode_from_column
-
-
-def resolve_min_checkpoint(owner_cps: list[str | None]) -> str | None:
-    """Resolve the delta lower-bound across all downstream owner checkpoints.
-
-    A ``None`` checkpoint means that owner is missing data entirely (never
-    successfully run, or deliberately reset). It is NOT "no opinion" — it is the
-    oldest possible checkpoint, so it MUST force a full rebuild; otherwise a reset
-    owner is silently skipped and the delta path reprocesses nothing new.
-
-    Therefore: if ANY owner checkpoint is None → return None (caller does a full
-    rebuild). Only when every owner has a checkpoint do we take the MIN, so no
-    owner can miss a change.
-    """
-    if not owner_cps or any(cp is None for cp in owner_cps):
-        return None
-    return min(cast(list[str], owner_cps))
 
 
 @asset(
@@ -82,15 +64,26 @@ def pre_stg_Fakturalinje_mysupply(
 
     # pre_stg is log-only; it reprocesses every header changed since the OLDEST
     # downstream owner checkpoint (so no owner can miss a change).
-    owner_cps = [
-        dfm.get_checkpoint("dim", "Faktura"),
-        dfm.get_checkpoint("dim", "Fakturalinje"),
-        dfm.get_checkpoint("fct", "Faktura"),
-        dfm.get_checkpoint("fct", "Fakturalinje"),
-    ]
-    # If any owner checkpoint is None (reset or first run), force a full rebuild;
-    # only take the MIN when every owner has a checkpoint. See resolve_min_checkpoint.
-    min_checkpoint = resolve_min_checkpoint(owner_cps)
+    dim_faktura_checkpoint = dfm.get_checkpoint("dim", "Faktura")
+    dim_fakturalinje_checkpoint = dfm.get_checkpoint("dim", "Fakturalinje")
+    fct_faktura_checkpoint = dfm.get_checkpoint("fct", "Faktura")
+    fct_fakturalinje_checkpoint = dfm.get_checkpoint("fct", "Fakturalinje")
+    context.log.info(
+        "DFM-checkpoints: dim.Faktura=%s, dim.Fakturalinje=%s, fct.Faktura=%s, "
+        "fct.Fakturalinje=%s",
+        dim_faktura_checkpoint,
+        dim_fakturalinje_checkpoint,
+        fct_faktura_checkpoint,
+        fct_fakturalinje_checkpoint,
+    )
+    min_checkpoint = resolve_min_checkpoint(
+        [
+            dim_faktura_checkpoint,
+            dim_fakturalinje_checkpoint,
+            fct_faktura_checkpoint,
+            fct_fakturalinje_checkpoint,
+        ]
+    )
 
     run_ctx = dfm.start_dfm_run(
         "pre_stg",
@@ -174,7 +167,7 @@ def pre_stg_Fakturalinje_mysupply(
                             CASE
                                 WHEN l.Item_FakturaUdstederVareNr IS NOT NULL
                                      AND LTRIM(RTRIM(l.Item_FakturaUdstederVareNr)) <> ''
-                                THEN 'LEVVARE_' + UPPER(LTRIM(RTRIM(REPLACE(l.Item_FakturaUdstederVareNr, ' ', ''))))
+                                THEN {LVNR_CC.format(col="l.Item_FakturaUdstederVareNr")}
                                 ELSE NULL
                             END AS clean_code_LeverandoerVarenummer,
                             ROW_NUMBER() OVER (

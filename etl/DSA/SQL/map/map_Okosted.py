@@ -13,6 +13,7 @@ Populates map.Okosted with clean_code_Okosted -> DW_EK mappings.
 import dagster as dg
 from core.resources import MSSQLResource
 from DSA.SQL.staging.stg_Okosted import stg_Okosted
+from utils.sql.write_timestamp import WRITE_TIMESTAMP_UTC
 
 
 @dg.asset(
@@ -73,14 +74,14 @@ def map_Okosted(
             context.log.info(f"Staged all {total_inserted} entries in temp table")
 
             cursor.execute(
-                """
+                f"""
                 INSERT INTO [map].[Okosted] (
                     clean_code_Okosted, bk_code, dw_timestamp_insert
                 )
                 SELECT
                     source.clean_code_Okosted,
                     source.bk_code,
-                    CAST(SYSDATETIME() AS datetime2(0))
+                    {WRITE_TIMESTAMP_UTC}
                 FROM #staging_okosted_map source
                 WHERE NOT EXISTS (
                     SELECT 1 FROM [map].[Okosted] m

@@ -22,7 +22,7 @@ class DqaCheckConfig(dg.Config):
     the Dagster Launchpad to let a check enqueue a backlog larger than the guard
     without editing the code-location environment. It only affects checks that
     enqueue to ``dqa.RemediationQueue`` (``archive_fhir_reconciliation`` /
-    ``source_archive_reconciliation`` with ``capture_replay``, ``referential_integrity``,
+    ``source_archive_reconciliation`` with ``capture_remediation``, ``referential_integrity``,
     ``patient_arc_integrity``); it is a harmless no-op on every other check. ``None`` -> use the env-var/default guard.
 
     NB: this is the *capture* guard only. The replay job has its own ``max_keys``

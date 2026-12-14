@@ -32,6 +32,7 @@ from .map_Helbredsforloeb import map_Helbredsforloeb
 from .map_ILSBruger import map_ILSBruger
 from .map_ILSVare import map_ILSVare
 from .map_ILSLeverandoer import map_ILSLeverandoer
+from .map_Personale import map_Personale
 from .map_Kontoplan import map_Kontoplan
 from .map_Kreditor import map_Kreditor
 from .map_Lager import map_Lager
@@ -39,7 +40,10 @@ from .map_Lagerbeholdning import map_Lagerbeholdning
 from .map_LagerbeholdningEgenskaber import map_LagerbeholdningEgenskaber
 from .map_Leverandoervare import map_Leverandoervare
 from .map_Okosted import map_Okosted
+from .map_Indkoeb import map_Indkoeb
 from .map_Ordre import map_Ordre
+from .map_Ordrelinje import map_Ordrelinje
+from .map_Varemodtagelse import map_Varemodtagelse
 from .map_Postering import map_Postering
 from .map_Rekvirent import map_Rekvirent
 from .map_SHAK import map_SHAK
@@ -71,6 +75,7 @@ all_assets = [
     map_ILSBruger,
     map_ILSVare,
     map_ILSLeverandoer,
+    map_Personale,
     map_Fakturalinje,
     map_Finanskladde,
     map_Finanskladdelinje,
@@ -86,7 +91,10 @@ all_assets = [
     map_Lagerbeholdning,
     map_AfdelingLagerbeholdning,
     map_Okosted,
+    map_Indkoeb,
     map_Ordre,
+    map_Ordrelinje,
+    map_Varemodtagelse,
     map_SHAK,
     map_SHAKAlike,
     map_UNSPSC,

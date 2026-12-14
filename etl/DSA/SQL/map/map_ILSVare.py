@@ -16,6 +16,7 @@ from core.dfm_config import RunModeConfig
 from core.dfm_manager import DfmManager
 from core.resources import MSSQLResource
 from dagster import AssetExecutionContext, AssetKey, MaterializeResult, asset
+from utils.sql.write_timestamp import WRITE_TIMESTAMP_UTC
 
 
 @asset(
@@ -59,7 +60,7 @@ def map_ILSVare(
                 context.log.info(f"Staging has {stg_count} distinct ILSVare CleanCodes")
 
                 cursor.execute(
-                    """
+                    f"""
                     INSERT INTO [map].[ILSVare] (
                         clean_code_ILSVare,
                         dw_timestamp_insert,
@@ -67,8 +68,8 @@ def map_ILSVare(
                     )
                     SELECT DISTINCT
                         source.clean_code_ILSVare,
-                        CAST(SYSDATETIME() AS datetime2(0)),
-                        CAST(SYSDATETIME() AS datetime2(0))
+                        {WRITE_TIMESTAMP_UTC},
+                        {WRITE_TIMESTAMP_UTC}
                     FROM [stg].[dim_ILSVare] source
                     WHERE source.clean_code_ILSVare IS NOT NULL
                       AND source.clean_code_ILSVare <> ''

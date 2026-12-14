@@ -29,7 +29,7 @@ Grain: ref_LedgerbudgetId.
 """
 
 from core.dfm_config import RunModeConfig
-from core.dfm_manager import DfmManager
+from core.dfm_manager import DfmManager, resolve_min_checkpoint
 from core.resources import MSSQLResource
 from dagster import AssetExecutionContext, AssetKey, MaterializeResult, asset
 
@@ -69,12 +69,14 @@ def pre_stg_Budget_sydax(
     )
 
     try:
-        cps = [
-            dfm.get_checkpoint("dim", "BudgetEgenskaber"),
-            dfm.get_checkpoint("fct", "Budget"),
-        ]
-        known = [c for c in cps if c]
-        min_checkpoint = min(known) if known else None
+        dim_checkpoint = dfm.get_checkpoint("dim", "BudgetEgenskaber")
+        fct_checkpoint = dfm.get_checkpoint("fct", "Budget")
+        context.log.info(
+            "DFM-checkpoints: dim.BudgetEgenskaber=%s, fct.Budget=%s",
+            dim_checkpoint,
+            fct_checkpoint,
+        )
+        min_checkpoint = resolve_min_checkpoint([dim_checkpoint, fct_checkpoint])
         if config.mode == "full_load":
             min_checkpoint = None
 

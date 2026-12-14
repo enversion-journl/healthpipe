@@ -15,7 +15,9 @@ from unittest.mock import MagicMock, patch
 
 import dagster as dg
 import pytest
+import requests
 from DSA.CodeSystem.ean.ean import build_ean_codesystem, cs_ean
+from DSI.organisation.ean_nemhandel import fetch_nemhandel_participants
 
 pytestmark = pytest.mark.unit
 
@@ -77,3 +79,11 @@ def test_the_merge_only_upserts_and_only_touches_changes():
     for flag in ("delete_stale", "delete_stale_properties", "delete_stale_hierarchy"):
         assert not kwargs.get(flag)
     conn.commit.assert_called_once()
+
+
+def test_a_failed_nemhandel_call_raises_instead_of_an_empty_source():
+    failure = requests.ConnectionError("connection refused")
+    with patch("DSI.organisation.ean_nemhandel.requests.get", side_effect=failure):
+        with pytest.raises(RuntimeError) as excinfo:
+            fetch_nemhandel_participants()
+    assert excinfo.value.__cause__ is failure

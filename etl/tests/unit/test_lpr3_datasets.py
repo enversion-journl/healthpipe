@@ -19,6 +19,7 @@ from DSI.csv_files.lpr3_datasets import (
     archive_ddl,
     extract_groups,
 )
+from tests.utils.ddl_text import read_ddl, unbracket_identifiers
 
 pytestmark = pytest.mark.unit
 
@@ -110,5 +111,7 @@ def test_references_preserve_role_version_and_null_sentinel_contract():
 def test_archive_ddl_stays_in_lockstep_with_every_spec():
     directory = Path(__file__).parents[2] / "infrastructure/ddl/sources/lpr3"
     files = archive_ddl()
-    assert {name: (directory / name).read_text() for name in files} == files
+    assert {name: read_ddl(directory / name) for name in files} == {
+        name: unbracket_identifiers(sql) for name, sql in files.items()
+    }
     assert len(files) == len(ARCHIVE_DATASETS)

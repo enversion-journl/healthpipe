@@ -61,6 +61,13 @@ kørsel efter reparationen indhenter rækkerne.
 Rækkefølgen er bundet i Dagster: **dim → fct**. Hvert
 sync-asset afhænger af sit upstream staging-asset.
 
+En `fhir.*`-tabel med dw-nøgler synkroniseres først, når dens dw-nøgleasset har kørt, så
+nøglerne er på rækkerne, før de sendes til DSO. Dw-nøgleassettet flytter
+`dw_timestamp_update`, når en nøgle eller `populationsansvar` ændres, også når kun borgerens
+version eller populationsansvaret er ændret og selve fhir-rækken ikke er. Den slags ændringer
+kommer derfor med i deltaet som enhver anden. Se
+[fhir_dw_keys.md](../architecture/fhir_dw_keys.md).
+
 **DSO stempler selv.** Alle tre modes sætter `dw_timestamp_insert` og
 `dw_timestamp_update` til DSO's skrivetidspunkt i UTC (`SYSUTCDATETIME()`), ved både
 INSERT og UPDATE. Stagings stempler kopieres ikke med. Et stempel på DSO angiver derfor,
@@ -182,8 +189,8 @@ grund til det. Grundene er i dag:
 
 | Grund | Eksempel |
 |---|---|
-| **Den sikre læsning skal være standarden.** Tabellen samler soft deleted rækker op, og den, der læser tabellen direkte, får dem med | `vw_dm.HAIBA_*` og `vw_fct.Lagerbeholdning` filtrerer `dw_is_deleted = 0` |
-| **Et opslag skal laves for den, der læser tabellen** — fx en relation, der bevidst blev efterladt som CleanCode i DSA, eller en organisation, der ikke er gemt på fact'en | `vw_fct.*` i ERP slår SOR-organisationen op via `conceptmap.*` |
+| **Den sikre læsning skal være standarden.** Tabellen samler soft deleted rækker op, og den, der læser tabellen direkte, får dem med | `vw_dm.HAIBA_*` filtrerer `dw_is_deleted = 0` |
+| **Et forretningsfilter skal være standarden.** Forretningen har besluttet, at nogle rækker ikke tæller med | `vw_fct.Vareudlevering_ReeltForbrug` udelader rekvirenterne i `ref.RekvirentUndtagelse` |
 | **Persondata skal maskeres** | `vw_dim.Borger` er altid maskeret |
 
 Gælder ingen af dem, laver du ikke et view. De pass-through-views, der findes i

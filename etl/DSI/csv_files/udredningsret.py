@@ -82,6 +82,7 @@ from DSI.csv_files.udredningsret_datasets import (
     UdredningsretDataset,
 )
 from pydantic import Field
+from utils.business_time import DW_TIMEZONE
 
 KADENCE_COLUMN = "kadence"
 TIMESTAMP_COLUMN = "leverance_tidsstempel"
@@ -97,9 +98,9 @@ DELIVERY_UNIT = f"udredningsret_leverance_{REGION}"
 # recreated every run) like the other landing tables.
 MANIFEST_TABLE = "udredningsret_leverance_manifest"
 
-# The source is delivered every Monday evening; in July 2026 the monthly
-# delivery arrived instead of the weekly one. 10 days leaves slack for holidays.
-MAX_DELIVERY_AGE_DAYS = 10
+# The source is packaged every Monday evening, but SDS skips the weekly file
+# around the monthly run, which can land midweek — a gap of 12 days occurs.
+MAX_DELIVERY_AGE_DAYS = 16
 
 # Share of rows whose CPR is not 10 digits above which the delivery is refused:
 # a high share means a shifted column or a changed format, not replacement CPRs
@@ -312,7 +313,7 @@ def manifest_create_sql() -> str:
         f"    [checkpoint_enhed] NVARCHAR(128) NOT NULL,\n"
         f"    [checkpoint_identitet] NVARCHAR(50) NOT NULL,\n"
         f"    [ryk_checkpoint] BIT NOT NULL,\n"
-        f"    [dw_timestamp_insert] DATETIME2(0) NOT NULL DEFAULT GETDATE()\n"
+        f"    [dw_timestamp_insert] DATETIME2(0) NOT NULL DEFAULT SYSUTCDATETIME()\n"
         f");"
     )
 
@@ -707,7 +708,7 @@ def udredningsret_leverance_alder(
     if not archives:
         raise ValueError(f"No udredningsret deliveries found in {root} — is the share mounted?")
     newest = max(archives, key=lambda a: a.timestamp)
-    age = check_delivery_age(newest, date.today())
+    age = check_delivery_age(newest, datetime.now(DW_TIMEZONE).date())
     return dg.MaterializeResult(
         metadata={
             "nyeste_fil": newest.filename,

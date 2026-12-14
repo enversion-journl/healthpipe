@@ -43,6 +43,7 @@ from utils.fhir.identifier_systems import (
 from utils.fhir.protection import ADDRESS_PROTECTED_TEXT
 from utils.fhir.sfi_consumers import sfi_consumers_absent
 from utils.sql.collation import EXACT_MATCH_COLLATION
+from utils.sql.write_timestamp import WRITE_TIMESTAMP_UTC
 
 _SERVICE_REQUEST_SOURCE_TABLES = {
     SYSTEM_IFDB_HENVISNING_ID: "HENVISNING",
@@ -486,7 +487,6 @@ SOF_RESOURCE_CONFIGS: dict[str, dict[str, Any]] = {
         "normalized_datetime_columns": ["address_period_start", "address_period_end"],
         # Absent period.start → 1900-01-01. period.end NULL = still current.
         "null_sentinel_columns": ["address_period_start"],
-        "validation_trigger_column": "address_period_start",
         "deduplicate_by_pk": True,
         "dedup_tiebreak_columns": ["last_updated", "address_period_end"],
         # dw_is_deleted is set by child-grain reconcile, not the resource.
@@ -523,8 +523,6 @@ SOF_RESOURCE_CONFIGS: dict[str, dict[str, Any]] = {
         "mssql_table": "Encounter_Location",
         "primary_keys": ["encounter_id", "location_id", "location_period_start"],
         "null_sentinel_columns": ["location_id", "location_period_start"],
-        "validation_trigger_column": "location_id",
-        "required_columns_when_trigger_present": ["location_period_start"],
         "deduplicate_by_pk": True,
         "dedup_tiebreak_columns": ["last_updated", "created_at", "location_period_end"],
         # dw_is_deleted is not projected by this view: dqa_fhir_server_cleanup
@@ -532,6 +530,10 @@ SOF_RESOURCE_CONFIGS: dict[str, dict[str, Any]] = {
         # Without it a retired row stays invisible even when the resource
         # returns.
         "resurrect_soft_deleted": True,
+        # A department stay soft-deleted in the archive drops out of
+        # Encounter.location, so the MERGE alone never touches the stale row.
+        # The child-affected delta re-emits the parent; the reconcile retires it.
+        "child_grain_reconcile": True,
     },
     "observation_view": {
         "view_name": "observation_view",
@@ -820,8 +822,6 @@ SOF_RESOURCE_CONFIGS: dict[str, dict[str, Any]] = {
         "mssql_table": "Encounter_BedSpace",
         "primary_keys": ["encounter_id", "location_id", "location_period_start"],
         "null_sentinel_columns": ["location_id", "location_period_start"],
-        "validation_trigger_column": "location_id",
-        "required_columns_when_trigger_present": ["location_period_start"],
         "deduplicate_by_pk": True,
         "dedup_tiebreak_columns": ["last_updated", "created_at", "location_period_end"],
         # dw_is_deleted is not projected by this view: dqa_fhir_server_cleanup
@@ -979,7 +979,7 @@ def _build_questionnaire_response_key_normalization_sql(source_table: str) -> st
         SET
             [questionnaire_canonical] = {exprs["questionnaire_canonical"]},
             [questionnaire_version] = {exprs["questionnaire_version"]},
-            [dw_timestamp_update] = CAST(SYSDATETIME() AS datetime2(0))
+            [dw_timestamp_update] = {WRITE_TIMESTAMP_UTC}
         FROM [fhir].[QuestionnaireResponse] AS qr
         INNER JOIN {source_table} AS src
             ON src.[qr_id] = qr.[qr_id]
@@ -999,7 +999,7 @@ def _build_questionnaire_response_key_normalization_sql(source_table: str) -> st
         SET
             [source_model_name] = q.[name],
             [source_model_version] = q.[version],
-            [dw_timestamp_update] = CAST(SYSDATETIME() AS datetime2(0))
+            [dw_timestamp_update] = {WRITE_TIMESTAMP_UTC}
         FROM [fhir].[QuestionnaireResponse] AS qr
         INNER JOIN {source_table} AS src
             ON src.[qr_id] = qr.[qr_id]
@@ -1315,7 +1315,7 @@ def build_child_grain_mark_deleted_sql(
 ) -> str:
     """Soft-delete live child rows for changed parents (or the whole table)."""
     target = f"[fhir].[{table_name}]"
-    timestamp = "CAST(SYSDATETIME() AS datetime2(0))"
+    timestamp = WRITE_TIMESTAMP_UTC
     if full_load:
         return (
             f"UPDATE {target} SET [dw_is_deleted] = 1, "
@@ -1344,7 +1344,7 @@ def build_child_grain_mask_sql(
     assignments = ", ".join(
         [f"tgt.{marker} = ?"]
         + [f"tgt.{column} = NULL" for column in cleared]
-        + ["tgt.[dw_timestamp_update] = CAST(SYSDATETIME() AS datetime2(0))"]
+        + [f"tgt.[dw_timestamp_update] = {WRITE_TIMESTAMP_UTC}"]
     )
     unmasked = " OR ".join(
         [f"tgt.{marker} IS NULL", f"tgt.{marker} <> ?"]
@@ -1374,7 +1374,7 @@ def build_resource_grain_mark_deleted_sql(
     would match on a prefix and retire rows that are still present.
     """
     target = f"[fhir].[{table_name}]"
-    timestamp = "CAST(SYSDATETIME() AS datetime2(0))"
+    timestamp = WRITE_TIMESTAMP_UTC
     return (
         f"UPDATE tgt SET tgt.[dw_is_deleted] = 1, "
         f"tgt.[dw_timestamp_update] = {timestamp} "
@@ -2244,7 +2244,7 @@ def build_fhir_merge_sql(
 
     update_cols = [c for c in columns if c not in primary_keys]
     update_set = ", ".join(f"tgt.[{c}] = src.[{c}]" for c in update_cols)
-    update_set += ", tgt.[dw_timestamp_update] = CAST(SYSDATETIME() AS datetime2(0))"
+    update_set += f", tgt.[dw_timestamp_update] = {WRITE_TIMESTAMP_UTC}"
 
     if resurrect_soft_deleted:
         # Soft-deleted rows still occupy the PK; a reappearing key is a MATCH.
@@ -2259,7 +2259,7 @@ def build_fhir_merge_sql(
     insert_cols = ", ".join(f"[{c}]" for c in columns)
     insert_cols += ", [dw_timestamp_insert], [dw_timestamp_update]"
     insert_vals = ", ".join(f"src.[{c}]" for c in columns)
-    insert_vals += ", CAST(SYSDATETIME() AS datetime2(0)), CAST(SYSDATETIME() AS datetime2(0))"
+    insert_vals += f", {WRITE_TIMESTAMP_UTC}, {WRITE_TIMESTAMP_UTC}"
     if computed_columns:
         insert_cols += ", " + ", ".join(f"[{c}]" for c in computed_columns)
         insert_vals += ", " + ", ".join(computed_columns.values())
@@ -2524,78 +2524,3 @@ def apply_null_sentinels(
         for col in null_sentinel_columns:
             if row.get(col) is None:
                 row[col] = sentinel_value
-
-
-def _is_blank(value: Any) -> bool:
-    """Return True when a value is None or empty after string coercion."""
-    return value is None or str(value) == ""
-
-
-def validate_required_columns(
-    rows: list[dict[str, Any]],
-    trigger_column: str,
-    required_columns: list[str],
-    table_name: str,
-) -> None:
-    """
-    Validate required columns when a trigger column is populated.
-
-    For flattened SOF rows (notably Encounter_Location), some columns can be NULL
-    due to forEachOrNull projection semantics. This validator allows "all-empty"
-    fallback rows, but rejects partial rows where a trigger value exists while one
-    or more required columns are blank.
-    """
-    if not rows or not trigger_column or not required_columns:
-        return
-
-    invalid_count = 0
-    for row in rows:
-        if _is_blank(row.get(trigger_column)):
-            continue
-        if any(_is_blank(row.get(col)) for col in required_columns):
-            invalid_count += 1
-
-    if invalid_count:
-        required_str = ", ".join(required_columns)
-        raise ValueError(
-            f"Data validation failed for [fhir].[{table_name}]: "
-            f"{invalid_count} row(s) have '{trigger_column}' but missing required column(s): {required_str}"
-        )
-
-
-def deduplicate_by_pk(
-    rows: list[dict[str, Any]],
-    primary_keys: list[str],
-    tiebreak_columns: list[str] | None = None,
-) -> tuple[list[dict[str, Any]], int]:
-    """
-    Deterministically deduplicate rows by primary key.
-
-    If duplicate keys exist, keep the row with the lexicographically largest
-    tuple across ``tiebreak_columns``. Input order is preserved for first-seen keys.
-    Returns the deduplicated rows and number of dropped rows.
-    """
-    if not rows or not primary_keys:
-        return rows, 0
-
-    effective_tiebreak = tiebreak_columns or ["last_updated", "created_at", "location_period_end"]
-    kept_by_key: dict[tuple[str, ...], dict[str, Any]] = {}
-    ordered_keys: list[tuple[str, ...]] = []
-    dropped = 0
-
-    def _tb_tuple(row: dict[str, Any]) -> tuple[str, ...]:
-        return tuple(str(row.get(col) or "") for col in effective_tiebreak)
-
-    for row in rows:
-        key = tuple(str(row.get(pk, "")) for pk in primary_keys)
-        if key not in kept_by_key:
-            kept_by_key[key] = row
-            ordered_keys.append(key)
-            continue
-
-        dropped += 1
-        current = kept_by_key[key]
-        if _tb_tuple(row) > _tb_tuple(current):
-            kept_by_key[key] = row
-
-    return [kept_by_key[k] for k in ordered_keys], dropped

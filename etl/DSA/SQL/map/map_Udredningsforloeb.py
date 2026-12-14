@@ -14,7 +14,7 @@ is reused from the persisted map/dimension identity in staging; new
 courses receive slots above the historical maximum, including retired courses.
 
 It is the SHARED primary key of fct.Udredningsforloeb and
-dim.UdredningsretEgenskaber, so both read it from this one map. Append-only
+dim.Udredningsforloeb, so both read it from this one map. Append-only
 like every map: a key once minted stays minted, and a forloeb that vanishes
 is retired in the fact, never unmapped.
 """
@@ -23,16 +23,17 @@ from core.dfm_config import RunModeConfig
 from core.dfm_manager import DfmManager
 from core.resources import MSSQLResource
 from dagster import AssetExecutionContext, AssetKey, MaterializeResult, asset
+from utils.sql.write_timestamp import WRITE_TIMESTAMP_UTC
 
-INSERT_SQL = """
+INSERT_SQL = f"""
 INSERT INTO [map].[Udredningsforloeb] (
     [clean_code_Udredningsforloeb],
     [dw_timestamp_insert]
 )
 SELECT DISTINCT
     src.[clean_code_Udredningsforloeb],
-    CAST(SYSDATETIME() AS datetime2(0))
-FROM [stg].[dim_UdredningsretEgenskaber] src
+    {WRITE_TIMESTAMP_UTC}
+FROM [stg].[dim_Udredningsforloeb] src
 WHERE src.[clean_code_Udredningsforloeb] IS NOT NULL
   AND src.[clean_code_Udredningsforloeb] <> ''
   AND NOT EXISTS (
@@ -46,7 +47,7 @@ WHERE src.[clean_code_Udredningsforloeb] IS NOT NULL
 @asset(
     group_name="udredningsret_map",
     compute_kind="mssql",
-    deps=[AssetKey(["udredningsret", "stg_dim_UdredningsretEgenskaber"])],
+    deps=[AssetKey(["udredningsret", "stg_dim_Udredningsforloeb"])],
     tags={"domain": "udredningsret", "layer": "maps", "module": "datawarehouse"},
     description=(
         "Assign dw_ek_Udredningsforloeb via IDENTITY using the readable "
@@ -91,7 +92,7 @@ def map_Udredningsforloeb(
             "total_rows": total_count,
             "table": "map.Udredningsforloeb",
             "natural_key": "clean_code_Udredningsforloeb",
-            "source_table": "stg.dim_UdredningsretEgenskaber",
+            "source_table": "stg.dim_Udredningsforloeb",
             "mode": config.mode,
         }
     )

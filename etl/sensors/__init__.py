@@ -36,6 +36,10 @@ Sensors:
 - release_infrastructure_sensor: Runs full_infrastructure_setup once per release-*/main-*
   deployment; every schedule there is gated on its success, and its FAILURE twin
   alarms (built via factories in definitions.py)
+- completion_marker_sensor: Sets the 'basismodel_daily' row in
+  meta.CompletionMarker after each successful ifdb_dfm_daily_job; the datamart
+  code location, in another Dagster instance, polls it over a linked server
+  (built via a factory in definitions.py)
 - ifdb_fhir_fuldload_sensor: Starts the IFDB → FHIR full load when
   ifdb_dfm_daily_job succeeds; stopped by default and switched on per
   environment (built via a factory in definitions.py)

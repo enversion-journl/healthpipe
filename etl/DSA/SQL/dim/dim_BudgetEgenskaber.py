@@ -19,6 +19,7 @@ from core.dfm_config import RunModeConfig
 from core.dfm_manager import DfmManager
 from core.resources import MSSQLResource
 from dagster import AssetExecutionContext, AssetKey, MaterializeResult, asset
+from utils.sql.write_timestamp import WRITE_TIMESTAMP_UTC
 
 
 @asset(
@@ -93,7 +94,7 @@ def dim_BudgetEgenskaber(
                 context.log.info("Temp table #BudgetEgenskaber_Attributes created successfully")
 
                 cursor.execute(
-                    """
+                    f"""
                 MERGE [dim].[BudgetEgenskaber] AS tgt
                 USING #BudgetEgenskaber_Attributes AS src
                 ON tgt.dw_ek_BudgetEgenskaber = src.dw_ek_BudgetEgenskaber
@@ -115,7 +116,7 @@ def dim_BudgetEgenskaber(
                         tgt.budgetpost_status_id = src.budgetpost_status_id,
                         tgt.budgetpost_status_tekst = src.budgetpost_status_tekst,
                         tgt.omkostningsstednummer = src.omkostningsstednummer,
-                        tgt.dw_timestamp_update = CAST(SYSDATETIME() AS datetime2(0))
+                        tgt.dw_timestamp_update = {WRITE_TIMESTAMP_UTC}
 
                 WHEN NOT MATCHED BY TARGET THEN
                     INSERT (
@@ -138,7 +139,7 @@ def dim_BudgetEgenskaber(
                         src.beloebstype_id, src.budgetbeloeb_typetekst,
                         src.budgetpost_status_id, src.budgetpost_status_tekst,
                         src.omkostningsstednummer,
-                        CAST(SYSDATETIME() AS datetime2(0))
+                        {WRITE_TIMESTAMP_UTC}
                     );
             """
                 )

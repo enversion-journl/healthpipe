@@ -20,12 +20,12 @@ applied in SQL rather than in Python: for SOR the codes outside the region's
 tree are the bulk of the national register, and the builder never
 looks at them.
 
-export.CodesystemToOs2mo mirrors the file column for column, so a query reads
-like the CSV. Three of the file's columns — ``dw_is_deleted``,
-``dw_timestamp_insert`` and ``dw_timestamp_update`` — collide with this
-warehouse's own audit-column names, so the table carries them with a
-``_codesystem`` postfix; the table's own (postfix-free) ``dw_timestamp_insert``
-is the build stamp the writer appends, not a file column.
+export.CodesystemToOs2mo carries the file's columns under the file's names, so
+a query reads like the CSV, followed by the rows' table-only debugging columns
+— ``dw_is_deleted``, ``dw_timestamp_insert`` and ``dw_timestamp_update``. Those
+collide with this warehouse's own audit-column names, so the table carries them
+with a ``_codesystem`` postfix; the table's own (postfix-free)
+``dw_timestamp_insert`` is the build stamp the writer appends.
 """
 
 from datetime import datetime
@@ -55,7 +55,6 @@ _SOURCE_COLUMNS = (
     "valid_to",
     "type",
     "scope",
-    "status_active",
     "status_deleted",
     "created",
     "updated",
@@ -80,7 +79,7 @@ def build_code_source_query(spec: CodesystemExportSpec) -> str:
     Every distinct non-empty code in the source table is delivered, whether
     the codesystem knows it or not, so ``has_properties`` is always 1 and no
     code is ever "gone". ``display`` is the ``display_property`` value, NULL
-    (an empty navn) when the codesystem has none.
+    (navn ``Ukendt``) when the codesystem has none.
 
     ``created`` is the first time the code was seen in the source table;
     ``updated`` is the later of that and the name property's own
@@ -111,7 +110,6 @@ def build_code_source_query(spec: CodesystemExportSpec) -> str:
         f"           {null} AS [valid_to],\n"
         f"           {null} AS [type],\n"
         f"           {null} AS [scope],\n"
-        f"           {null} AS [status_active],\n"
         f"           {null} AS [status_deleted],\n"
         "           k.[first_seen]    AS [created],\n"
         f"           {updated_select} AS [updated],\n"
@@ -153,9 +151,6 @@ def build_source_query(spec: CodesystemExportSpec) -> str:
     to_select = "p_to.[value]" if spec.to_property else "CAST(NULL AS NVARCHAR(500))"
     type_select = "p_type.[value]" if spec.type_property else "CAST(NULL AS NVARCHAR(500))"
     scope_select = "p_scope.[value]" if spec.scope_property else "CAST(NULL AS NVARCHAR(500))"
-    status_active_select = (
-        "p_sact.[value]" if spec.status_active_property else "CAST(NULL AS NVARCHAR(500))"
-    )
     status_deleted_select = (
         "p_sdel.[value]" if spec.status_deleted_property else "CAST(NULL AS NVARCHAR(500))"
     )
@@ -168,7 +163,6 @@ def build_source_query(spec: CodesystemExportSpec) -> str:
         f"           {to_select} AS [valid_to],\n"
         f"           {type_select} AS [type],\n"
         f"           {scope_select} AS [scope],\n"
-        f"           {status_active_select} AS [status_active],\n"
         f"           {status_deleted_select} AS [status_deleted],\n"
         "           c.[dw_timestamp_insert] AS [created],\n"
         "           (SELECT MAX(ts) FROM (VALUES (c.[dw_timestamp_update]),\n"
@@ -189,7 +183,6 @@ def build_source_query(spec: CodesystemExportSpec) -> str:
         + _property_join("p_from", spec.from_property)
         + _property_join("p_to", spec.to_property)
         + _property_join("p_type", spec.type_property)
-        + _property_join("p_sact", spec.status_active_property)
         + _property_join("p_sdel", spec.status_deleted_property)
     )
     return sql.format(name=spec.name)
@@ -220,8 +213,9 @@ EXPORT_TABLE = "[export].[CodesystemToOs2mo]"
 
 # Column order of export.CodesystemToOs2mo, minus the table's own
 # dw_timestamp_insert (the build stamp), which the writer appends itself.
-# Named as the file's columns, except the three that collide with this
-# warehouse's own audit-column names — those carry a _codesystem postfix.
+# Named as the rows' columns, except the three table-only ones that collide
+# with this warehouse's own audit-column names — those carry a _codesystem
+# postfix.
 EXPORT_TABLE_COLUMNS = (
     "codesystem",
     "kode",
@@ -231,7 +225,6 @@ EXPORT_TABLE_COLUMNS = (
     "navn",
     "type",
     "niveau",
-    "aktiv",
     "dw_is_deleted_codesystem",
     "dw_timestamp_insert_codesystem",
     "dw_timestamp_update_codesystem",
@@ -243,8 +236,9 @@ INSERT_CHUNK_SIZE = 1000
 def _export_row_to_tuple(
     spec: CodesystemExportSpec, row: dict[str, Any], built_at: datetime
 ) -> tuple:
-    """Convert one file row (keyed by BASE_COLUMNS) into the table's typed,
-    _codesystem-postfixed column order, plus the table's own build stamp.
+    """Convert one export row (BASE_COLUMNS plus the table-only columns) into
+    the table's typed, _codesystem-postfixed column order, plus the table's own
+    build stamp.
 
     The export model carries the CSV's text, because that file is the contract.
     The table is for querying, so the values are converted back to real types
@@ -267,7 +261,6 @@ def _export_row_to_tuple(
         _text("navn"),
         _text("type"),
         int(row["niveau"]),
-        _bit(row.get("aktiv")),
         _bit(row.get("dw_is_deleted")),
         parse_export_timestamp(row.get("dw_timestamp_insert")),
         parse_export_timestamp(row.get("dw_timestamp_update")),

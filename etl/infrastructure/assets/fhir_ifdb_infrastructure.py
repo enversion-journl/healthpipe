@@ -19,7 +19,10 @@ from typing import Any
 import dagster as dg
 from core.resources import FHIRDatabaseResource
 from DSA.FHIR.utils.sql_on_fhir.sof_utils import check_sof_required_indexes
-from utils.fhir.identifier_index_names import sanitize_system_for_identifier
+from utils.fhir.identifier_index_names import (
+    generated_unique_index_name,
+    sanitize_system_for_identifier,
+)
 from utils.fhir.index_config import (
     ALIAS_GIN_EXPRESSION,
     ALIAS_GIN_OPCLASS,
@@ -74,6 +77,33 @@ def _drop_invalid_index_if_exists(cur: Any, index_name: str, logger: Any) -> Non
         cur.execute(f"DROP INDEX IF EXISTS {index_name}")
 
 
+def _index_exists(cur: Any, qualified_name: str) -> bool:
+    """Does the index exist? ``to_regclass`` truncates an overlong name to 63
+    characters, as CREATE INDEX does."""
+    cur.execute("SELECT to_regclass(%s)", (qualified_name,))
+    row = cur.fetchone()
+    return row is not None and row[0] is not None
+
+
+def _create_index_unless_exists(
+    cur: Any,
+    index_name: str,
+    create_sql: str,
+    description: str,
+    logger: Any,
+    schema: str | None = None,
+) -> bool:
+    """Create the index unless it exists, after dropping an INVALID leftover; True when created."""
+    _drop_invalid_index_if_exists(cur, index_name, logger)
+    if _index_exists(cur, f"{schema}.{index_name}" if schema else index_name):
+        logger.debug(f"[INDEXING] {description} already exists")
+        return False
+    logger.info(f"[INDEXING] Creating {description}")
+    cur.execute(create_sql)
+    logger.info(f"[INDEXING] Created {description}")
+    return True
+
+
 ALIAS_REFERENCE_TABLE = "pg_temp.alias_index_reference"
 ALIAS_REFERENCE_INDEX = "alias_index_reference_idx"
 
@@ -122,9 +152,7 @@ def _unique_index_name(resource_type: str, identifier_system: str) -> str:
     override = IDENTIFIER_UNIQUE_INDEX_NAME_OVERRIDES.get((resource_type, identifier_system))
     if override:
         return override
-    table_name = resource_type.lower()
-    system_safe = sanitize_system_for_identifier(identifier_system)
-    return f"idx_{table_name}_{system_safe}_uniq"
+    return generated_unique_index_name(resource_type, identifier_system)
 
 
 def _legacy_truncated_unique_index_name(resource_type: str, identifier_system: str) -> str | None:
@@ -138,9 +166,7 @@ def _legacy_truncated_unique_index_name(resource_type: str, identifier_system: s
     """
     if (resource_type, identifier_system) not in IDENTIFIER_UNIQUE_INDEX_NAME_OVERRIDES:
         return None
-    table_name = resource_type.lower()
-    system_safe = sanitize_system_for_identifier(identifier_system)
-    gammelt = f"idx_{table_name}_{system_safe}_uniq"[:63]
+    gammelt = generated_unique_index_name(resource_type, identifier_system)[:63]
     if gammelt == _unique_index_name(resource_type, identifier_system):
         return None
     return gammelt
@@ -148,23 +174,24 @@ def _legacy_truncated_unique_index_name(resource_type: str, identifier_system: s
 
 def _create_unique_identifier_index(
     cur: Any, resource_type: str, identifier_system: str, logger: Any
-) -> str:
+) -> bool:
     table_name = resource_type.lower()
     index_name = _unique_index_name(resource_type, identifier_system)
     system_filter = json.dumps([{"system": identifier_system}])
 
-    _drop_invalid_index_if_exists(cur, index_name, logger)
-
-    cur.execute(
+    return _create_index_unless_exists(
+        cur,
+        index_name,
         f"CREATE UNIQUE INDEX CONCURRENTLY IF NOT EXISTS {index_name} "
         f"ON {table_name} ("
         f"    extract_identifier_value(resource, '{identifier_system}')"
         f") "
         f"WHERE resource->'identifier' @> '{system_filter}'::jsonb"
         f"  AND extract_identifier_value(resource, '{identifier_system}') "
-        f"IS NOT NULL"
+        f"IS NOT NULL",
+        f"UNIQUE index {index_name} for {resource_type}",
+        logger,
     )
-    return index_name
 
 
 def _prefix_index_name(table_name: str, system_safe: str) -> str:
@@ -186,9 +213,28 @@ def _prefix_index_name(table_name: str, system_safe: str) -> str:
     return f"idx_{table_name}_pfx_{system_safe}"[:63]
 
 
+def _superseded_prefix_index_name(resource_type: str, identifier_system: str) -> str | None:
+    """Praefiks-indeksets gamle navn, som Postgres gemte det, eller ``None``.
+
+    ``None``, naar navnet er uaendret, og naar det afkortede gamle navn er det
+    unikke indeks' afkortede navn: saa blev det gamle praefiks-indeks aldrig
+    oprettet, og raekken under navnet er det unikke indeks, indtil fase 1 har
+    afloest det med sit override-navn.
+    """
+    table_name = resource_type.lower()
+    system_safe = sanitize_system_for_identifier(identifier_system)
+    gammelt = f"idx_{table_name}_{system_safe}_prefix"[:63]
+    if gammelt in (
+        _prefix_index_name(table_name, system_safe),
+        generated_unique_index_name(resource_type, identifier_system)[:63],
+    ):
+        return None
+    return gammelt
+
+
 def _create_prefix_identifier_index(
     cur: Any, resource_type: str, identifier_system: str, logger: Any
-) -> str:
+) -> bool:
     """Praefiks-indeks til oprydning af XML-boern.
 
     Boernenes identifier-vaerdi er "{foraelder}{infix}{n}", saa oprydningen
@@ -205,18 +251,19 @@ def _create_prefix_identifier_index(
     index_name = _prefix_index_name(table_name, system_safe)
     system_filter = json.dumps([{"system": identifier_system}])
 
-    _drop_invalid_index_if_exists(cur, index_name, logger)
-
-    cur.execute(
+    return _create_index_unless_exists(
+        cur,
+        index_name,
         f"CREATE INDEX CONCURRENTLY IF NOT EXISTS {index_name} "
         f"ON {table_name} ("
         f"    extract_identifier_value(resource, '{identifier_system}') text_pattern_ops"
         f") "
         f"WHERE resource->'identifier' @> '{system_filter}'::jsonb"
         f"  AND extract_identifier_value(resource, '{identifier_system}') "
-        f"IS NOT NULL"
+        f"IS NOT NULL",
+        f"prefix index {index_name} for {resource_type}",
+        logger,
     )
-    return index_name
 
 
 @dg.asset(
@@ -263,6 +310,7 @@ def fhir_ifdb_database_indexes(
     logger.info("[INDEXING] Starting creation of optimized FHIR IFDB database indexes")
 
     indexes_created: list[str] = []
+    indexes_existing: list[str] = []
     indexes_dropped: list[str] = []
     errors: list[str] = []
     # UNIQUE-index issues are tracked separately because they reflect data
@@ -318,16 +366,13 @@ def fhir_ifdb_database_indexes(
                     index_name = _unique_index_name(resource_type, identifier_system)
 
                     try:
-                        logger.info(
-                            f"[INDEXING] Creating UNIQUE index {index_name} " f"for {resource_type}"
-                        )
-                        _create_unique_identifier_index(
+                        created = _create_unique_identifier_index(
                             cur, resource_type, identifier_system, logger
                         )
-
-                        indexes_created.append(f"{resource_type}:{identifier_system}:unique")
+                        (indexes_created if created else indexes_existing).append(
+                            f"{resource_type}:{identifier_system}:unique"
+                        )
                         tables_to_analyze.add(table_name)
-                        logger.info(f"[INDEXING] Created UNIQUE index for {resource_type}")
 
                         # Foerst naar det nye navn staar, ryddes det afkortede
                         # op: raekkefoelgen er omvendt af praefiks-indeksernes,
@@ -380,8 +425,8 @@ def fhir_ifdb_database_indexes(
                 # Ryd det gamle navn op, hvor kollisionssikringen har givet et
                 # nyt: ellers staar to identiske praefiks-indekser og koster
                 # dobbelt skrive-I/O paa hver upsert for evigt.
-                gammelt_navn = f"idx_{table_name}_{system_safe}_prefix"[:63]
-                if gammelt_navn != index_name:
+                gammelt_navn = _superseded_prefix_index_name(resource_type, identifier_system)
+                if gammelt_navn:
                     try:
                         cur.execute("SELECT 1 FROM pg_class WHERE relname = %s", (gammelt_navn,))
                         if cur.fetchone():
@@ -396,13 +441,13 @@ def fhir_ifdb_database_indexes(
                             f"{gammelt_navn}: {exc}"
                         )
                 try:
-                    logger.info(
-                        f"[INDEXING] Creating prefix index {index_name} for {resource_type}"
+                    created = _create_prefix_identifier_index(
+                        cur, resource_type, identifier_system, logger
                     )
-                    _create_prefix_identifier_index(cur, resource_type, identifier_system, logger)
-                    indexes_created.append(f"{resource_type}:{identifier_system}:prefix")
+                    (indexes_created if created else indexes_existing).append(
+                        f"{resource_type}:{identifier_system}:prefix"
+                    )
                     tables_to_analyze.add(table_name)
-                    logger.info(f"[INDEXING] Created prefix index for {resource_type}")
                 except Exception as exc:
                     # Ikke-fatal af samme grund som de unikke indekser: uden
                     # indekset er oprydningen langsom, ikke forkert.
@@ -418,15 +463,17 @@ def fhir_ifdb_database_indexes(
                 table_name = resource_type.lower()
                 index_name = f"idx_{table_name}_txid"
                 try:
-                    logger.info(
-                        f"[INDEXING] Creating btree index {index_name} " f"on {resource_type}(txid)"
+                    created = _create_index_unless_exists(
+                        cur,
+                        index_name,
+                        f"CREATE INDEX IF NOT EXISTS {index_name} ON {table_name} (txid)",
+                        f"btree index {index_name} on {resource_type}(txid)",
+                        logger,
                     )
-                    cur.execute(
-                        f"CREATE INDEX IF NOT EXISTS {index_name} " f"ON {table_name} (txid)"
+                    (indexes_created if created else indexes_existing).append(
+                        f"{resource_type}:txid"
                     )
-                    indexes_created.append(f"{resource_type}:txid")
                     tables_to_analyze.add(table_name)
-                    logger.info(f"[INDEXING] Created txid index for {resource_type}")
                 except Exception as exc:
                     error_msg = f"Failed to create txid index for {resource_type}: {exc}"
                     logger.error(f"[INDEXING] {error_msg}")
@@ -441,16 +488,17 @@ def fhir_ifdb_database_indexes(
                 table_name = resource_type.lower()
                 index_name = f"idx_{table_name}_ts_cts"
                 try:
-                    logger.info(
-                        f"[INDEXING] Creating btree index {index_name} "
-                        f"on {resource_type}(ts) INCLUDE (cts)"
-                    )
-                    _drop_invalid_index_if_exists(cur, index_name, logger)
-                    cur.execute(
+                    created = _create_index_unless_exists(
+                        cur,
+                        index_name,
                         f"CREATE INDEX CONCURRENTLY IF NOT EXISTS {index_name} "
-                        f"ON {table_name} (ts) INCLUDE (cts)"
+                        f"ON {table_name} (ts) INCLUDE (cts)",
+                        f"btree index {index_name} on {resource_type}(ts) INCLUDE (cts)",
+                        logger,
                     )
-                    indexes_created.append(f"{resource_type}:ts_cts")
+                    (indexes_created if created else indexes_existing).append(
+                        f"{resource_type}:ts_cts"
+                    )
                     tables_to_analyze.add(table_name)
                 except Exception as exc:
                     error_msg = f"Failed to create ts/cts index for {resource_type}: {exc}"
@@ -476,15 +524,18 @@ def fhir_ifdb_database_indexes(
             else:
                 for index_name, columns in FAR_CODESYSTEMCONCEPT_INDEXES:
                     try:
-                        logger.info(
-                            f"[INDEXING] Creating btree index {index_name} "
-                            f"on far.codesystemconcept ({columns})"
-                        )
-                        cur.execute(
+                        created = _create_index_unless_exists(
+                            cur,
+                            index_name,
                             f"CREATE INDEX IF NOT EXISTS {index_name} "
-                            f"ON far.codesystemconcept ({columns})"
+                            f"ON far.codesystemconcept ({columns})",
+                            f"btree index {index_name} on far.codesystemconcept ({columns})",
+                            logger,
+                            schema="far",
                         )
-                        indexes_created.append(f"far.codesystemconcept:{index_name}")
+                        (indexes_created if created else indexes_existing).append(
+                            f"far.codesystemconcept:{index_name}"
+                        )
                         tables_to_analyze.add("far.codesystemconcept")
                     except Exception as exc:
                         error_msg = f"Failed to create FAR terminology index {index_name}: {exc}"
@@ -496,26 +547,26 @@ def fhir_ifdb_database_indexes(
                 table_name = resource_type.lower()
                 index_name = alias_gin_index_name(table_name)
                 try:
-                    _drop_invalid_index_if_exists(cur, index_name, logger)
                     # An index with another expression, opclass or options is rebuilt.
                     if not _alias_index_is_current(cur, index_name):
                         logger.info(
                             f"[INDEXING] Rebuilding {index_name}: definition is out of date"
                         )
                         cur.execute(f"DROP INDEX CONCURRENTLY IF EXISTS {index_name}")
-                    logger.info(
-                        f"[INDEXING] Creating GIN alias index {index_name} "
-                        f"on {resource_type} identifier values"
-                    )
-                    cur.execute(
+                    created = _create_index_unless_exists(
+                        cur,
+                        index_name,
                         f"CREATE INDEX CONCURRENTLY IF NOT EXISTS {index_name} "
                         f"ON {table_name} USING gin "
                         f"(({ALIAS_GIN_EXPRESSION}) {ALIAS_GIN_OPCLASS}) "
-                        f"WITH ({ALIAS_GIN_OPTIONS})"
+                        f"WITH ({ALIAS_GIN_OPTIONS})",
+                        f"GIN alias index {index_name} on {resource_type} identifier values",
+                        logger,
                     )
-                    indexes_created.append(f"{resource_type}:identifier_alias")
+                    (indexes_created if created else indexes_existing).append(
+                        f"{resource_type}:identifier_alias"
+                    )
                     tables_to_analyze.add(table_name)
-                    logger.info(f"[INDEXING] Created GIN alias index for {resource_type}")
                 except Exception as exc:
                     error_msg = f"Failed to create GIN alias index for {resource_type}: {exc}"
                     logger.error(f"[INDEXING] {error_msg}")
@@ -529,30 +580,35 @@ def fhir_ifdb_database_indexes(
                 except Exception as exc:
                     logger.warning(f"[INDEXING] ANALYZE failed for {table_name}: {exc}")
 
-    success_count = len(indexes_created)
+    created_count = len(indexes_created)
+    existing_count = len(indexes_existing)
     dropped_count = len(indexes_dropped)
     error_count = len(errors)
     warning_count = len(unique_index_warnings)
 
     logger.info(
-        f"[INDEXING] Completed: {success_count} indexes created, "
-        f"{dropped_count} legacy GIN indexes dropped, "
+        f"[INDEXING] Completed: {created_count} indexes created, "
+        f"{existing_count} already existed, "
+        f"{dropped_count} superseded indexes dropped, "
         f"{warning_count} unique-index warnings, {error_count} fatal errors"
     )
 
     missing_sof_index_warnings = check_sof_required_indexes(fhir_database, context)
 
     metadata: dict[str, dg.MetadataValue] = {
-        "indexes_created": dg.MetadataValue.int(success_count),
-        "gin_indexes_dropped": dg.MetadataValue.int(dropped_count),
+        "indexes_created": dg.MetadataValue.int(created_count),
+        "indexes_existing": dg.MetadataValue.int(existing_count),
+        "indexes_dropped": dg.MetadataValue.int(dropped_count),
         "errors": dg.MetadataValue.int(error_count),
         "unique_index_warnings": dg.MetadataValue.int(warning_count),
-        "index_specs": dg.MetadataValue.json(indexes_created),
+        "index_specs": dg.MetadataValue.json(indexes_created + indexes_existing),
         "missing_sof_indexes_after_run": dg.MetadataValue.int(len(missing_sof_index_warnings)),
         "far_indexes_skipped": dg.MetadataValue.bool(far_indexes_skipped),
     }
+    if indexes_created:
+        metadata["indexes_created_list"] = dg.MetadataValue.json(indexes_created)
     if indexes_dropped:
-        metadata["gin_indexes_dropped_list"] = dg.MetadataValue.json(indexes_dropped)
+        metadata["indexes_dropped_list"] = dg.MetadataValue.json(indexes_dropped)
     if missing_sof_index_warnings:
         metadata["missing_sof_index_details"] = dg.MetadataValue.json(missing_sof_index_warnings)
     if unique_indexes_skipped:

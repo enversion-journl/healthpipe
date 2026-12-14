@@ -99,7 +99,7 @@ udredningsret_publish_job = dg.define_asset_job(
     description=(
         "Rebuild the udredningsret DSA layer from arc.udredningsret_mont (scope table "
         "stg.pre_Helbredsforloeb -> pre/stg staging -> map key minting -> "
-        "Forloebsmarkoer/klassifikation/egenskaber dims -> fct.Udredningsforloeb -> "
+        "Forloebsmarkoer/klassifikation/Udredningsforloeb dims -> fct.Udredningsforloeb -> "
         "fct.UdredningsretMarkoer) and sync the CPR-free dim/fct tables to DSO "
         "(US-6). Delta "
         "by default, with borger recovery for forloeb still at dw_ek_Borger = -1 and "

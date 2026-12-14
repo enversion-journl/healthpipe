@@ -28,6 +28,7 @@ from DSI.csv_files.haiba_archive import (
     build_revision_sql,
     record_delivery,
 )
+from tests.utils.ddl_text import read_ddl
 
 pytestmark = pytest.mark.unit
 
@@ -40,17 +41,19 @@ CONFIGS = {
 
 DDL_DIR = Path(__file__).resolve().parents[2] / "infrastructure" / "ddl" / "sources" / "haiba"
 
+_COLUMN_LINE = r"^\s{8}(?!CONSTRAINT\b)(\w+)\s+\w"
+
 
 def _ddl_columns(table: str) -> set[str]:
     """Column names declared in one CREATE TABLE block of the archive DDL."""
-    sql = (DDL_DIR / f"{table}.sql").read_text(encoding="utf-8")
+    sql = read_ddl(DDL_DIR / f"{table}.sql")
     match = re.search(
-        rf"CREATE TABLE \[arc\]\.\[{re.escape(table)}\] \((.*?)\n    \);",
+        rf"CREATE TABLE arc\.{re.escape(table)} \((.*?)\n    \);",
         sql,
         re.DOTALL,
     )
     assert match, f"no CREATE TABLE block for arc.{table}"
-    return set(re.findall(r"^\s{8}\[(\w+)\]\s+\w", match.group(1), re.MULTILINE))
+    return set(re.findall(_COLUMN_LINE, match.group(1), re.MULTILINE))
 
 
 @pytest.mark.parametrize("schema", SCHEMAS, ids=lambda s: s.name)
@@ -77,14 +80,14 @@ def test_merge_keys_are_not_null_in_arc_ddl(schema):
     """Key columns must be NOT NULL: SQL Server rejects NULL in a primary key,
     and a NULL never matches itself in the MERGE ON clause, so the row would be
     re-inserted every run. SORIdentifier is empty on up to 85% of rows."""
-    sql = (DDL_DIR / f"{schema.ext_table}.sql").read_text(encoding="utf-8")
+    sql = read_ddl(DDL_DIR / f"{schema.ext_table}.sql")
     block = re.search(
-        rf"CREATE TABLE \[arc\]\.\[{re.escape(schema.ext_table)}\] \((.*?)\n    \);",
+        rf"CREATE TABLE arc\.{re.escape(schema.ext_table)} \((.*?)\n    \);",
         sql,
         re.DOTALL,
     ).group(1)
     for key in CONFIGS[schema.ext_table].merge_keys:
-        line = re.search(rf"^\s+\[{re.escape(key)}\]\s+.*$", block, re.MULTILINE)
+        line = re.search(rf"^\s+{re.escape(key)}\s+.*$", block, re.MULTILINE)
         assert line, f"{key} not declared in arc.{schema.ext_table}"
         assert "NOT NULL" in line.group(), f"{key} must be NOT NULL"
 
@@ -256,8 +259,8 @@ def _register_upsert() -> str:
 def test_register_columns_match_the_control_table_ddl():
     """Same failure mode as the arc parity tests above: a column named only in
     the SQL surfaces as "Invalid column name" at runtime, not at import."""
-    sql = META_DDL_PATH.read_text(encoding="utf-8")
-    declared = set(re.findall(r"^\s{8}\[(\w+)\]\s+\w", sql, re.MULTILINE))
+    sql = read_ddl(META_DDL_PATH)
+    declared = set(re.findall(_COLUMN_LINE, sql, re.MULTILINE))
     insert = re.search(r"INSERT \((.*?)\)", _register_upsert()).group(1)
     written = set(re.findall(r"\[(\w+)\]", insert))
 
@@ -269,18 +272,17 @@ def test_register_columns_match_the_control_table_ddl():
 def test_register_upsert_keys_match_the_primary_key():
     """The MERGE's ON clause and the PK must be the same triple, or a re-run of
     one delivery of a type either duplicates its row or violates the key."""
-    ddl = META_DDL_PATH.read_text(encoding="utf-8")
+    ddl = read_ddl(META_DDL_PATH)
     on_clause = re.search(r" ON (.*?) WHEN ", _register_upsert()).group(1)
 
-    assert "PRIMARY KEY CLUSTERED ([kildetabel], [hai_type], [leverance_dato])" in ddl
+    assert "PRIMARY KEY CLUSTERED (kildetabel, hai_type, leverance_dato)" in ddl
     assert re.findall(r"tgt\.\[(\w+)\]", on_clause) == ["kildetabel", "hai_type", "leverance_dato"]
 
 
 def test_the_register_is_a_control_table_not_an_archive_table():
     """It mirrors no delivery file and takes no part in the MERGE, so it belongs
     in meta. In arc it would read as another archived source table."""
-    sql = META_DDL_PATH.read_text(encoding="utf-8")
+    created = re.findall(r"CREATE TABLE (\w+)\.(\w+)", read_ddl(META_DDL_PATH))
 
-    assert "[meta].[HAIBALeverance]" in sql
-    assert "[arc]." not in sql
+    assert created == [("meta", "HAIBALeverance")]
     assert "[meta]." in _register_upsert()

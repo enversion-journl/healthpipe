@@ -42,6 +42,7 @@ from fhir.resources.R4B.codeableconcept import CodeableConcept
 from fhir.resources.R4B.coding import Coding
 from fhir.resources.R4B.identifier import Identifier
 from fhir.resources.R4B.organization import Organization
+from utils.business_time import DW_TIMEZONE
 from utils.fhir.identifier_systems import SYSTEM_SOR, SYSTEM_SOR_ENTITY_TYPE
 from utils.sor_codes import parse_sor_date
 
@@ -57,7 +58,8 @@ def determine_status(closing_date: str | None, now: datetime | None = None) -> s
     parsed = parse_sor_date(closing_date)
     if parsed is None:
         return "active"
-    return "active" if parsed > (now or datetime.now()) else "Closed"
+    now = now or datetime.now(DW_TIMEZONE).replace(tzinfo=None)
+    return "active" if parsed > now else "Closed"
 
 
 def build_organization_from_codesystem_row(row: dict[str, Any]) -> Organization:
@@ -252,7 +254,7 @@ def fhir_organization_sor(
         with mssql_target_staging.get_connection() as conn:
             cursor = conn.cursor()
             try:
-                cursor.execute("SELECT CONVERT(NVARCHAR(50), SYSDATETIME(), 121)")
+                cursor.execute("SELECT CONVERT(NVARCHAR(50), SYSUTCDATETIME(), 121)")
                 upper_bound = cursor.fetchone()[0]
             finally:
                 cursor.close()

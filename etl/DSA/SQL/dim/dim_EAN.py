@@ -5,13 +5,13 @@
 # root for the full AGPL-3.0 license text.
 
 """
-Dimension Update: ean
+Dimension Update: EAN
 
-Populate dim.ean from stg.dim_EAN with resolved surrogate keys.
+Populate dim.EAN from stg.dim_EAN with resolved surrogate keys.
 Logic: Type 1 SCD - overwrite all attributes on each run.
 
 Resolves:
-- dw_ek_EAN from map.ean
+- dw_ek_EAN from map.EAN
 
 Flat dimension (no parent hierarchy, no Organization FK).
 """
@@ -20,6 +20,7 @@ from core.dfm_config import RunModeConfig
 from core.dfm_manager import DfmManager
 from core.resources import MSSQLResource
 from dagster import AssetExecutionContext, AssetKey, MaterializeResult, asset
+from utils.sql.write_timestamp import WRITE_TIMESTAMP_UTC
 
 
 @asset(
@@ -31,17 +32,17 @@ from dagster import AssetExecutionContext, AssetKey, MaterializeResult, asset
         AssetKey(["stg_dim_EAN"]),
     ],
     tags={"domain": "erp", "layer": "dimensions", "module": "datawarehouse", "scd": "type1"},
-    description="Populate dim.ean (Type 1 SCD) with ean and navn_nemhandelsregister",
+    description="Populate dim.EAN (Type 1 SCD) with ean and navn_nemhandelsregister",
 )
 def dim_EAN(
     context: AssetExecutionContext,
     mssql_target_staging: MSSQLResource,
     config: RunModeConfig,
 ) -> MaterializeResult:
-    """Dimension table maintenance: resolve EKs and MERGE into dim.ean."""
+    """Dimension table maintenance: resolve EKs and MERGE into dim.EAN."""
 
     dfm = DfmManager(mssql_target_staging, context)
-    run_ctx = dfm.start_dfm_run("dim", "ean", dagster_run_id=context.run_id, mode=config.mode)
+    run_ctx = dfm.start_dfm_run("dim", "EAN", dagster_run_id=context.run_id, mode=config.mode)
 
     inserted = 0
     updated = 0
@@ -65,7 +66,7 @@ def dim_EAN(
                     stg.navn_nemhandelsregister
                 INTO #EAN_Resolved
                 FROM [stg].[dim_EAN] stg
-                LEFT JOIN [map].[ean] m
+                LEFT JOIN [map].[EAN] m
                     ON m.clean_code_EAN = stg.clean_code_EAN
             """
                 )
@@ -75,24 +76,24 @@ def dim_EAN(
                 unmapped_rows = cursor.fetchone()[0]
                 if unmapped_rows > 0:
                     raise ValueError(
-                        f"dim_EAN: {unmapped_rows} staging rows have no match in map.ean. "
+                        f"dim_EAN: {unmapped_rows} staging rows have no match in map.EAN. "
                         "Ensure map_EAN runs before dim_EAN and staging CleanCodes are valid."
                     )
 
                 cursor.execute("SELECT COUNT(*) FROM #EAN_Resolved")
                 resolved_count = cursor.fetchone()[0]
-                context.log.info(f"Resolved {resolved_count} rows for dim.ean")
+                context.log.info(f"Resolved {resolved_count} rows for dim.EAN")
 
                 cursor.execute(
-                    """
-                MERGE INTO [dim].[ean] AS target
+                    f"""
+                MERGE INTO [dim].[EAN] AS target
                 USING #EAN_Resolved AS source
                 ON target.dw_ek_EAN = source.dw_ek_EAN
                 WHEN MATCHED THEN
                     UPDATE SET
                         ean = source.ean,
                         navn_nemhandelsregister = source.navn_nemhandelsregister,
-                        dw_timestamp_update = CAST(SYSDATETIME() AS datetime2(0))
+                        dw_timestamp_update = {WRITE_TIMESTAMP_UTC}
                 WHEN NOT MATCHED BY TARGET THEN
                     INSERT (
                         dw_ek_EAN, ean, navn_nemhandelsregister,
@@ -100,7 +101,7 @@ def dim_EAN(
                     )
                     VALUES (
                         source.dw_ek_EAN, source.ean, source.navn_nemhandelsregister,
-                        CAST(SYSDATETIME() AS datetime2(0)), CAST(SYSDATETIME() AS datetime2(0))
+                        {WRITE_TIMESTAMP_UTC}, {WRITE_TIMESTAMP_UTC}
                     )
                 OUTPUT $action;
             """
@@ -120,7 +121,7 @@ def dim_EAN(
                     COUNT(*) AS total,
                     SUM(CASE WHEN navn_nemhandelsregister IS NOT NULL
                              AND navn_nemhandelsregister <> '' THEN 1 ELSE 0 END) AS has_name
-                FROM [dim].[ean]
+                FROM [dim].[EAN]
                 WHERE dw_ek_EAN <> -1
             """
                 )
@@ -131,15 +132,15 @@ def dim_EAN(
                 cursor.close()
 
         context.log.info(
-            f"dim.ean: {inserted} inserted, {updated} updated, {total} total "
+            f"dim.EAN: {inserted} inserted, {updated} updated, {total} total "
             f"({has_name} with navn_nemhandelsregister)"
         )
 
         rows_affected = inserted + updated
         logged_checkpoint = None
         if config.should_advance_checkpoint:
-            dfm.set_checkpoint("dim", "ean", mode=config.mode)
-            logged_checkpoint = dfm.get_checkpoint("dim", "ean")
+            dfm.set_checkpoint("dim", "EAN", mode=config.mode)
+            logged_checkpoint = dfm.get_checkpoint("dim", "EAN")
         dfm.complete_dfm_run(
             run_ctx.log_id, checkpoint_after=logged_checkpoint, rows_affected=rows_affected
         )
@@ -153,7 +154,7 @@ def dim_EAN(
             "updated": updated,
             "total": total,
             "has_navn_nemhandelsregister": has_name,
-            "table": "dim.ean",
+            "table": "dim.EAN",
             "scd_type": "Type 1",
         }
     )

@@ -57,11 +57,24 @@ adgang til persondata om en borger, når borgerens `Populationsansvar` i
 `dim.Borger` er lig brugerens, uanset organisations-match. En bruger har højst ét populationsansvar pr. domæne (se
 dublet-reglerne under [Drift (Dagster)](#drift-dagster)).
 
+Populationsansvaret står på hver version af borgeren og følger versionens
+bopælskommune. Rolle `P` giver derfor adgang til de versioner, hvor borgeren
+boede i sygehusets område. Det sygehus, borgeren flytter fra, beholder adgangen
+til versionerne fra før flytningen, også når borgeren flytter ud af regionen.
+Det sygehus, borgeren flytter til, ser ikke versionerne fra før flytningen via
+rolle `P`. En version, hvis periode ikke har en kommune, fx en periode i
+udlandet, og en version med en kommune uden for regionen har intet
+populationsansvar, så rolle `P` giver ikke adgang til dem. En borger med navne-
+og adressebeskyttelse har én version pr. skift i populationsansvar. Versionen
+viser ikke kommunen, og flytninger inden for samme sygehusområde ses ikke i
+`dim.Borger`. Versionens gyldighedsperiode viser datoen for hvert skift.
+Kommunen pr. periode ligger kun i `ref.BeskyttetPatientKommune` på staging og
+synkes ikke.
+
 ### Adgangsreglen
 
 DimBorger-viewet på datamarten afgør adgangen (se
-[Sikkerhed på datamarterne](#sikkerhed-på-datamarterne)). DPA_ERP-viewene i
-`views/security/01_vw_dim_security.sql` har deres egen regel (kun `U`):
+[Sikkerhed på datamarterne](#sikkerhed-på-datamarterne)):
 
 | Rolle | Adgang til persondata om en borger |
 |-------|------------------------------------|
@@ -120,8 +133,8 @@ brugers samlede rettigheder ligger fysisk samlet. Sekundært index på
 generation) via metadata-only `ALTER TABLE ... SWITCH` i én transaktion, så
 læsere **på staging** aldrig ser en tom/halvfyldt tabel. Hver load logger rækkeantal og
 distinkte brugere for gammel og ny generation til `sec.RBOrganisationLoadLog`
-(også når størrelses-guarden blokerer) — grundlag for en senere manuel
-acceptgate på de daglige kørsler.
+(også når størrelses-guarden blokerer). En operatør godkender en blokeret load
+med dens `LoadLogId` (se størrelses-guarden under Dagster-jobbet).
 
 > **Scope — the guarantee holds on staging only.** The DPA views read on DSO,
 > and `dso_sync_sec_rborganisation` is still `truncate_insert`
@@ -192,7 +205,64 @@ WHERE bruger = @bruger
   AND @t < dw_valid_to;
 ```
 
+`dw_valid_from`, `dw_valid_to` og tidsstemplerne i `sec`-tabellerne er i UTC, så `@t` skal også være
+i UTC (`SYSUTCDATETIME()`), ikke dansk tid.
+
 Historikken starter ved første load. Et opslag før det tidspunkt giver ingen række.
+
+### sec.ADGruppe og sec.ADGruppeMedlem
+
+Gruppeopsætningen bag sikkerhedsmodellen: alle grupper under HealthPipe-OU'en i AD og
+deres opløste brugere. Tabellerne har også grupper uden medlemmer og grupper, hvis
+navn ikke matcher mønstret for en org- eller domænerolle-gruppe (gruppetype `Ukendt`). DPA-funktionerne læser ikke tabellerne.
+
+`sec.ADGruppe` har én række pr. gruppe:
+
+| Kolonne | Type | beskrivelse |
+|---------|------|-------------|
+| gruppe | nvarchar(256) | Gruppens sAMAccountName |
+| gruppe_dn | nvarchar(1024) | Gruppens distinguishedName |
+| gruppetype | nvarchar(20) | `Org`, `Domaenerolle` eller `Ukendt` |
+| Sikkerhedsdomaene | nvarchar(50) | DPA-domæne (fx `DPA_Medicin`); kun domænerolle-grupper |
+| Rolle | char(1) | `U`, `K` eller `P`; kun domænerolle-grupper |
+| Populationsansvar | nvarchar(50) | Sygehuskode; kun `P`-grupper |
+| SOR_kode | nvarchar(25) | SOR-kode; kun org-grupper |
+| antal_brugere | int | Antal opløste brugere |
+| dw_timestamp_update | datetime2 | Tidspunkt for indlæsningen |
+
+**PK (clustered):** `(gruppe)`
+
+`sec.ADGruppeMedlem` har én række pr. gruppe og bruger:
+
+| Kolonne | Type | beskrivelse |
+|---------|------|-------------|
+| gruppe | nvarchar(256) | Gruppen i `sec.ADGruppe` |
+| bruger | nvarchar(50) | sAMAccountName uden domænepræfiks, som i `sec.RolleDomaene` |
+| medlem_via | nvarchar(256) | Den indlejrede gruppe, brugeren er medlem via (fx GSCAPP-gruppen), eller `''` ved direkte medlemskab |
+| dw_timestamp_update | datetime2 | Tidspunkt for indlæsningen |
+
+**PK (clustered):** `(gruppe, bruger)`. Er en bruger medlem via flere veje, gemmes
+én vej: direkte medlemskab før indlejret, derefter den alfabetisk første gruppe.
+Der er ingen fremmednøgle til `sec.ADGruppe`, fordi begge tabeller indlæses med
+TRUNCATE.
+
+Tabellerne viser kun den nuværende tilstand. Hver kørsel genindlæser dem fuldt,
+og der er ingen historik over medlemskaber. En gruppe med en P-rolle for et ukendt
+sygehus får gruppetypen `Ukendt`. Fejler et medlemsopslag i en gruppe, fejler
+`populate_security_ad_grupper`, før det skriver, og tabellerne beholder indholdet fra
+den forrige kørsel. Det samme gælder et udtræk uden grupper. Fejler opslaget kun under opløsningen af alle grupper, kommer det
+ikke i `healthpipe_fejlede_opslag.jsonl` og stopper ikke `populate_security`.
+CLI-indlæsningen læser kun den fil og indlæser derfor de to tabeller i det tilfælde.
+
+**Viewet `sec.ADGruppeMedlemskab`** (kun DSO) joiner de to tabeller til én liste
+med gruppe, gruppetype, domæne, rolle, populationsansvar, SOR-kode, bruger og
+`medlem_via`. En gruppe uden medlemmer giver én række, hvor `bruger` er NULL.
+
+**Adgang:** Viewet og tabellerne viser, hvem der har adgang til hvilke persondata,
+og er derfor følsomme. Kun DBA og drift må læse dem. Ingen brugergruppe eller rolle
+får SELECT på viewet. Viewet ligger derfor i `sec`-skemaet og ikke i et `vw_*`-skema.
+Giv aldrig en brugergruppe SELECT på hele `sec`-skemaet på DSO, for så kan gruppen
+også læse viewet.
 
 ---
 
@@ -286,8 +356,8 @@ persondata. Mangler en datamart, giver organisationsadgangen ikke adgang via
 de par af borger og organisation, som kun findes i den datamart.
 
 **Datamart-viewet** joiner med `LEFT JOIN` til `dbo.DimBorger_<domæne>`. Findes
-borgeren ikke i DimBorger-viewet, bliver `DW_SK_Borger` til `-99`, og de
-personhenførbare kolonner maskeres med
+borgeren ikke i DimBorger-viewet, bliver `DW_SK_Borger` til `-99`, rækken "Skjult" i
+`dim.Borger`, og de personhenførbare kolonner maskeres med
 `CASE WHEN DB.DW_SK_Borger IS NULL THEN 'Maskeret'`. Rettighedsvurderingen sker
 derfor ét sted, i DimBorger-viewet.
 
@@ -307,7 +377,7 @@ dso_infra_schemas
        ↓
 dso_infra_security          (DDL: tabeller + funktioner — tables/security/*.sql)
        ↓
-dso_infra_views_security    (Views: views/security/*.sql — vw_dim.Borger, vw_dim.Leverandoervare m.fl.)
+dso_infra_views_security    (Views: views/security/*.sql — vw_dim.Borger, vw_dim.Organisation m.fl.)
 ```
 
 Materialisér hele grafen i Dagster-UI'et: vælg `dso_infra_schemas`,
@@ -323,14 +393,15 @@ Alle sikkerhedsrelaterede DDL-filer ligger centraliseret under `infrastructure/d
 infrastructure/ddl/
 ├── tables/security/
 │   ├── 01_tables.sql          # sec.RBOrganisation
-│   ├── 02_functions.sql       # sec.BeskytDimLeverandoervare_v1 (fritekst-maskering, @Rolle)
 │   ├── 04_dpa_tables.sql      # sec.RolleDomaene (kanonisk)
-│   └── 05_dpa_functions.sql   # sec.HentDPASikkerhed, HentBrugerRolleDomaene,
-│                              #   HentRBOrganisation
+│   ├── 05_dpa_functions.sql   # sec.HentDPASikkerhed, HentBrugerRolleDomaene,
+│   │                          #   HentRBOrganisation
+│   └── 06_ad_grupper.sql      # sec.ADGruppe, sec.ADGruppeMedlem
 ├── tables/security_historik/
 │   └── 01_historik.sql        # sec.RolleDomaeneHistorik, sec.SORTildelingHistorik (kun staging)
 └── views/security/
-    └── 01_vw_dim_security.sql # vw_dim.Borger, Organisation, Okosted, Leverandoervare, Fakturalinje
+    ├── 01_vw_dim_security.sql # vw_dim.Borger, Organisation
+    └── 02_ad_grupper.sql      # sec.ADGruppeMedlemskab (kun DBA/drift)
 ```
 
 ---
@@ -356,7 +427,8 @@ Sikkerhedsdata vedligeholdes udelukkende via AD. Det natlige job
 
 ```
 staging_infra_security ┐
-dso_infra_security     ┴→ extract_security → populate_security → dso_sync_security
+dso_infra_security     ┴→ extract_security ┬→ populate_security            → dso_sync_sec_rolledomaene, dso_sync_sec_rborganisation
+                                           └→ populate_security_ad_grupper → dso_sync_sec_adgruppe, dso_sync_sec_adgruppemedlem
 ```
 
 - **staging_infra_security / dso_infra_security**
@@ -367,8 +439,8 @@ dso_infra_security     ┴→ extract_security → populate_security → dso_syn
   `staging_infra_security` also runs `tables/security_historik/`, so the
   history tables exist on staging only.
 - **extract_security** (`infrastructure/security/export_healthpipe_ad_groups.py`):
-  live LDAPS-udtræk af HealthPipe-grupperne (org / domæneroller) og de
-  fejlede medlemsopslag — kræver
+  live LDAPS-udtræk af HealthPipe-grupperne (org / domæneroller), alle grupper under
+  OU'en med deres medlemmer og de fejlede medlemsopslag — kræver
   netværksadgang til AD.
 - **populate_security** (`infrastructure/security/load_healthpipe_ad_to_mssql.py`):
   fuld genindlæsning på STAGING (sandhedskilden): `sec.RolleDomaene` via
@@ -389,12 +461,19 @@ dso_infra_security     ┴→ extract_security → populate_security → dso_syn
   DB-opslag og vises ikke. Derefter historiseres `sec.RolleDomaeneHistorik` og
   `sec.SORTildelingHistorik` (se
   [historiktabellerne](#secrolledomaenehistorik-og-secsortildelinghistorik)).
+- **populate_security_ad_grupper** (`infrastructure/security/load_healthpipe_ad_to_mssql.py`):
+  genindlæser `sec.ADGruppe` og `sec.ADGruppeMedlem` på staging med
+  TRUNCATE+INSERT i én transaktion (se
+  [AD-grupperne](#secadgruppe-og-secadgruppemedlem)). Assettet bruger samme
+  udtræk som `populate_security` og kører uafhængigt af det.
 - **dso_sync_security** (`DSO/load/sync_security.py`): truncate/insert-sync af
-  begge tabeller fra staging til DSO.
+  `sec.RolleDomaene` og `sec.RBOrganisation` efter `populate_security`, og af
+  `sec.ADGruppe` og `sec.ADGruppeMedlem` efter `populate_security_ad_grupper`.
 
 **Størrelses-guard:** `AD_LOAD_MIN_COUNT_RATIO` (default `0.8`) — udtrækket
 skal udgøre mindst denne andel af de nuværende rækker i `sec.RolleDomaene` og
-`sec.RBOrganisation`. Historiktabellerne har ingen størrelses-guard. Guarden
+`sec.RBOrganisation`. Historiktabellerne, `sec.ADGruppe` og `sec.ADGruppeMedlem` har
+ingen størrelses-guard. Guarden
 evalueres FØR indholdet udskiftes, så et tomt eller ufuldstændigt udtræk aldrig tømmer en
 fyldt tabel. Brud giver exit 3 (CLI) hhv. et fejlet Dagster-run.
 For `sec.RBOrganisation` gælder yderligere to grænser, som fanger et udtræk med
@@ -409,15 +488,53 @@ omstrukturering i `codesystem.SORHierarchy` kan også bryde grænsen for
 RB-tildelinger. Brud giver også exit 3, og loadet logges i
 `sec.RBOrganisationLoadLog` uden swap. Et brud stopper også de to
 historiktabeller og DSO-synkroniseringen af `sec.RolleDomaene` og
-`sec.RBOrganisation`. En varig ændring blokerer hver nat, indtil nogen griber
+`sec.RBOrganisation`. I CLI-indlæsningen indlæses `sec.ADGruppe` og
+`sec.ADGruppeMedlem` til sidst, så et brud stopper dem også. En varig ændring
+blokerer hver nat, indtil nogen griber
 ind; efter et midlertidigt ufuldstændigt udtræk går næste nats load igennem.
-Fejlbeskeden nævner hver overskredet grænse og dens miljøvariabel. Er
-udskiftningen forventet (fx en SOR-omstrukturering), så sæt hver nævnt
-`*_MAX_*_RATIO` til `1` og `AD_LOAD_MIN_COUNT_RATIO` lavt, hvis den er nævnt,
-for én kørsel. Alle tre værdier skal ligge over 0 og højst være 1.
-Bemærk: rulles hierarki-udpakningen tilbage, vil den første ikke-udpakkede
-load ligne massiv shrinkage og fejle med exit 3 — sæt da bevidst de grænser,
-fejlbeskeden nævner, for én kørsel.
+Fejlbeskeden nævner hver overskredet grænse og dens miljøvariabel. De tre
+miljøvariabler skal ligge over 0 og højst være 1. CLI'en har ingen godkendelse;
+der sætter man hver nævnt `*_MAX_*_RATIO` til `1` og `AD_LOAD_MIN_COUNT_RATIO`
+lavt, hvis den er nævnt, for én kørsel.
+
+**Godkendelse af en blokeret load:** Er udskiftningen forventet (fx en
+SOR-omstrukturering eller rækker fra en kopi af en anden database), så start en
+ny kørsel af hele `security_daily_job` fra Launchpad med den run config,
+fejlbeskeden nævner. For `sec.RBOrganisation`:
+
+```yaml
+ops:
+  populate_security:
+    config:
+      godkend_load_log_id: 42
+```
+
+For `sec.RolleDomaene`:
+
+```yaml
+ops:
+  populate_security:
+    config:
+      godkend_rolledomaene_raekker: 1500
+```
+
+Kør hele jobbet, ikke kun `populate_security`: assettet alene genbruger et
+gemt AD-udtræk og synkroniserer ikke til DSO. Brug ikke Re-execute, for den
+genbruger den gamle run config.
+
+- `godkend_load_log_id` swapper loadet ind, når id'et er den nyeste række i
+  `sec.RBOrganisationLoadLog`, rækken ikke er swappet ind, og det nye udtræk
+  ikke har færre rækker, flere forsvundne RB-tildelinger eller flere brugere
+  uden RB-tildelinger end den loggede load. Den swappede load gemmer id'et i
+  `GodkendtLoadLogId`. Derefter er id'et ikke længere det nyeste, så
+  godkendelsen gælder én gang.
+- `godkend_rolledomaene_raekker` indlæser `sec.RolleDomaene`, når udtrækket har
+  mindst så mange rækker.
+
+Blokerer begge tabeller, kræver det to godkendte kørsler: `sec.RolleDomaene`
+blokerer først, og `sec.RBOrganisation` får først et `LoadLogId` i den næste
+kørsel. Rulles hierarki-udpakningen tilbage, ligner den første ikke-udpakkede
+load massiv shrinkage og blokerer; godkend den på samme måde.
 
 **Verifikation af hierarki-udpakning (dev/QA):** Så længe AD-grupperne har få
 medlemmer, kan udpakningen verificeres end-to-end med hardcodede
@@ -449,7 +566,7 @@ Se modulernes docstrings for detaljer (miljøvariabler, dublet-regler, exit code
 
 ## Testbrugere (seed-data)
 
-Fire faste testbrugere gør det muligt at teste sikkerhedsviews uden at oprette
+Fem faste testbrugere gør det muligt at teste sikkerhedsviews uden at oprette
 nogen i AD-grupperne. De er defineret i
 `infrastructure/security/security_seed.py` og har samme rolle i alle
 DPA-sikkerhedsdomæner:
@@ -458,6 +575,7 @@ DPA-sikkerhedsdomæner:
 |--------|-------|-------------------|--------------------|
 | `testbruger_ingen_adgang` | `K` | `''` | Ingen |
 | `testbruger_org1` | `K` | `''` | SOR `247991000016009` inkl. underliggende |
+| `testbruger_org2` | `K` | `''` | SOR `8061000016004` inkl. underliggende |
 | `testbruger_population` | `P` | `SLB` | Ingen |
 | `testbruger_U` | `U` | `''` | Ingen |
 
@@ -499,12 +617,9 @@ permanente.
 
 ## Åbne punkter
 
-- Fritekst-maskeringen på `vw_dim.Leverandoervare` og `vw_dim.Fakturalinje` er nu RolleDomaene-baseret
-  (reconciled ind i denne branch): viewsene `CROSS JOIN`'er
-  `sec.HentBrugerRolleDomaene(SUSER_SNAME(), 'DPA_ERP')` og viser fritekst-kolonner
-  kun for `Rolle = 'U'` (ellers `[MASKERET]`). Den gamle `sec.BrugerRoller.Fritekst` /
-  `sec.HentFritekstAdgang_v1`-vej er fjernet. En bruger uden en `DPA_ERP`-rolle i
-  `sec.RolleDomaene` ser ingen rækker i de to views (CROSS JOIN).
+- Basismodellen maskerer ikke ERP-fritekst. DPA_ERP-viewene (`vw_dim.Leverandoervare`,
+  `vw_dim.Fakturalinje`, `vw_dim.Finanskladdelinje`, `vw_dim.Rekvirent`,
+  `vw_dim.Postering`) er fjernet, og maskeringen er datamartens ansvar.
 - `bruger` gemmes som bart sAMAccountName (fx `vah5ep`, uden domænepræfiks).
   `sec.HentBrugerRolleDomaene`/`sec.HentRBOrganisation` stripper selv domænet
   fra `@bruger` (typisk `SUSER_SNAME()` = `DOMAIN\sam`), så opslaget virker

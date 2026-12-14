@@ -70,7 +70,7 @@ def dso_infra_linked_server(
 
     Falls back to MSSQL_SOURCE_STAGING_* when linked-server-specific vars are unset.
 
-    Note: Requires sysadmin privileges on DSO database to create linked servers.
+    Note: Creating the linked server requires sysadmin, or setupadmin and ALTER ANY LOGIN, on DSO.
     """
     linked_server_config = get_linked_server_config()
     staging_host = linked_server_config["host"]
@@ -112,28 +112,6 @@ def dso_infra_linked_server(
                     }
                 )
 
-            # Check that the current user has setupadmin or sysadmin.
-            # sp_addlinkedsrvlogin requires one of these roles (error 15247 if missing).
-            # CAST because IS_SRVROLEMEMBER returns int but some drivers
-            # may struggle with the implicit type.
-            cursor.execute(
-                """
-                SELECT CAST(IS_SRVROLEMEMBER('sysadmin') AS INT),
-                       CAST(IS_SRVROLEMEMBER('setupadmin') AS INT)
-                """
-            )
-            role_row = cursor.fetchone()
-            has_sysadmin = role_row[0] == 1
-            has_setupadmin = role_row[1] == 1
-            if not has_sysadmin and not has_setupadmin:
-                cursor.execute("SELECT SYSTEM_USER")
-                current_user = cursor.fetchone()[0]
-                raise PermissionError(
-                    f"User '{current_user}' lacks the required server role to manage linked servers. "
-                    "Grant setupadmin (minimum) or sysadmin on the DSO SQL Server instance:\n"
-                    f"    ALTER SERVER ROLE [setupadmin] ADD MEMBER [{current_user}];"
-                )
-
             linked_server_name_sql = linked_server_name.replace("'", "''")
             staging_user_sql = staging_user.replace("'", "''")
             staging_password_sql = staging_password.replace("'", "''")
@@ -169,6 +147,35 @@ def dso_infra_linked_server(
                         f"Linked server '{linked_server_name}' already exists, "
                         "verifying configuration..."
                     )
+
+            # sp_addlinkedserver needs ALTER ANY LINKED SERVER (setupadmin), sp_addlinkedsrvlogin also needs ALTER ANY LOGIN.
+            # CAST because IS_SRVROLEMEMBER returns int but some drivers
+            # may struggle with the implicit type.
+            cursor.execute(
+                """
+                SELECT CAST(IS_SRVROLEMEMBER('sysadmin') AS INT),
+                       CAST(IS_SRVROLEMEMBER('setupadmin') AS INT),
+                       CAST(HAS_PERMS_BY_NAME(NULL, NULL, 'ALTER ANY LOGIN') AS INT)
+                """
+            )
+            role_row = cursor.fetchone()
+            has_sysadmin = role_row[0] == 1
+            has_setupadmin = role_row[1] == 1
+            has_alter_any_login = role_row[2] == 1
+            can_manage = has_sysadmin or (has_setupadmin and has_alter_any_login)
+            if (not exists or needs_recreate) and not can_manage:
+                cursor.execute("SELECT SYSTEM_USER")
+                current_user = cursor.fetchone()[0]
+                grants = []
+                if not has_setupadmin:
+                    grants.append(f"ALTER SERVER ROLE [setupadmin] ADD MEMBER [{current_user}];")
+                if not has_alter_any_login:
+                    grants.append(f"GRANT ALTER ANY LOGIN TO [{current_user}];")
+                raise PermissionError(
+                    f"User '{current_user}' cannot manage linked servers: it is not sysadmin "
+                    "and lacks setupadmin or ALTER ANY LOGIN on the DSO SQL Server instance. "
+                    "Run:\n    " + "\n    ".join(grants)
+                )
 
             if exists and needs_recreate:
                 if callable(getattr(conn, "autocommit", None)):
@@ -254,7 +261,7 @@ def dso_infra_linked_server(
                         )
                         raise RuntimeError(
                             f"Cannot configure linked server login mapping "
-                            f"(requires sysadmin or setupadmin on DSO): {e}"
+                            f"(requires sysadmin, or setupadmin and ALTER ANY LOGIN, on DSO): {e}"
                         ) from e
 
                     options = [

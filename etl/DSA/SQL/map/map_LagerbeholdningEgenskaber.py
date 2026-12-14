@@ -14,6 +14,7 @@ import dagster as dg
 from core.dfm_config import RunModeConfig
 from core.dfm_manager import DfmManager
 from core.resources import MSSQLResource
+from utils.sql.write_timestamp import WRITE_TIMESTAMP_UTC
 
 
 @dg.asset(
@@ -48,15 +49,15 @@ def map_LagerbeholdningEgenskaber(
             cursor = conn.cursor()
             try:
                 cursor.execute(
-                    """
+                    f"""
                     INSERT INTO [map].[LagerbeholdningEgenskaber] (
                         clean_code_LagerbeholdningEgenskaber,
                         dw_timestamp_insert, dw_timestamp_update
                     )
                     SELECT
                         source.clean_code_LagerbeholdningEgenskaber,
-                        CAST(SYSDATETIME() AS datetime2(0)),
-                        CAST(SYSDATETIME() AS datetime2(0))
+                        {WRITE_TIMESTAMP_UTC},
+                        {WRITE_TIMESTAMP_UTC}
                     FROM [stg].[dim_LagerbeholdningEgenskaber_ils] source
                     WHERE NOT EXISTS (
                         SELECT 1 FROM [map].[LagerbeholdningEgenskaber] m

@@ -21,15 +21,16 @@ from core.dfm_config import RunModeConfig
 from core.dfm_manager import DfmManager
 from core.resources import MSSQLResource
 from dagster import AssetExecutionContext, AssetKey, MaterializeResult, asset
+from utils.sql.write_timestamp import WRITE_TIMESTAMP_UTC
 
-INSERT_SQL = """
+INSERT_SQL = f"""
 INSERT INTO [map].[Helbredsforloeb] (
     [clean_code_Helbredsforloeb],
     [dw_timestamp_insert]
 )
 SELECT DISTINCT
     src.[clean_code_Helbredsforloeb],
-    CAST(SYSDATETIME() AS datetime2(0))
+    {WRITE_TIMESTAMP_UTC}
 FROM [stg].[pre_Helbredsforloeb] src
 WHERE src.[clean_code_Helbredsforloeb] IS NOT NULL
   AND src.[clean_code_Helbredsforloeb] <> ''

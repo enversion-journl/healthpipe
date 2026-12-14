@@ -13,6 +13,8 @@ pattern for all three codesystem table types (concept, properties, hierarchy).
 
 from collections.abc import Iterable
 
+from utils.sql.write_timestamp import WRITE_TIMESTAMP_UTC
+
 # Canonical PascalCase prefix per codesystem (acronyms stay UPPER, words Title-cased).
 CODESYSTEM_PASCAL = {
     "sks": "SKS",
@@ -56,7 +58,7 @@ def touch_concepts(cursor, codesystem_name: str, codes: list[str]) -> None:
         placeholders = ", ".join(["?"] * len(chunk))
         cursor.execute(
             f"UPDATE [codesystem].[{table}] "
-            f"SET [dw_timestamp_update] = CAST(SYSDATETIME() AS datetime2(0)) "
+            f"SET [dw_timestamp_update] = {WRITE_TIMESTAMP_UTC} "
             f"WHERE [code] IN ({placeholders})",
             chunk,
         )
@@ -250,12 +252,12 @@ def merge_codesystem_tables(
         WHEN MATCHED{concept_change_guard} THEN
             UPDATE SET
                 target.[display] = source.[display],
-                target.[dw_timestamp_update] = CAST(SYSDATETIME() AS datetime2(0))
+                target.[dw_timestamp_update] = {WRITE_TIMESTAMP_UTC}
         WHEN NOT MATCHED BY TARGET THEN
             INSERT ([code], [display], [dw_timestamp_insert], [dw_timestamp_update])
             VALUES (source.[code], source.[display],
-                    CAST(SYSDATETIME() AS datetime2(0)),
-                    CAST(SYSDATETIME() AS datetime2(0)))
+                    {WRITE_TIMESTAMP_UTC},
+                    {WRITE_TIMESTAMP_UTC})
         {delete_clause}
         OUTPUT $action, ISNULL(inserted.[code], deleted.[code]) INTO @_actions([action], [code]);
     """
@@ -304,20 +306,20 @@ def merge_codesystem_tables(
         ON target.[code] = source.[code]
            AND target.[property_code] = source.[property_code]
            AND ISNULL(target.[value], N'') = ISNULL(source.[value], N'')"""
-        properties_update = """
+        properties_update = f"""
             UPDATE SET
                 target.[type] = source.[type],
-                target.[dw_timestamp_update] = CAST(SYSDATETIME() AS datetime2(0))"""
+                target.[dw_timestamp_update] = {WRITE_TIMESTAMP_UTC}"""
         properties_change_guard = f" AND ({_null_safe_diff('type')})"
     else:
         properties_on = """
         ON target.[code] = source.[code]
            AND target.[property_code] = source.[property_code]"""
-        properties_update = """
+        properties_update = f"""
             UPDATE SET
                 target.[value] = source.[value],
                 target.[type] = source.[type],
-                target.[dw_timestamp_update] = CAST(SYSDATETIME() AS datetime2(0))"""
+                target.[dw_timestamp_update] = {WRITE_TIMESTAMP_UTC}"""
         properties_change_guard = f" AND ({_null_safe_diff('value')} OR {_null_safe_diff('type')})"
     if not update_only_on_change:
         properties_change_guard = ""
@@ -332,8 +334,8 @@ def merge_codesystem_tables(
             INSERT ([code], [property_code], [value], [type],
                     [dw_timestamp_insert], [dw_timestamp_update])
             VALUES (source.[code], source.[property_code], source.[value], source.[type],
-                    CAST(SYSDATETIME() AS datetime2(0)),
-                    CAST(SYSDATETIME() AS datetime2(0)))
+                    {WRITE_TIMESTAMP_UTC},
+                    {WRITE_TIMESTAMP_UTC})
         {delete_clause_props}
         OUTPUT $action, ISNULL(inserted.[code], deleted.[code]) INTO @_actions([action], [code]);
     """
@@ -380,9 +382,9 @@ def merge_codesystem_tables(
     # instead of bumping timestamps on every edge.
     hierarchy_matched_clause = ""
     if not update_only_on_change:
-        hierarchy_matched_clause = """WHEN MATCHED THEN
+        hierarchy_matched_clause = f"""WHEN MATCHED THEN
             UPDATE SET
-                target.[dw_timestamp_update] = CAST(SYSDATETIME() AS datetime2(0))
+                target.[dw_timestamp_update] = {WRITE_TIMESTAMP_UTC}
         """
 
     hierarchy_merge = f"""
@@ -394,8 +396,8 @@ def merge_codesystem_tables(
             INSERT ([parent_code], [child_code],
                     [dw_timestamp_insert], [dw_timestamp_update])
             VALUES (source.[parent_code], source.[child_code],
-                    CAST(SYSDATETIME() AS datetime2(0)),
-                    CAST(SYSDATETIME() AS datetime2(0)))
+                    {WRITE_TIMESTAMP_UTC},
+                    {WRITE_TIMESTAMP_UTC})
         {delete_clause_hier}
         OUTPUT $action, ISNULL(inserted.[child_code], deleted.[child_code])
             INTO @_actions([action], [code]);

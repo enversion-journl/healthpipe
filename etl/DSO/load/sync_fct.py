@@ -124,6 +124,7 @@ def dso_sync_fct_fakturalinje(
         "dso_sync_dim_kontoplan",
         "dso_sync_dim_postering",
         "dso_sync_dim_finanskladdelinje",
+        "dso_sync_dim_okosted",
     ],
     tags={"domain": "erp", "layer": "dso_sync", "type": "fact"},
     description="Sync fct.Postering from staging to DSO database",
@@ -147,6 +148,7 @@ def dso_sync_fct_postering(
         "dso_sync_dim_finanskladdelinje",
         "dso_sync_dim_finanskladde",
         "dso_sync_dim_kontoplan",
+        "dso_sync_dim_okosted",
     ],
     tags={"domain": "erp", "layer": "dso_sync", "type": "fact"},
     description="Sync fct.Finanskladdelinje from staging to DSO database",
@@ -173,6 +175,7 @@ def dso_sync_fct_finanskladdelinje(
         "fct_Budget",
         "dso_sync_dim_budget_egenskaber",
         "dso_sync_dim_kontoplan",
+        "dso_sync_dim_okosted",
     ],
     tags={"domain": "erp", "layer": "dso_sync", "type": "fact"},
     description="Sync fct.Budget from staging to DSO database",
@@ -197,6 +200,8 @@ def dso_sync_fct_budget(
         "dso_sync_dim_lager",
         "dso_sync_dim_rekvirent",
         "dso_sync_dim_leverandoervare",
+        "dso_sync_dim_ilsbruger",
+        "dso_sync_dim_ilsleverandoer",
     ],
     tags={
         "domain": "erp",
@@ -228,6 +233,7 @@ def dso_sync_fct_vareudlevering(
         "dso_sync_dim_ordre",
         "dso_sync_dim_lager",
         "dso_sync_dim_ilsleverandoer",
+        "dso_sync_dim_ilsbruger",
     ],
     tags={"domain": "erp", "layer": "dso_sync", "type": "fact"},
     description="Sync fct.Ordre from staging to DSO database",
@@ -243,6 +249,89 @@ def dso_sync_fct_ordre(
 
 
 @dg.asset(
+    name="dso_sync_fct_ordrelinje",
+    group_name="erp_dso_sync",
+    compute_kind="mssql",
+    deps=[
+        "fct_Ordrelinje",
+        "dso_sync_dim_ordre",
+        "dso_sync_dim_ilsvare",
+        "dso_sync_dim_lager",
+        "dso_sync_dim_rekvirent",
+        "dso_sync_dim_leverandoervare",
+        "dso_sync_dim_aftale",
+        "dso_sync_dim_ilsleverandoer",
+        "dso_sync_dim_ilsbruger",
+    ],
+    tags={"domain": "erp", "layer": "dso_sync", "type": "fact"},
+    description="Sync fct.Ordrelinje from staging to DSO database",
+)
+def dso_sync_fct_ordrelinje(
+    context: dg.AssetExecutionContext,
+    mssql_target_dso: MSSQLResource,
+    mssql_source_staging: MSSQLResource,
+) -> dg.MaterializeResult:
+    return _materialize_sync_result(
+        context, mssql_target_dso, mssql_source_staging, "fct_Ordrelinje", ERP_FCT_CONFIGS
+    )
+
+
+@dg.asset(
+    name="dso_sync_fct_indkoeb",
+    group_name="erp_dso_sync",
+    compute_kind="mssql",
+    deps=[
+        "fct_Indkoeb",
+        "dso_sync_dim_ilsvare",
+        "dso_sync_dim_lager",
+        "dso_sync_dim_rekvirent",
+        "dso_sync_dim_ilsleverandoer",
+        "dso_sync_dim_aftale",
+        "dso_sync_dim_ordre",
+        "dso_sync_dim_ilsbruger",
+    ],
+    tags={"domain": "erp", "layer": "dso_sync", "type": "fact"},
+    description="Sync fct.Indkoeb from staging to DSO database",
+)
+def dso_sync_fct_indkoeb(
+    context: dg.AssetExecutionContext,
+    mssql_target_dso: MSSQLResource,
+    mssql_source_staging: MSSQLResource,
+) -> dg.MaterializeResult:
+    return _materialize_sync_result(
+        context, mssql_target_dso, mssql_source_staging, "fct_Indkoeb", ERP_FCT_CONFIGS
+    )
+
+
+@dg.asset(
+    name="dso_sync_fct_varemodtagelse",
+    group_name="erp_dso_sync",
+    compute_kind="mssql",
+    deps=[
+        "fct_Varemodtagelse",
+        "dso_sync_dim_varemodtagelse",
+        "dso_sync_fct_ordrelinje",
+        "dso_sync_dim_lager",
+        "dso_sync_dim_ordre",
+        "dso_sync_dim_ilsleverandoer",
+        "dso_sync_dim_ilsvare",
+        "dso_sync_dim_leverandoervare",
+        "dso_sync_dim_ilsbruger",
+    ],
+    tags={"domain": "erp", "layer": "dso_sync", "type": "fact"},
+    description="Sync fct.Varemodtagelse from staging to DSO database",
+)
+def dso_sync_fct_varemodtagelse(
+    context: dg.AssetExecutionContext,
+    mssql_target_dso: MSSQLResource,
+    mssql_source_staging: MSSQLResource,
+) -> dg.MaterializeResult:
+    return _materialize_sync_result(
+        context, mssql_target_dso, mssql_source_staging, "fct_Varemodtagelse", ERP_FCT_CONFIGS
+    )
+
+
+@dg.asset(
     name="dso_sync_fct_AftaleVarePris",
     group_name="erp_dso_sync",
     compute_kind="mssql",
@@ -251,7 +340,7 @@ def dso_sync_fct_ordre(
         "dso_sync_dim_aftale",
         "dso_sync_dim_leverandoervare",
         "dso_sync_dim_ilsvare",
-        "dso_sync_dim_kreditor",
+        "dso_sync_dim_ilsleverandoer",
     ],
     tags={"domain": "erp", "layer": "dso_sync", "type": "fact"},
     description="Sync fct.AftaleVarePris from staging to DSO database",
@@ -321,6 +410,9 @@ all_dso_sync_fct_assets = [
     dso_sync_fct_finanskladdelinje,
     dso_sync_fct_budget,
     dso_sync_fct_ordre,
+    dso_sync_fct_ordrelinje,
+    dso_sync_fct_indkoeb,
+    dso_sync_fct_varemodtagelse,
     dso_sync_fct_vareudlevering,
     dso_sync_fct_AftaleVarePris,
     dso_sync_fct_Lagerbeholdning,

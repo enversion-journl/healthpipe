@@ -7,13 +7,20 @@
 """Builder tests; EPJ alone gives the EPJ transform's resource byte for byte, except meta."""
 
 from contextlib import contextmanager
+from datetime import datetime
 from types import SimpleNamespace
 from unittest.mock import MagicMock
 
 import dagster as dg
 import pytest
 from core.dfm_config import RunModeConfig
-from DSA.FHIR.Patient.patient_builder import assemble, build, contributions_from_ifdb
+from DSA.FHIR.Patient.patient_builder import (
+    MunicipalityPeriod,
+    assemble,
+    build,
+    build_with_periods,
+    contributions_from_ifdb,
+)
 from DSA.FHIR.Patient.patient_ifdb_contribution import _transform_patient_rows_to_fhir
 from DSA.FHIR.Patient.patient_ownership import (
     PATIENT_OWNERSHIP,
@@ -303,13 +310,32 @@ def test_protected_person_is_written_without_name_and_address():
     patient = build([_registerbidrag(beskyttet=True)])
 
     tekst = patient.json(exclude_none=True)
-    for hemmeligt in ("Registersen", "Registervej", "5000", "Odense", "uuid-", "2015", "0621"):
+    for hemmeligt in (
+        "Registersen",
+        "Registervej",
+        "5000",
+        "Odense",
+        "uuid-",
+        "2015",
+        "0621",
+        "0461",
+    ):
         assert hemmeligt not in tekst, hemmeligt
     assert [(n.given, n.family, n.text) for n in patient.name] == [
         (None, NAME_PROTECTED_TEXT, NAME_PROTECTED_TEXT)
     ]
     assert [(a.line, a.period) for a in patient.address] == [([ADDRESS_PROTECTED_TEXT], None)]
-    assert _bopaelskommune(patient) == "0461"
+    assert _bopaelskommune(patient) is None
+
+
+def test_protected_persons_municipality_per_period_is_returned_beside_the_resource():
+    bygget = build_with_periods([_registerbidrag(beskyttet=True)])
+
+    assert bygget.protected_periods == (
+        MunicipalityPeriod(datetime(2001, 1, 1), "0621"),
+        MunicipalityPeriod(datetime(2015, 3, 1), "0461"),
+    )
+    assert build_with_periods([_registerbidrag(beskyttet=False)]).protected_periods is None
 
 
 def test_unprotected_person_keeps_name_and_addresses():
@@ -329,9 +355,20 @@ def test_person_without_current_address_has_no_municipality_of_residence():
 @pytest.mark.parametrize(
     ("kommunekode", "forventet"), [("461", "0461"), ("0461", "0461"), (None, None)]
 )
-def test_epj_municipality_code_becomes_four_digit_municipality_of_residence(kommunekode, forventet):
+def test_epj_municipality_code_is_four_digits_on_the_address_and_as_residence(
+    kommunekode, forventet
+):
     bidrag = contributions_from_ifdb([_epj_raekke(address_municipality=kommunekode)], MagicMock())
-    assert _bopaelskommune(build(bidrag)) == forventet
+    patient = build(bidrag)
+    # fhir.Patient_Address reads the municipality from this extension only.
+    adressekommuner = [
+        e.valueCodeableConcept.coding[0].code
+        for a in patient.address or []
+        for e in a.extension or []
+        if e.url == EXTENSION_DK_MUNICIPALITY_CODES
+    ]
+    assert adressekommuner == ([forventet] if forventet else [])
+    assert _bopaelskommune(patient) == forventet
 
 
 def test_epj_alone_with_protection_is_masked():
@@ -340,7 +377,7 @@ def test_epj_alone_with_protection_is_masked():
     tekst = patient.json(exclude_none=True)
     for hemmeligt in ("Testesen", "Test Person", "Testvej", "5000", "Odense"):
         assert hemmeligt not in tekst, hemmeligt
-    assert _bopaelskommune(patient) == "0461"
+    assert _bopaelskommune(patient) is None
 
 
 def test_a_yes_to_protection_wins_over_the_registers_no():
@@ -353,7 +390,7 @@ def test_a_yes_to_protection_wins_over_the_registers_no():
         assert hemmeligt not in tekst, hemmeligt
     flag = [e.valueBoolean for e in patient.extension if e.url == EXTENSION_ADDRESS_PROTECTION]
     assert flag == [True]
-    assert _bopaelskommune(patient) == "0461"
+    assert _bopaelskommune(patient) is None
 
 
 def test_the_registers_yes_stands_even_if_epj_says_no():
@@ -417,6 +454,7 @@ def test_the_assets_identity_is_unchanged():
     assert {d.asset_key.to_user_string() for d in spec.deps} == {
         "arc_patient_ifdb",
         "ref_patient_identity",
+        "ref_KommuneToPopulationsansvar",
     }
 
 
@@ -493,7 +531,7 @@ def test_the_asset_writes_the_builders_provenance(monkeypatch):
 
     sendt: list[Patient] = []
 
-    def _fang(context, fhir_database, patients, *, source_name):
+    def _fang(context, fhir_database, patients, *, source_name, **_):
         sendt.extend(patients)
         return patients
 

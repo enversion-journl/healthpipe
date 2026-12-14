@@ -8,7 +8,7 @@ dso_lineage:
   Type: dimension
   TableName: dim.Okosted
   Domain: [Shared]
-  Description: "Omkostningssted (cost centre) hierarki fra SydAX — selvrefererende forælder-barn"
+  Description: "Omkostningssted (cost centre) hierarki fra SydAX — selvrefererende forælder-barn, udfoldet i kode_niveau/navn_niveau"
   Grain: "Én række pr. (nummer, niveau)-knude"
 
   SourceSystems:
@@ -18,10 +18,50 @@ dso_lineage:
     dw_ek_Okosted:         { Type: PK, DataType: INT }
     code_okosted:            { DataType: VARCHAR(120), Source: [sydax.SydAX_OmkostningsstedHierarki.nummer1..nummer20], Description: "Sammensat knudekode <nummer>_NIVEAU_<niveau>; det rå nummer alene står i kolonnen nummer" }
     nummer:                 { DataType: VARCHAR(100), Source: [sydax.SydAX_OmkostningsstedHierarki.nummer1..nummer20], Description: "Rå SydAX-nummer for omkostningsstedet på dette niveau (uden NIVEAU-suffiks)" }
-    name:                   { DataType: NVARCHAR(500), Source: [sydax.SydAX_OmkostningsstedHierarki.Omkostningsstedtekst] }
+    name:                   { DataType: NVARCHAR(500), Source: [sydax.SydAX_OmkostningsstedHierarki.tekst1..tekst20, sydax.SydAX_OmkostningsstedHierarki.nummer1..nummer20], Expr: "tekstN for knudens niveau; nummerN hvis tekstN er tom" }
     level:                  { DataType: INT, Description: "Hierarkidybde (root=1, op til 20 niveauer jf. nummer1..nummer20 i kildehierarkiet)" }
     dw_ek_Okosted_parent:  { Type: FK, DataType: INT, FK-Target: dim.Okosted, Source: [sydax.SydAX_OmkostningsstedHierarki.ParentCode] }
     parent_code:             { DataType: VARCHAR(120), Description: "Forældrekode i Okosted-hierarki" }
     active:                 { DataType: BIT, Source: [sydax.SydAX_OmkostningsstedHierarki.Aktiv] }
-    dw_timestamp_insert:    { Type: Audit, DataType: DATETIME2(0), Expr: "SYSDATETIME() ved første INSERT" }
-    dw_timestamp_update:    { Type: Audit, DataType: DATETIME2(0), Expr: "SYSDATETIME() ved UPDATE (NULL indtil første opdatering)" }
+    dw_timestamp_insert:    { Type: Audit, DataType: DATETIME2(0), Expr: "SYSUTCDATETIME() (UTC) ved første INSERT" }
+    dw_timestamp_update:    { Type: Audit, DataType: DATETIME2(0), Expr: "SYSUTCDATETIME() (UTC) ved UPDATE" }
+    kode_niveau1:         { DataType: VARCHAR(100), Source: [sydax.SydAX_OmkostningsstedHierarki.nummer1], Description: "SydAX-nummer for omkostningsstedet på hierarkiniveau 1, roden i den opløste kæde (normalt nummer1). En knude med hul i kildestien (tomt niveau over sig) er sin egen rod, og dens dybere niveauer rykker op" }
+    navn_niveau1:         { DataType: NVARCHAR(500), Source: [sydax.SydAX_OmkostningsstedHierarki.tekst1, sydax.SydAX_OmkostningsstedHierarki.nummer1], Expr: "tekst1; nummer1 hvis tekst1 er tom", Description: "Navn på hierarkiniveau 1, roden i den opløste kæde (normalt niveau 1 i kilden). En knude med hul i kildestien er sin egen rod" }
+    kode_niveau2:         { DataType: VARCHAR(100), Source: [sydax.SydAX_OmkostningsstedHierarki.nummer2], Description: "SydAX-nummer for omkostningsstedet på hierarkiniveau 2 i den opløste kæde" }
+    navn_niveau2:         { DataType: NVARCHAR(500), Source: [sydax.SydAX_OmkostningsstedHierarki.tekst2, sydax.SydAX_OmkostningsstedHierarki.nummer2], Expr: "tekst2; nummer2 hvis tekst2 er tom", Description: "Navn på hierarkiniveau 2 i den opløste kæde" }
+    kode_niveau3:         { DataType: VARCHAR(100), Source: [sydax.SydAX_OmkostningsstedHierarki.nummer3], Description: "SydAX-nummer for omkostningsstedet på hierarkiniveau 3 i den opløste kæde" }
+    navn_niveau3:         { DataType: NVARCHAR(500), Source: [sydax.SydAX_OmkostningsstedHierarki.tekst3, sydax.SydAX_OmkostningsstedHierarki.nummer3], Expr: "tekst3; nummer3 hvis tekst3 er tom", Description: "Navn på hierarkiniveau 3 i den opløste kæde" }
+    kode_niveau4:         { DataType: VARCHAR(100), Source: [sydax.SydAX_OmkostningsstedHierarki.nummer4], Description: "SydAX-nummer for omkostningsstedet på hierarkiniveau 4 i den opløste kæde" }
+    navn_niveau4:         { DataType: NVARCHAR(500), Source: [sydax.SydAX_OmkostningsstedHierarki.tekst4, sydax.SydAX_OmkostningsstedHierarki.nummer4], Expr: "tekst4; nummer4 hvis tekst4 er tom", Description: "Navn på hierarkiniveau 4 i den opløste kæde" }
+    kode_niveau5:         { DataType: VARCHAR(100), Source: [sydax.SydAX_OmkostningsstedHierarki.nummer5], Description: "SydAX-nummer for omkostningsstedet på hierarkiniveau 5 i den opløste kæde" }
+    navn_niveau5:         { DataType: NVARCHAR(500), Source: [sydax.SydAX_OmkostningsstedHierarki.tekst5, sydax.SydAX_OmkostningsstedHierarki.nummer5], Expr: "tekst5; nummer5 hvis tekst5 er tom", Description: "Navn på hierarkiniveau 5 i den opløste kæde" }
+    kode_niveau6:         { DataType: VARCHAR(100), Source: [sydax.SydAX_OmkostningsstedHierarki.nummer6], Description: "SydAX-nummer for omkostningsstedet på hierarkiniveau 6 i den opløste kæde" }
+    navn_niveau6:         { DataType: NVARCHAR(500), Source: [sydax.SydAX_OmkostningsstedHierarki.tekst6, sydax.SydAX_OmkostningsstedHierarki.nummer6], Expr: "tekst6; nummer6 hvis tekst6 er tom", Description: "Navn på hierarkiniveau 6 i den opløste kæde" }
+    kode_niveau7:         { DataType: VARCHAR(100), Source: [sydax.SydAX_OmkostningsstedHierarki.nummer7], Description: "SydAX-nummer for omkostningsstedet på hierarkiniveau 7 i den opløste kæde" }
+    navn_niveau7:         { DataType: NVARCHAR(500), Source: [sydax.SydAX_OmkostningsstedHierarki.tekst7, sydax.SydAX_OmkostningsstedHierarki.nummer7], Expr: "tekst7; nummer7 hvis tekst7 er tom", Description: "Navn på hierarkiniveau 7 i den opløste kæde" }
+    kode_niveau8:         { DataType: VARCHAR(100), Source: [sydax.SydAX_OmkostningsstedHierarki.nummer8], Description: "SydAX-nummer for omkostningsstedet på hierarkiniveau 8 i den opløste kæde" }
+    navn_niveau8:         { DataType: NVARCHAR(500), Source: [sydax.SydAX_OmkostningsstedHierarki.tekst8, sydax.SydAX_OmkostningsstedHierarki.nummer8], Expr: "tekst8; nummer8 hvis tekst8 er tom", Description: "Navn på hierarkiniveau 8 i den opløste kæde" }
+    kode_niveau9:         { DataType: VARCHAR(100), Source: [sydax.SydAX_OmkostningsstedHierarki.nummer9], Description: "SydAX-nummer for omkostningsstedet på hierarkiniveau 9 i den opløste kæde" }
+    navn_niveau9:         { DataType: NVARCHAR(500), Source: [sydax.SydAX_OmkostningsstedHierarki.tekst9, sydax.SydAX_OmkostningsstedHierarki.nummer9], Expr: "tekst9; nummer9 hvis tekst9 er tom", Description: "Navn på hierarkiniveau 9 i den opløste kæde" }
+    kode_niveau10:        { DataType: VARCHAR(100), Source: [sydax.SydAX_OmkostningsstedHierarki.nummer10], Description: "SydAX-nummer for omkostningsstedet på hierarkiniveau 10 i den opløste kæde" }
+    navn_niveau10:        { DataType: NVARCHAR(500), Source: [sydax.SydAX_OmkostningsstedHierarki.tekst10, sydax.SydAX_OmkostningsstedHierarki.nummer10], Expr: "tekst10; nummer10 hvis tekst10 er tom", Description: "Navn på hierarkiniveau 10 i den opløste kæde" }
+    kode_niveau11:        { DataType: VARCHAR(100), Source: [sydax.SydAX_OmkostningsstedHierarki.nummer11], Description: "SydAX-nummer for omkostningsstedet på hierarkiniveau 11 i den opløste kæde" }
+    navn_niveau11:        { DataType: NVARCHAR(500), Source: [sydax.SydAX_OmkostningsstedHierarki.tekst11, sydax.SydAX_OmkostningsstedHierarki.nummer11], Expr: "tekst11; nummer11 hvis tekst11 er tom", Description: "Navn på hierarkiniveau 11 i den opløste kæde" }
+    kode_niveau12:        { DataType: VARCHAR(100), Source: [sydax.SydAX_OmkostningsstedHierarki.nummer12], Description: "SydAX-nummer for omkostningsstedet på hierarkiniveau 12 i den opløste kæde" }
+    navn_niveau12:        { DataType: NVARCHAR(500), Source: [sydax.SydAX_OmkostningsstedHierarki.tekst12, sydax.SydAX_OmkostningsstedHierarki.nummer12], Expr: "tekst12; nummer12 hvis tekst12 er tom", Description: "Navn på hierarkiniveau 12 i den opløste kæde" }
+    kode_niveau13:        { DataType: VARCHAR(100), Source: [sydax.SydAX_OmkostningsstedHierarki.nummer13], Description: "SydAX-nummer for omkostningsstedet på hierarkiniveau 13 i den opløste kæde" }
+    navn_niveau13:        { DataType: NVARCHAR(500), Source: [sydax.SydAX_OmkostningsstedHierarki.tekst13, sydax.SydAX_OmkostningsstedHierarki.nummer13], Expr: "tekst13; nummer13 hvis tekst13 er tom", Description: "Navn på hierarkiniveau 13 i den opløste kæde" }
+    kode_niveau14:        { DataType: VARCHAR(100), Source: [sydax.SydAX_OmkostningsstedHierarki.nummer14], Description: "SydAX-nummer for omkostningsstedet på hierarkiniveau 14 i den opløste kæde" }
+    navn_niveau14:        { DataType: NVARCHAR(500), Source: [sydax.SydAX_OmkostningsstedHierarki.tekst14, sydax.SydAX_OmkostningsstedHierarki.nummer14], Expr: "tekst14; nummer14 hvis tekst14 er tom", Description: "Navn på hierarkiniveau 14 i den opløste kæde" }
+    kode_niveau15:        { DataType: VARCHAR(100), Source: [sydax.SydAX_OmkostningsstedHierarki.nummer15], Description: "SydAX-nummer for omkostningsstedet på hierarkiniveau 15 i den opløste kæde" }
+    navn_niveau15:        { DataType: NVARCHAR(500), Source: [sydax.SydAX_OmkostningsstedHierarki.tekst15, sydax.SydAX_OmkostningsstedHierarki.nummer15], Expr: "tekst15; nummer15 hvis tekst15 er tom", Description: "Navn på hierarkiniveau 15 i den opløste kæde" }
+    kode_niveau16:        { DataType: VARCHAR(100), Source: [sydax.SydAX_OmkostningsstedHierarki.nummer16], Description: "SydAX-nummer for omkostningsstedet på hierarkiniveau 16 i den opløste kæde" }
+    navn_niveau16:        { DataType: NVARCHAR(500), Source: [sydax.SydAX_OmkostningsstedHierarki.tekst16, sydax.SydAX_OmkostningsstedHierarki.nummer16], Expr: "tekst16; nummer16 hvis tekst16 er tom", Description: "Navn på hierarkiniveau 16 i den opløste kæde" }
+    kode_niveau17:        { DataType: VARCHAR(100), Source: [sydax.SydAX_OmkostningsstedHierarki.nummer17], Description: "SydAX-nummer for omkostningsstedet på hierarkiniveau 17 i den opløste kæde" }
+    navn_niveau17:        { DataType: NVARCHAR(500), Source: [sydax.SydAX_OmkostningsstedHierarki.tekst17, sydax.SydAX_OmkostningsstedHierarki.nummer17], Expr: "tekst17; nummer17 hvis tekst17 er tom", Description: "Navn på hierarkiniveau 17 i den opløste kæde" }
+    kode_niveau18:        { DataType: VARCHAR(100), Source: [sydax.SydAX_OmkostningsstedHierarki.nummer18], Description: "SydAX-nummer for omkostningsstedet på hierarkiniveau 18 i den opløste kæde" }
+    navn_niveau18:        { DataType: NVARCHAR(500), Source: [sydax.SydAX_OmkostningsstedHierarki.tekst18, sydax.SydAX_OmkostningsstedHierarki.nummer18], Expr: "tekst18; nummer18 hvis tekst18 er tom", Description: "Navn på hierarkiniveau 18 i den opløste kæde" }
+    kode_niveau19:        { DataType: VARCHAR(100), Source: [sydax.SydAX_OmkostningsstedHierarki.nummer19], Description: "SydAX-nummer for omkostningsstedet på hierarkiniveau 19 i den opløste kæde" }
+    navn_niveau19:        { DataType: NVARCHAR(500), Source: [sydax.SydAX_OmkostningsstedHierarki.tekst19, sydax.SydAX_OmkostningsstedHierarki.nummer19], Expr: "tekst19; nummer19 hvis tekst19 er tom", Description: "Navn på hierarkiniveau 19 i den opløste kæde" }
+    kode_niveau20:        { DataType: VARCHAR(100), Source: [sydax.SydAX_OmkostningsstedHierarki.nummer20], Description: "SydAX-nummer for omkostningsstedet på hierarkiniveau 20 i den opløste kæde" }
+    navn_niveau20:        { DataType: NVARCHAR(500), Source: [sydax.SydAX_OmkostningsstedHierarki.tekst20, sydax.SydAX_OmkostningsstedHierarki.nummer20], Expr: "tekst20; nummer20 hvis tekst20 er tom", Description: "Navn på hierarkiniveau 20 i den opløste kæde" }

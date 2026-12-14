@@ -20,7 +20,7 @@ Root .env — copy this file: `cp .env.template .env`
 
 This file is injected into the devcontainer / fhir-server containers via `env_file: ../.env` in .devcontainer/docker-compose.yml. It supplies the APPLICATION connection variables (the Dagster pipelines read these).
 
-NOTE: this file does NOT feed `${VAR:-default}` interpolation in docker-compose.yml. Compose interpolates from `.devcontainer/.env` (the devcontainer's project dir) or the shell. The DB containers therefore run on the docker-compose defaults unless you override them in `.devcontainer/.env` (see `.devcontainer/.env.template`). The values below mirror those defaults so `cp .env.template .env` yields a coherent stack (aside from AIDBOX_LICENSE).
+NOTE: this file does NOT feed `${VAR:-default}` interpolation in docker-compose.yml. Compose interpolates from `.devcontainer/.env` (the devcontainer's project dir) or the shell. The DB containers therefore run on the docker-compose defaults unless you override them in `.devcontainer/.env` (see `.devcontainer/.env.template`). The values below mirror those defaults so `cp .env.template .env` yields a coherent stack.
 
 | Variable | Default | Description |
 |---|---|---|
@@ -49,6 +49,7 @@ NOTE: this file does NOT feed `${VAR:-default}` interpolation in docker-compose.
 
 | Variable | Default | Description |
 |---|---|---|
+| `MSSQL_TRUST_SERVER_CERTIFICATE` | `yes` | SQL Server connections via mssql-python. yes: trust any server certificate. no: validate it. |
 | `MSSQL_SOURCE_STAGING_HOST` | `mssql` | Staging Database (DSI/DSA Layer) |
 | `MSSQL_SOURCE_STAGING_PORT` | `1433` | Staging Database (DSI/DSA Layer) |
 | `MSSQL_SOURCE_STAGING_DB` | `staging` | Staging Database (DSI/DSA Layer) |
@@ -131,6 +132,8 @@ NOTE: this file does NOT feed `${VAR:-default}` interpolation in docker-compose.
 | `LDAP_PASSWORD` | empty | Active Directory (LDAPS), read by the AD security load |
 | `LDAP_USE_SSL` | `true` | Active Directory (LDAPS), read by the AD security load |
 | `LDAP_AUTH` | `NTLM` | Active Directory (LDAPS), read by the AD security load |
+| `LDAP_TLS_VALIDATE` | `false` | true: validate the LDAP server certificate against LDAP_TLS_CA_FILE (PEM) or the system CAs. |
+| `LDAP_TLS_CA_FILE` | empty | true: validate the LDAP server certificate against LDAP_TLS_CA_FILE (PEM) or the system CAs. |
 | `IFDB_PROD_ORACLE_SERVER` | `oracle` | IFDB Database |
 | `IFDB_PROD_ORACLE_DATABASE` | `ORACLE_DB` | IFDB Database (SID) |
 | `IFDB_PROD_ORACLE_USERNAME` | `myuser` | IFDB Database |
@@ -139,7 +142,7 @@ NOTE: this file does NOT feed `${VAR:-default}` interpolation in docker-compose.
 | `IFDB_PROD_ORACLE_SCHEMA` | `IFDB` | IFDB Database |
 | `USE_REAL_DB_FOR_TESTS` | `true` | true: the tests connect to the devcontainer databases. false: the tests use mocks. |
 | `USE_FHIR_API` | `true` | true: the FHIR client appends /fhir to FHIR_SERVER_URL. |
-| `AIDBOX_LICENSE` | empty | Aidbox license JWT for the local FHIR server (fhir-server / aidboxone container). Optional: the FHIR server runs in dev mode (AIDBOX_DEV_MODE) without a license. Set it only if your Aidbox build/features require one; obtain it from the Aidbox portal. Injected into the container via env_file (../.env) in .devcontainer/docker-compose.yml — never hardcode it there. |
+| `AIDBOX_LICENSE` | not set | Aidbox license JWT for the local FHIR server (fhir-server / aidboxone container). Optional. Keep the variable unset (this line commented out): on the first visit to the Aidbox UI, Aidbox asks for a login to the Aidbox portal and creates a free Dev license. An empty value (AIDBOX_LICENSE=) stops aidboxone:2508 with "License is invalid". Injected into the container via env_file (../.env) in .devcontainer/docker-compose.yml — never hardcode it there. |
 | `FHIR_SERVER_URL` | `http://fhir-server:8888` | FHIR server and the client that the pipelines use to write FHIR resources. |
 | `FHIR_CLIENT_USERNAME` | `root` | FHIR server and the client that the pipelines use to write FHIR resources. |
 | `FHIR_CLIENT_PASSWORD` | set a value | FHIR server and the client that the pipelines use to write FHIR resources. |
@@ -154,17 +157,6 @@ NOTE: this file does NOT feed `${VAR:-default}` interpolation in docker-compose.
 | `DAGSTER_POSTGRES_HOST` | `postgres` | Dagster configuration |
 | `DAGSTER_POSTGRES_PORT` | `5432` | Dagster configuration |
 | `DAGSTER_BETA_WARNINGS` | `0` | Dagster configuration |
-
-## Deployment mode. Leave these unset on a developer machine.
-
-Set them per code location in the deployment, not in a shared .env. A line in .env, also an empty one (VAR=), replaces the deployment value.
-
-| Variable | Default | Description |
-|---|---|---|
-| `DAGSTER_CODE_LOCATION_NAME` | not set (example: `production`) | Name of a long-lived code location. Default: unset. development, production or prod: most schedules and sensors start as RUNNING. Other value or unset: they start as STOPPED. When the staging database is not reachable, the DSO sync of a table: - fails, if this variable has a value. - returns local_dev_skip, if this variable is unset and the DSO table has rows. |
-| `DAGSTER_BRANCH_POSTFIX` | not set (example: `main-<image-tag>`) | Deployment identity of the code location. Default: unset. feature-<name>: each asset, job, schedule and check key gets the suffix _feature_<name> (lower case, other characters become _). Use it for a branch deployment. release-<image-tag> (QA) or main-<image-tag> (production): most schedules and sensors start as RUNNING. Each schedule waits until full_infrastructure_setup succeeds once for the release (release_infrastructure_sensor starts that run). Other value or unset: no suffix and no release gate. |
-| `DAGSTER_ENVIRONMENT` | not set (example: `production`) | Environment name. Default: unset (not production). A value that contains "prod" marks a production environment: the dev-only reset assets are not registered, SECURITY_SEED_ENABLED=true fails, and the tests with real resources refuse to run. MSSQL_TARGET_STAGING_HOST or MSSQL_TARGET_DSO_HOST with "prod" in the value has the same effect on the reset assets and the seed, but not on the tests. |
-| `DQA_ENVIRONMENT` | not set (example: `production`) | Label in the environment column of dqa.Results (maximum 128 characters). Default: the value of DAGSTER_BRANCH_POSTFIX, or local if that variable is unset. |
 | `MSSQL_LINKED_SERVER_HOST` | `mssql` | Linked Server configuration |
 | `MSSQL_LINKED_SERVER_PORT` | `1433` | Linked Server configuration |
 | `MSSQL_LINKED_SERVER_DB` | `DW` | Linked Server configuration |
@@ -224,8 +216,9 @@ OS2MO_KEYCLOAK_REALM_URL is the Keycloak REALM root, e.g. https://<host>/auth/re
 | `OS2MO_ENABLED` | `false` | true: the daily upload to OS2mo runs. |
 | `OS2MO_BASE_URL` | empty | OS2mo root URL, GraphQL version, Keycloak realm and client credentials. |
 | `OS2MO_GRAPHQL_VERSION` | `v30` | OS2mo root URL, GraphQL version, Keycloak realm and client credentials. |
-| `OS2MO_KEYCLOAK_REALM_URL` | empty | OS2mo root URL, GraphQL version, Keycloak realm and client credentials. |
-| `OS2MO_CLIENT_ID` | empty | OS2mo root URL, GraphQL version, Keycloak realm and client credentials. |
-| `OS2MO_CLIENT_SECRET` | empty | OS2mo root URL, GraphQL version, Keycloak realm and client credentials. |
+| `OS2MO_FILE_STORE` | `EXPORTS` | File store the uploads land in: EXPORTS (default when empty) or INSIGHTS, the members of OS2mo's FileStore enum. |
+| `OS2MO_KEYCLOAK_REALM_URL` | empty | File store the uploads land in: EXPORTS (default when empty) or INSIGHTS, the members of OS2mo's FileStore enum. |
+| `OS2MO_CLIENT_ID` | empty | File store the uploads land in: EXPORTS (default when empty) or INSIGHTS, the members of OS2mo's FileStore enum. |
+| `OS2MO_CLIENT_SECRET` | empty | File store the uploads land in: EXPORTS (default when empty) or INSIGHTS, the members of OS2mo's FileStore enum. |
 | `LPR3_BASE_DIR` | not set (example: `/mnt/ftproot/SDS_NGC_Sundhedsdata_LPR_Grunddata/Fra-SDS`) | Folder of the LPR3 deliveries from SDS, and the encoding of the files. |
 | `LPR3_FILE_ENCODING` | `cp1252` | Folder of the LPR3 deliveries from SDS, and the encoding of the files. |

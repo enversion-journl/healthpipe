@@ -5,17 +5,20 @@
 # root for the full AGPL-3.0 license text.
 
 """
-Unit tests guarding group-based job selections.
+Unit tests guarding group-based job selections and asset dependencies.
 
 Dagster's ``AssetSelection.groups()`` resolves unknown group names to an empty
 selection without erroring, so a typo or a retired group silently narrows a
-job's coverage. These tests fail loudly instead.
+job's coverage. A dependency on a key no asset registers likewise becomes an
+unexecutable stub, so the downstream asset no longer waits for the real one.
+These tests fail loudly instead.
 """
 
 import ast
 from pathlib import Path
 
 import pytest
+from dagster import AssetsDefinition
 from definitions import defs
 
 ETL_DIR = Path(__file__).resolve().parents[2]
@@ -73,6 +76,31 @@ class TestAssetSelectionGroupsExist:
             f"AssetSelection.groups() references undefined asset groups "
             f"(selection silently resolves empty): {unknown}"
         )
+
+
+@pytest.mark.unit
+class TestAssetDependenciesExist:
+    """Every dependency must point to a registered asset."""
+
+    def test_every_dependency_points_to_a_registered_asset(self):
+        registered = {
+            key
+            for asset in defs.assets or []
+            for key in (asset.keys if isinstance(asset, AssetsDefinition) else [asset.key])
+        }
+        graph = defs.resolve_asset_graph()
+        edges = [
+            (child, parent)
+            for child in graph.get_all_asset_keys()
+            for parent in graph.get(child).parent_keys
+        ]
+        assert edges, "Asset graph walk found no dependencies — scanner is broken"
+        dangling = sorted(
+            f"{child.to_user_string()} -> {parent.to_user_string()}"
+            for child, parent in edges
+            if parent not in registered
+        )
+        assert not dangling, f"Dependencies on keys no asset registers: {dangling}"
 
 
 def _keys_i_alle_jobs() -> set[str]:

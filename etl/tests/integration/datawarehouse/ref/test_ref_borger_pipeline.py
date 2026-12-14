@@ -13,8 +13,8 @@ They are SKIPPED by default — opt in with:
     RUN_REF_BORGER_INTEGRATION=true pytest tests/integration/datawarehouse/ref/
 
 The tests assume the schema has already been deployed (i.e., the
-infrastructure assets dso_infra_ref, dso_infra_shared_dimensions, and
-dso_infra_fhir have run successfully). They DO NOT execute the dagster
+infrastructure assets staging_infra_ref, staging_infra_shared_dimensions, and
+staging_infra_fhir have run successfully). They DO NOT execute the dagster
 assets themselves; they exercise the ref- and dim-table SQL contracts
 directly with controlled input data.
 

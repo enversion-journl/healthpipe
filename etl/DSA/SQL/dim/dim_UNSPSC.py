@@ -15,6 +15,7 @@ import dagster as dg
 from core.dfm_config import RunModeConfig
 from core.dfm_manager import DfmManager
 from core.resources import MSSQLResource
+from utils.sql.write_timestamp import WRITE_TIMESTAMP_UTC
 
 BUILD_SQL = """
 DROP TABLE IF EXISTS #DeltaToMerge;
@@ -54,7 +55,7 @@ LEFT JOIN [arc].[kmd_uddata_unspsc] k
 CREATE UNIQUE CLUSTERED INDEX IX_tmp ON #DeltaToMerge (dw_ek_UNSPSC);
 """
 
-MERGE_SQL = """
+MERGE_SQL = f"""
 MERGE INTO [dim].[UNSPSC] AS tgt
 USING #DeltaToMerge AS src
 ON tgt.dw_ek_UNSPSC = src.dw_ek_UNSPSC
@@ -92,7 +93,7 @@ WHEN MATCHED AND EXISTS (
     tgt.unspsc_level_3_beskrivelse_kmd = src.unspsc_level_3_beskrivelse_kmd,
     tgt.unspsc_level_4_kode_kmd = src.unspsc_level_4_kode_kmd,
     tgt.unspsc_level_4_beskrivelse_kmd = src.unspsc_level_4_beskrivelse_kmd,
-    tgt.dw_timestamp_update = SYSDATETIME()
+    tgt.dw_timestamp_update = {WRITE_TIMESTAMP_UTC}
 WHEN NOT MATCHED BY TARGET THEN INSERT (
     dw_ek_UNSPSC, unspsc_kode, dw_source_ils, dw_source_kmd,
     beskrivelse_ils, beskrivelse_engelsk_ils,
@@ -110,7 +111,7 @@ WHEN NOT MATCHED BY TARGET THEN INSERT (
     src.unspsc_level_2_kode_kmd, src.unspsc_level_2_beskrivelse_kmd,
     src.unspsc_level_3_kode_kmd, src.unspsc_level_3_beskrivelse_kmd,
     src.unspsc_level_4_kode_kmd, src.unspsc_level_4_beskrivelse_kmd,
-    SYSDATETIME(), SYSDATETIME()
+    {WRITE_TIMESTAMP_UTC}, {WRITE_TIMESTAMP_UTC}
 );
 """
 

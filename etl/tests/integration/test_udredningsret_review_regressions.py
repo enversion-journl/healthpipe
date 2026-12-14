@@ -10,6 +10,7 @@ from types import SimpleNamespace
 
 import dagster as dg
 import pytest
+from DSA.SQL.staging.udredningsret_kolonner import DIM_UDREDNINGSFORLOEB_DWH_TABLE
 from sensors.udredningsret_publish_sensor import (
     DELIVERY_SIGNATURE_TAG,
     UNRESOLVED_TAG,
@@ -76,9 +77,9 @@ def test_parallelle_forloeb_bevarer_noegler_ved_sletning_indsaettelse_og_genopli
             fid: (ek, deleted, hf)
             for fid, ek, deleted, hf in raekker(
                 r,
-                """
+                f"""
             SELECT e.f_id, f.dw_ek_Udredningsforloeb, f.dw_is_deleted, f.dw_ek_Helbredsforloeb
-            FROM dim.UdredningsretEgenskaber e JOIN fct.Udredningsforloeb f
+            FROM {DIM_UDREDNINGSFORLOEB_DWH_TABLE} e JOIN fct.Udredningsforloeb f
               ON f.dw_ek_Udredningsforloeb=e.dw_ek_Udredningsforloeb
             WHERE e.helbredsforloeb_id='9700'
         """,
@@ -115,7 +116,7 @@ def test_parallelle_forloeb_bevarer_noegler_ved_sletning_indsaettelse_og_genopli
     )
     run_sql(
         r,
-        "UPDATE dim.UdredningsretEgenskaber SET foerste_forloebselement_uuid=? WHERE f_id='9999'",
+        f"UPDATE {DIM_UDREDNINGSFORLOEB_DWH_TABLE} SET foerste_forloebselement_uuid=? WHERE f_id='9999'",
         shared_element,
     )
     run_sql(
@@ -129,7 +130,7 @@ def test_parallelle_forloeb_bevarer_noegler_ved_sletning_indsaettelse_og_genopli
         assert (
             scalar(
                 r,
-                "SELECT dw_ek_Udredningsforloeb FROM dim.UdredningsretEgenskaber WHERE f_id=?",
+                f"SELECT dw_ek_Udredningsforloeb FROM {DIM_UDREDNINGSFORLOEB_DWH_TABLE} WHERE f_id=?",
                 fid,
             )
             == before[old_fid][0]
@@ -139,8 +140,8 @@ def test_parallelle_forloeb_bevarer_noegler_ved_sletning_indsaettelse_og_genopli
     # arbitrary permanent key. No fact has been changed by the failed staging.
     run_sql(
         r,
-        "UPDATE dim.UdredningsretEgenskaber SET start_markoer_uuid="
-        "(SELECT start_markoer_uuid FROM dim.UdredningsretEgenskaber WHERE f_id='9702') "
+        f"UPDATE {DIM_UDREDNINGSFORLOEB_DWH_TABLE} SET start_markoer_uuid="
+        f"(SELECT start_markoer_uuid FROM {DIM_UDREDNINGSFORLOEB_DWH_TABLE} WHERE f_id='9702') "
         "WHERE f_id='9999'",
     )
     with pytest.raises(Exception, match="Ambiguous udredningsforloeb identity"):

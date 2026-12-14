@@ -12,7 +12,7 @@ that map must build its key with ``sql_clean_code_ils_leverandoer``. A blank
 ``lnr`` yields NULL, never the bare prefix.
 """
 
-from utils.sql.tax_id_sql import sql_cvr_cleancode_from_se_nr
+from utils.sql.tax_id_sql import sql_cvr_cleancode_from_column
 
 ILS_LEVERANDOER_PREFIX = "ILSLEV_"
 
@@ -35,15 +35,15 @@ def sql_kreditor_clean_code_from_lnr(lnr: str = "lnr", land: str = "land") -> st
     For Danish suppliers the ILS supplier number is as a rule the CVR number:
     exactly eight digits without a leading zero, with ``land = 'DK'``. The
     result is a candidate only; the caller accepts it when ``map.Kreditor``
-    holds that CVR. The key is spelled by ``sql_cvr_cleancode_from_se_nr``, the
-    formula ``map.Kreditor`` is minted with for ILS.
+    holds that CVR. The key is spelled by ``sql_cvr_cleancode_from_column``, the
+    formula ``map.Kreditor`` is minted with.
     """
     trimmed = f"LTRIM(RTRIM(CAST({lnr} AS NVARCHAR(100))))"
     return (
         "CASE\n"
         f"    WHEN {trimmed} LIKE '[1-9][0-9][0-9][0-9][0-9][0-9][0-9][0-9]'\n"
         f"     AND LTRIM(RTRIM({land})) = 'DK'\n"
-        f"    THEN {sql_cvr_cleancode_from_se_nr(lnr)}\n"
+        f"    THEN {sql_cvr_cleancode_from_column(lnr)}\n"
         "    ELSE NULL\n"
         "END"
     )

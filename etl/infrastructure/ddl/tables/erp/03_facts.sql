@@ -103,8 +103,8 @@ IF NOT EXISTS (
     type = 'U'
 ) BEGIN
 CREATE TABLE [fct].[Postering] (
-    [ref_ledgertrans_id] BIGINT NOT NULL,
-    [dw_ek_Postering] INT NOT NULL CONSTRAINT [DF_Postering_dw_ek_Postering] DEFAULT -1,
+    [bk_ref_ledgertrans_id] BIGINT NOT NULL,
+    [dw_ek_Postering] INT NOT NULL,
     [clean_code_Postering] NVARCHAR(100) NULL,
     [dw_ek_Kreditor] INT NOT NULL CONSTRAINT [DF_Postering_dw_ek_Kreditor] DEFAULT -1,
     [dw_ek_Kontoplan] INT NOT NULL CONSTRAINT [DF_Postering_dw_ek_Kontoplan] DEFAULT -1,
@@ -138,7 +138,7 @@ CREATE TABLE [fct].[Postering] (
     [dw_haendelsestidspunkt] DATETIME2 NULL,
     [dw_timestamp_insert] DATETIME2 NOT NULL CONSTRAINT [DF_Postering_dw_timestamp_insert] DEFAULT SYSUTCDATETIME(),
     [dw_timestamp_update] DATETIME2 NOT NULL CONSTRAINT [DF_Postering_dw_timestamp_update] DEFAULT SYSUTCDATETIME(),
-    CONSTRAINT [PK_Fct_Postering] PRIMARY KEY CLUSTERED ([ref_ledgertrans_id] ASC)
+    CONSTRAINT [PK_Fct_Postering] PRIMARY KEY CLUSTERED ([dw_ek_Postering] ASC)
 ) ON [PRIMARY];
 END
 GO
@@ -216,6 +216,8 @@ GO
 -- Transaction dimension: dw_ek_Vareudlevering is the shared PK with
 -- dim.Vareudlevering, resolved from map.Vareudlevering. No separate FK column
 -- to dim.Vareudlevering — the shared PK itself is the relationship.
+-- dw_ek_ILSBruger_ajourfoert_af is the user udlev.bruger names; dw_ek_Dato_ajourfoert /
+-- dato_tid_ajourfoert are the update date (udlev.sysdato).
 IF NOT EXISTS (SELECT * FROM sys.objects WHERE object_id = OBJECT_ID(N'[fct].[Vareudlevering]') AND type = 'U')
 BEGIN
     CREATE TABLE [fct].[Vareudlevering](
@@ -227,6 +229,8 @@ BEGIN
         [dw_ek_Lager] BIGINT NOT NULL CONSTRAINT [DF_Vareudlevering_dw_ek_Lager] DEFAULT -1,
         [dw_ek_Rekvirent] INT NOT NULL CONSTRAINT [DF_Vareudlevering_dw_ek_Rekvirent] DEFAULT -1,
         [dw_ek_Leverandoervare] BIGINT NOT NULL CONSTRAINT [DF_Vareudlevering_dw_ek_Leverandoervare] DEFAULT -1,
+        [dw_ek_ILSBruger_ajourfoert_af] INT NOT NULL CONSTRAINT [DF_Vareudlevering_dw_ek_ILSBruger_ajourfoert_af] DEFAULT -1,
+        [dw_ek_ILSLeverandoer] INT NOT NULL CONSTRAINT [DF_Vareudlevering_dw_ek_ILSLeverandoer] DEFAULT -1,
         [dw_ek_Dato_vareudlevering] INT NOT NULL CONSTRAINT [DF_Vareudlevering_dw_ek_Dato_vareudlevering] DEFAULT -1,
         [dato_tid_vareudlevering] DATETIME2 NULL,
         [dw_ek_Dato_udloeb] INT NOT NULL CONSTRAINT [DF_Vareudlevering_dw_ek_Dato_udloeb] DEFAULT -1,
@@ -235,6 +239,8 @@ BEGIN
         [dato_tid_postering] DATETIME2 NULL,
         [dw_ek_Dato_aflevering] INT NOT NULL CONSTRAINT [DF_Vareudlevering_dw_ek_Dato_aflevering] DEFAULT -1,
         [dato_tid_aflevering] DATETIME2 NULL,
+        [dw_ek_Dato_ajourfoert] INT NOT NULL CONSTRAINT [DF_Vareudlevering_dw_ek_Dato_ajourfoert] DEFAULT -1,
+        [dato_tid_ajourfoert] DATETIME2 NULL,
         [vareudlevering_antal] DECIMAL(18,4) NULL,
         [vareudlevering_beloeb] DECIMAL(19,4) NULL,
         [indkoeb_beloeb] DECIMAL(19,4) NULL,
@@ -267,6 +273,9 @@ BEGIN
     CREATE NONCLUSTERED INDEX [IX_Fct_Vareudlevering_Leverandoervare] ON [fct].[Vareudlevering]
     ([dw_ek_Leverandoervare] ASC) ON [PRIMARY];
 
+    CREATE NONCLUSTERED INDEX [IX_Fct_Vareudlevering_ILSLeverandoer] ON [fct].[Vareudlevering]
+    ([dw_ek_ILSLeverandoer] ASC) ON [PRIMARY];
+
     CREATE NONCLUSTERED INDEX [IX_Fct_Vareudlevering_Dato_Vareudlevering] ON [fct].[Vareudlevering]
     ([dw_ek_Dato_vareudlevering] ASC) ON [PRIMARY];
 
@@ -285,6 +294,9 @@ GO
 -- Source: ILS dbo.ordh -- order headers.
 -- Grain: one row per order (sgh, lgr, ordre). Carries the header-level amounts
 -- (freight, fee), which would be counted once per line on the order lines.
+-- dw_ek_ILSBruger_oprettet_af is the user ordh.bd_oprid names (bruger-id, older
+-- orders initials); dw_ek_ILSBruger_ajourfoert_af is the one ordh.bruger names, and
+-- dw_ek_Dato_ajourfoert / dato_tid_ajourfoert the update date (ordh.sysdato).
 -- Transaction dimension: dw_ek_Ordre is the shared PK with dim.Ordre, resolved
 -- from map.Ordre. No separate FK column to dim.Ordre.
 IF NOT EXISTS (SELECT * FROM sys.objects WHERE object_id = OBJECT_ID(N'[fct].[Ordre]') AND type = 'U')
@@ -295,13 +307,17 @@ BEGIN
         [bk_prrowid] NVARCHAR(100) NULL,
         [dw_ek_Lager] BIGINT NOT NULL CONSTRAINT [DF_Ordre_dw_ek_Lager] DEFAULT -1,
         [dw_ek_ILSLeverandoer] INT NOT NULL CONSTRAINT [DF_Ordre_dw_ek_ILSLeverandoer] DEFAULT -1,
+        [dw_ek_ILSBruger_oprettet_af] INT NOT NULL CONSTRAINT [DF_Ordre_dw_ek_ILSBruger_oprettet_af] DEFAULT -1,
+        [dw_ek_ILSBruger_ajourfoert_af] INT NOT NULL CONSTRAINT [DF_Ordre_dw_ek_ILSBruger_ajourfoert_af] DEFAULT -1,
         [dw_ek_Dato_ordre] INT NOT NULL CONSTRAINT [DF_Ordre_dw_ek_Dato_ordre] DEFAULT -1,
         [dato_tid_ordre] DATETIME2 NULL,
+        [dw_ek_Dato_ajourfoert] INT NOT NULL CONSTRAINT [DF_Ordre_dw_ek_Dato_ajourfoert] DEFAULT -1,
+        [dato_tid_ajourfoert] DATETIME2 NULL,
         [fragt_beloeb] DECIMAL(17,2) NULL,
         [gebyr_beloeb] DECIMAL(17,2) NULL,
         [dw_haendelsestidspunkt] DATETIME2 NULL,
-        [dw_timestamp_insert] DATETIME2 NOT NULL CONSTRAINT [DF_Ordre_dw_timestamp_insert] DEFAULT SYSDATETIME(),
-        [dw_timestamp_update] DATETIME2 NOT NULL CONSTRAINT [DF_Ordre_dw_timestamp_update] DEFAULT SYSDATETIME(),
+        [dw_timestamp_insert] DATETIME2 NOT NULL CONSTRAINT [DF_Ordre_dw_timestamp_insert] DEFAULT SYSUTCDATETIME(),
+        [dw_timestamp_update] DATETIME2 NOT NULL CONSTRAINT [DF_Ordre_dw_timestamp_update] DEFAULT SYSUTCDATETIME(),
         CONSTRAINT [PK_Fct_Ordre] PRIMARY KEY CLUSTERED ([dw_ek_Ordre] ASC)
     ) ON [PRIMARY];
 
@@ -314,6 +330,170 @@ BEGIN
 
     CREATE NONCLUSTERED INDEX [IX_Fct_Ordre_Dato_Ordre] ON [fct].[Ordre]
     ([dw_ek_Dato_ordre] ASC) ON [PRIMARY];
+END
+GO
+
+-- fct.Ordrelinje (Accumulating Snapshot — ILS order lines)
+-- Grain: one row per order line (sgh, lgr, ordre, linie) from ILS dbo.ordvare,
+-- updated in place as the line is delivered and invoiced.
+-- bestilt_ikke_leveret_antal: ordered but not yet delivered on open lines.
+-- dw_ek_Ordrelinje is the PK from map.Ordrelinje; dw_ek_Ordre is an FK to
+-- dim.Ordre on the line's own (sgh, lgr, ordre).
+-- dw_ek_ILSBruger_oprettet_af is the user ordvare.oprini names and
+-- dw_ek_ILSBruger_ajourfoert_af the one ordvare.bruger names; dw_ek_Dato_ajourfoert /
+-- dato_tid_ajourfoert are the update date (ordvare.sysdato).
+IF NOT EXISTS (SELECT * FROM sys.objects WHERE object_id = OBJECT_ID(N'[fct].[Ordrelinje]') AND type = 'U')
+BEGIN
+    CREATE TABLE [fct].[Ordrelinje](
+        [dw_ek_Ordrelinje] INT NOT NULL,
+        [clean_code_Ordrelinje] NVARCHAR(150) NOT NULL,
+        [bk_prrowid] NVARCHAR(100) NULL,
+        [dw_ek_Ordre] INT NOT NULL CONSTRAINT [DF_Ordrelinje_dw_ek_Ordre] DEFAULT -1,
+        [dw_ek_ILSVare] INT NOT NULL CONSTRAINT [DF_Ordrelinje_dw_ek_ILSVare] DEFAULT -1,
+        [dw_ek_Lager] BIGINT NOT NULL CONSTRAINT [DF_Ordrelinje_dw_ek_Lager] DEFAULT -1,
+        [dw_ek_Rekvirent] INT NOT NULL CONSTRAINT [DF_Ordrelinje_dw_ek_Rekvirent] DEFAULT -1,
+        [dw_ek_Leverandoervare] BIGINT NOT NULL CONSTRAINT [DF_Ordrelinje_dw_ek_Leverandoervare] DEFAULT -1,
+        [dw_ek_Aftale] INT NOT NULL CONSTRAINT [DF_Ordrelinje_dw_ek_Aftale] DEFAULT -1,
+        [dw_ek_ILSLeverandoer] INT NOT NULL CONSTRAINT [DF_Ordrelinje_dw_ek_ILSLeverandoer] DEFAULT -1,
+        [dw_ek_ILSBruger_oprettet_af] INT NOT NULL CONSTRAINT [DF_Ordrelinje_dw_ek_ILSBruger_oprettet_af] DEFAULT -1,
+        [dw_ek_ILSBruger_ajourfoert_af] INT NOT NULL CONSTRAINT [DF_Ordrelinje_dw_ek_ILSBruger_ajourfoert_af] DEFAULT -1,
+        [dw_ek_Dato_ordre] INT NOT NULL CONSTRAINT [DF_Ordrelinje_dw_ek_Dato_ordre] DEFAULT -1,
+        [dato_tid_ordre] DATETIME2 NULL,
+        [dw_ek_Dato_oensket_levering] INT NOT NULL CONSTRAINT [DF_Ordrelinje_dw_ek_Dato_oensket_levering] DEFAULT -1,
+        [dato_tid_oensket_levering] DATETIME2 NULL,
+        [dw_ek_Dato_oprettet] INT NOT NULL CONSTRAINT [DF_Ordrelinje_dw_ek_Dato_oprettet] DEFAULT -1,
+        [dato_tid_oprettet] DATETIME2 NULL,
+        [dw_ek_Dato_ajourfoert] INT NOT NULL CONSTRAINT [DF_Ordrelinje_dw_ek_Dato_ajourfoert] DEFAULT -1,
+        [dato_tid_ajourfoert] DATETIME2 NULL,
+        [bestilt_antal] DECIMAL(18,3) NULL,
+        [leveret_antal] DECIMAL(18,3) NULL,
+        [faktureret_antal] DECIMAL(18,3) NULL,
+        [bestilt_ikke_leveret_antal] DECIMAL(18,3) NULL,
+        [pris_pr_basisenhed] DECIMAL(19,4) NULL,
+        [er_slutleveret] BIT NOT NULL CONSTRAINT [DF_Ordrelinje_er_slutleveret] DEFAULT 0,
+        [er_slutfaktureret] BIT NOT NULL CONSTRAINT [DF_Ordrelinje_er_slutfaktureret] DEFAULT 0,
+        [er_haster] BIT NOT NULL CONSTRAINT [DF_Ordrelinje_er_haster] DEFAULT 0,
+        [priskontrol] NVARCHAR(4) NULL,
+        [aftale_nummer] NVARCHAR(12) NULL,
+        [dw_haendelsestidspunkt] DATETIME2 NULL,
+        [dw_timestamp_insert] DATETIME2 NOT NULL CONSTRAINT [DF_Ordrelinje_dw_timestamp_insert] DEFAULT SYSUTCDATETIME(),
+        [dw_timestamp_update] DATETIME2 NOT NULL CONSTRAINT [DF_Ordrelinje_dw_timestamp_update] DEFAULT SYSUTCDATETIME(),
+        CONSTRAINT [PK_Fct_Ordrelinje] PRIMARY KEY CLUSTERED ([dw_ek_Ordrelinje] ASC)
+    ) ON [PRIMARY];
+
+    -- Rolling lines up to their order, and slicing by item, warehouse and order date.
+    CREATE NONCLUSTERED INDEX [IX_Fct_Ordrelinje_Ordre] ON [fct].[Ordrelinje]
+    ([dw_ek_Ordre] ASC) ON [PRIMARY];
+
+    CREATE NONCLUSTERED INDEX [IX_Fct_Ordrelinje_ILSVare] ON [fct].[Ordrelinje]
+    ([dw_ek_ILSVare] ASC) ON [PRIMARY];
+
+    CREATE NONCLUSTERED INDEX [IX_Fct_Ordrelinje_Lager] ON [fct].[Ordrelinje]
+    ([dw_ek_Lager] ASC) ON [PRIMARY];
+
+    CREATE NONCLUSTERED INDEX [IX_Fct_Ordrelinje_Dato_Ordre] ON [fct].[Ordrelinje]
+    ([dw_ek_Dato_ordre] ASC) ON [PRIMARY];
+END
+GO
+
+-- fct.Indkoeb (Transaction Fact — posted ILS purchases)
+-- Source: ILS dbo.indkob. Grain: one row per posted invoice line (prrowid).
+-- aftale_nummer NULL = bought without an agreement; aftale_nummer set with
+-- dw_ek_Aftale = -1 = the agreement is not found for the line's supplier, or
+-- reached the DWH after the line.
+IF NOT EXISTS (SELECT * FROM sys.objects WHERE object_id = OBJECT_ID(N'[fct].[Indkoeb]') AND type = 'U')
+BEGIN
+    CREATE TABLE [fct].[Indkoeb](
+        [dw_ek_Indkoeb] INT NOT NULL,
+        [clean_code_Indkoeb] NVARCHAR(100) NOT NULL,
+        [bk_prrowid] NVARCHAR(100) NULL,
+        [dw_ek_ILSVare] INT NOT NULL CONSTRAINT [DF_Indkoeb_dw_ek_ILSVare] DEFAULT -1,
+        [dw_ek_Lager] BIGINT NOT NULL CONSTRAINT [DF_Indkoeb_dw_ek_Lager] DEFAULT -1,
+        [dw_ek_Rekvirent] INT NOT NULL CONSTRAINT [DF_Indkoeb_dw_ek_Rekvirent] DEFAULT -1,
+        [dw_ek_ILSLeverandoer] INT NOT NULL CONSTRAINT [DF_Indkoeb_dw_ek_ILSLeverandoer] DEFAULT -1,
+        [dw_ek_Aftale] INT NOT NULL CONSTRAINT [DF_Indkoeb_dw_ek_Aftale] DEFAULT -1,
+        [dw_ek_Ordre] INT NOT NULL CONSTRAINT [DF_Indkoeb_dw_ek_Ordre] DEFAULT -1,
+        [dw_ek_ILSBruger_ajourfoert_af] INT NOT NULL CONSTRAINT [DF_Indkoeb_dw_ek_ILSBruger_ajourfoert_af] DEFAULT -1,
+        [dw_ek_ILSBruger_godkendt_af] INT NOT NULL CONSTRAINT [DF_Indkoeb_dw_ek_ILSBruger_godkendt_af] DEFAULT -1,
+        [dw_ek_Dato_modtagelse] INT NOT NULL CONSTRAINT [DF_Indkoeb_dw_ek_Dato_modtagelse] DEFAULT -1,
+        [dato_tid_modtagelse] DATETIME2 NULL,
+        [dw_ek_Dato_faktura] INT NOT NULL CONSTRAINT [DF_Indkoeb_dw_ek_Dato_faktura] DEFAULT -1,
+        [dato_tid_faktura] DATETIME2 NULL,
+        [dw_ek_Dato_bogfoering] INT NOT NULL CONSTRAINT [DF_Indkoeb_dw_ek_Dato_bogfoering] DEFAULT -1,
+        [dato_tid_bogfoering] DATETIME2 NULL,
+        [dw_ek_Dato_godkendelse] INT NOT NULL CONSTRAINT [DF_Indkoeb_dw_ek_Dato_godkendelse] DEFAULT -1,
+        [dato_tid_godkendelse] DATETIME2 NULL,
+        [dw_ek_Dato_ajourfoert] INT NOT NULL CONSTRAINT [DF_Indkoeb_dw_ek_Dato_ajourfoert] DEFAULT -1,
+        [dato_tid_ajourfoert] DATETIME2 NULL,
+        [faktureret_antal] DECIMAL(18,3) NULL,
+        [faktureret_beloeb] DECIMAL(17,2) NULL,
+        [faktureret_beloeb_modificeret] DECIMAL(17,2) NULL,
+        [varerabat] DECIMAL(17,2) NULL,
+        [ordrenummer] NVARCHAR(20) NULL,
+        [fakturanummer] NVARCHAR(30) NULL,
+        [ordrelinje] INT NULL,
+        [aftale_nummer] NVARCHAR(12) NULL,
+        [godkendelsesstatus] NVARCHAR(6) NULL,
+        [dw_haendelsestidspunkt] DATETIME2 NULL,
+        [dw_timestamp_insert] DATETIME2 NOT NULL CONSTRAINT [DF_Indkoeb_dw_timestamp_insert] DEFAULT SYSUTCDATETIME(),
+        [dw_timestamp_update] DATETIME2 NOT NULL CONSTRAINT [DF_Indkoeb_dw_timestamp_update] DEFAULT SYSUTCDATETIME(),
+        CONSTRAINT [PK_Fct_Indkoeb] PRIMARY KEY CLUSTERED ([dw_ek_Indkoeb] ASC)
+    ) ON [PRIMARY];
+
+    -- Purchases per agreement and per posting date.
+    CREATE NONCLUSTERED INDEX [IX_Fct_Indkoeb_Aftale] ON [fct].[Indkoeb]
+    ([dw_ek_Aftale] ASC) ON [PRIMARY];
+
+    CREATE NONCLUSTERED INDEX [IX_Fct_Indkoeb_Dato_Bogfoering] ON [fct].[Indkoeb]
+    ([dw_ek_Dato_bogfoering] ASC) ON [PRIMARY];
+END
+GO
+
+-- fct.Varemodtagelse (Transaction Fact — ILS goods receipts)
+-- Source: ILS dbo.ordvlev. Grain: one row per receipt line (prrowid).
+-- Transaction dimension: dw_ek_Varemodtagelse is the shared PK with
+-- dim.Varemodtagelse, resolved from map.Varemodtagelse.
+-- ordrenummer '0' = received without an order; ordrenummer set with
+-- dw_ek_Ordre = -1 = the order is not found on the receipt's sygehus and lager.
+-- dw_ek_Ordrelinje is an FK to fct.Ordrelinje; ordrelinje 0 = no order line.
+IF NOT EXISTS (SELECT * FROM sys.objects WHERE object_id = OBJECT_ID(N'[fct].[Varemodtagelse]') AND type = 'U')
+BEGIN
+    CREATE TABLE [fct].[Varemodtagelse](
+        [dw_ek_Varemodtagelse] INT NOT NULL,
+        [clean_code_Varemodtagelse] NVARCHAR(100) NOT NULL,
+        [bk_prrowid] NVARCHAR(100) NULL,
+        [dw_ek_Lager] BIGINT NOT NULL CONSTRAINT [DF_Varemodtagelse_dw_ek_Lager] DEFAULT -1,
+        [dw_ek_Ordre] INT NOT NULL CONSTRAINT [DF_Varemodtagelse_dw_ek_Ordre] DEFAULT -1,
+        [dw_ek_Ordrelinje] INT NOT NULL CONSTRAINT [DF_Varemodtagelse_dw_ek_Ordrelinje] DEFAULT -1,
+        [dw_ek_ILSLeverandoer] INT NOT NULL CONSTRAINT [DF_Varemodtagelse_dw_ek_ILSLeverandoer] DEFAULT -1,
+        [dw_ek_ILSVare] INT NOT NULL CONSTRAINT [DF_Varemodtagelse_dw_ek_ILSVare] DEFAULT -1,
+        [dw_ek_Leverandoervare] BIGINT NOT NULL CONSTRAINT [DF_Varemodtagelse_dw_ek_Leverandoervare] DEFAULT -1,
+        [dw_ek_ILSBruger_ajourfoert_af] INT NOT NULL CONSTRAINT [DF_Varemodtagelse_dw_ek_ILSBruger_ajourfoert_af] DEFAULT -1,
+        [dw_ek_Dato_modtagelse] INT NOT NULL CONSTRAINT [DF_Varemodtagelse_dw_ek_Dato_modtagelse] DEFAULT -1,
+        [dato_tid_modtagelse] DATETIME2 NULL,
+        [dw_ek_Dato_udloeb] INT NOT NULL CONSTRAINT [DF_Varemodtagelse_dw_ek_Dato_udloeb] DEFAULT -1,
+        [dato_tid_udloeb] DATETIME2 NULL,
+        [dw_ek_Dato_ajourfoert] INT NOT NULL CONSTRAINT [DF_Varemodtagelse_dw_ek_Dato_ajourfoert] DEFAULT -1,
+        [dato_tid_ajourfoert] DATETIME2 NULL,
+        [modtaget_antal] DECIMAL(18,3) NULL,
+        [lager_antal] DECIMAL(18,3) NULL,
+        [ordrenummer] NVARCHAR(20) NULL,
+        [ordrelinje] INT NULL,
+        [dw_haendelsestidspunkt] DATETIME2 NULL,
+        [dw_timestamp_insert] DATETIME2 NOT NULL CONSTRAINT [DF_Varemodtagelse_dw_timestamp_insert] DEFAULT SYSUTCDATETIME(),
+        [dw_timestamp_update] DATETIME2 NOT NULL CONSTRAINT [DF_Varemodtagelse_dw_timestamp_update] DEFAULT SYSUTCDATETIME(),
+        CONSTRAINT [PK_Fct_Varemodtagelse] PRIMARY KEY CLUSTERED ([dw_ek_Varemodtagelse] ASC)
+    ) ON [PRIMARY];
+
+    -- Receipts per order, per receipt date and per item.
+    CREATE NONCLUSTERED INDEX [IX_Fct_Varemodtagelse_Ordre] ON [fct].[Varemodtagelse]
+    ([dw_ek_Ordre] ASC) ON [PRIMARY];
+
+    CREATE NONCLUSTERED INDEX [IX_Fct_Varemodtagelse_Dato_Modtagelse] ON [fct].[Varemodtagelse]
+    ([dw_ek_Dato_modtagelse] ASC) ON [PRIMARY];
+
+    CREATE NONCLUSTERED INDEX [IX_Fct_Varemodtagelse_ILSVare] ON [fct].[Varemodtagelse]
+    ([dw_ek_ILSVare] ASC) ON [PRIMARY];
 END
 GO
 
@@ -534,7 +714,7 @@ BEGIN
         [dw_ek_Leverandoervare_3] INT NOT NULL CONSTRAINT [DF_AftaleVarePris_dw_ek_Leverandoervare_3] DEFAULT -1,
         [dw_ek_Leverandoervare_4] INT NOT NULL CONSTRAINT [DF_AftaleVarePris_dw_ek_Leverandoervare_4] DEFAULT -1,
         [dw_ek_ILSVare] INT NOT NULL CONSTRAINT [DF_AftaleVarePris_dw_ek_ILSVare] DEFAULT -1,
-        [dw_ek_Kreditor] INT NOT NULL CONSTRAINT [DF_AftaleVarePris_dw_ek_Kreditor] DEFAULT -1,
+        [dw_ek_ILSLeverandoer] INT NOT NULL CONSTRAINT [DF_AftaleVarePris_dw_ek_ILSLeverandoer] DEFAULT -1,
         [clean_code_AftaleVarePris] NVARCHAR(500) NULL,
         [bk_prrowid] NVARCHAR(100) NOT NULL,
         [bk_leverandoernummer] NVARCHAR(100) NULL,
@@ -583,6 +763,9 @@ BEGIN
 
     CREATE NONCLUSTERED INDEX [IX_Fct_AftaleVarePris_IlsVare] ON [fct].[AftaleVarePris]
     ([dw_ek_ILSVare] ASC) ON [PRIMARY];
+
+    CREATE NONCLUSTERED INDEX [IX_Fct_AftaleVarePris_ILSLeverandoer] ON [fct].[AftaleVarePris]
+    ([dw_ek_ILSLeverandoer] ASC) ON [PRIMARY];
 
     CREATE NONCLUSTERED INDEX [IX_Fct_AftaleVarePris_dw_is_current] ON [fct].[AftaleVarePris]
     ([dw_ek_AftaleVarePris] ASC) WHERE [dw_is_current] = 1 ON [PRIMARY];

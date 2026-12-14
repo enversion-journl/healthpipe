@@ -18,6 +18,7 @@ from pathlib import Path
 
 import pytest
 from DSI.csv_files.drg_datasets import DATASETS
+from tests.utils.ddl_text import NAME, read_ddl
 
 pytestmark = pytest.mark.unit
 
@@ -30,7 +31,7 @@ def _parse_tables(sql: str) -> dict[str, dict]:
     """Return {table_name: {'columns': [...], 'pk': [...], 'not_null': {...}}}."""
     tables: dict[str, dict] = {}
     pattern = re.compile(
-        r"CREATE TABLE \[arc\]\.\[(?P<name>\w+)\] \((?P<body>.*?)\n    \);",
+        r"CREATE TABLE arc\.(?P<name>\w+) \((?P<body>.*?)\n    \);",
         re.DOTALL,
     )
     for m in pattern.finditer(sql):
@@ -40,21 +41,22 @@ def _parse_tables(sql: str) -> dict[str, dict]:
         for line in body.splitlines():
             line = line.strip()
             col = re.match(
-                r"\[(\w+)\]\s+(NVARCHAR\(\d+\)|DATE|BIT|DATETIME2\(0\)|BIGINT[^,]*)\s+(NOT NULL|NULL)",
+                rf"({NAME})\s+(NVARCHAR\(\d+\)|DATE|BIT|DATETIME2\(0\)|BIGINT[^,]*)\s+(NOT NULL|NULL)",
                 line,
             )
             if col:
-                columns.append(col.group(1))
+                name = col.group(1).strip("[]")
+                columns.append(name)
                 if col.group(3) == "NOT NULL":
-                    not_null.add(col.group(1))
+                    not_null.add(name)
         pk_match = re.search(r"PRIMARY KEY CLUSTERED \(\s*(.*?)\s*\)", body, re.DOTALL)
-        pk = re.findall(r"\[(\w+)\]", pk_match.group(1)) if pk_match else []
+        pk = re.findall(r"\w+", pk_match.group(1)) if pk_match else []
         tables[m.group("name")] = {"columns": columns, "pk": pk, "not_null": not_null}
     return tables
 
 
 def _archive_sql() -> str:
-    return "\n".join(p.read_text(encoding="utf-8") for p in sorted(DDL_DIR.glob("*.sql")))
+    return "\n".join(read_ddl(p) for p in sorted(DDL_DIR.glob("*.sql")))
 
 
 @pytest.fixture(scope="module")
@@ -105,8 +107,8 @@ def test_default_constraints_er_navngivet():
     sql = _archive_sql()
     assert "NOT NULL DEFAULT (0)" not in sql
     assert "NOT NULL DEFAULT SYSDATETIME()" not in sql
-    assert "CONSTRAINT [DF_drg_kontakt_dw_is_deleted]" in sql
-    assert "CONSTRAINT [DF_drg_pris_revision_dw_timestamp_insert]" in sql
+    assert "CONSTRAINT DF_drg_kontakt_dw_is_deleted" in sql
+    assert "CONSTRAINT DF_drg_pris_revision_dw_timestamp_insert" in sql
 
 
 def test_psyk_helbredsforloeb_undtagelsen():

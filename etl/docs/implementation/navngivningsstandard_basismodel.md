@@ -193,11 +193,18 @@ Skemanavne er lowercase og korte.
 
 `Egenskaber` er i flertal. Det er en vedtaget undtagelse fra reglen om ental.
 
+En `dim`-tabel, der deler primærnøgle med en fact (en transaktionsdimension), hedder
+det samme som facten, så nøglen `dw_ek_<Tabel>` passer til begge: `dim.DRGKontakt` og
+`fct.DRGKontakt` deler `dw_ek_DRGKontakt`. `Egenskaber`-suffikset bruges kun om en
+dimension med sin egen nøgle (`dim.BudgetEgenskaber` med `dw_ek_BudgetEgenskaber`) og
+om `dm`-skemaets parring ovenfor. Se [transaktionsdimension vs.
+egenskabsdimension](data_lineage_guide.md#transaktionsdimension-vs-egenskabsdimension).
+
 ### Views
 
 | Regel | Eksempel |
 | :--- | :--- |
-| `vw_<skema>.<Tabel>` — viewet hedder det samme som tabellen, det ligger oven på, i skemaet `vw_` plus tabellens skema | `vw_dim.Organisation`, `vw_fct.Postering`, `vw_dm.HAIBA_CasesInfektion` |
+| `vw_<skema>.<Tabel>` — viewet hedder det samme som tabellen, det ligger oven på, i skemaet `vw_` plus tabellens skema | `vw_dim.Organisation`, `vw_dm.HAIBA_CasesInfektion` |
 
 Et view laves kun, når der er en grund til det. Hvornår det er tilfældet, står i
 [04 — DSO](../basismodel/04_DSO_sync_til_DSO.md#5-viewet--kun-når-der-er-en-grund).
@@ -240,7 +247,7 @@ Skriv derfor navnet i DDL'en — også for defaults og primærnøgler, der står
 
 ```sql
 -- map.AftaleVarePris i tables/erp/01_maps.sql
-[dw_timestamp_insert] DATETIME2 NOT NULL CONSTRAINT [DF_AftaleVarePris_dw_timestamp_insert] DEFAULT SYSDATETIME(),
+[dw_timestamp_insert] DATETIME2 NOT NULL CONSTRAINT [DF_AftaleVarePris_dw_timestamp_insert] DEFAULT SYSUTCDATETIME(),
 CONSTRAINT [PK_Map_AftaleVarePris] PRIMARY KEY CLUSTERED ([clean_code_AftaleVarePris] ASC)
 ```
 

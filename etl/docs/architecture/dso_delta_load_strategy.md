@@ -568,8 +568,8 @@ CREATE TABLE [meta].[SyncWatermarks] (
     last_sync_rows      INT             NULL,
     last_sync_duration_ms INT           NULL,
     last_sync_status    NVARCHAR(50)    NULL,
-    created_at          DATETIME2(0)    NOT NULL DEFAULT SYSDATETIME(),
-    updated_at          DATETIME2(0)    NOT NULL DEFAULT SYSDATETIME(),
+    created_at          DATETIME2(0)    NOT NULL CONSTRAINT DF_SyncWatermarks_created_at DEFAULT SYSUTCDATETIME(),
+    updated_at          DATETIME2(0)    NOT NULL CONSTRAINT DF_SyncWatermarks_updated_at DEFAULT SYSUTCDATETIME(),
     CONSTRAINT PK_SyncWatermarks PRIMARY KEY (schema_name, table_name)
 );
 GO

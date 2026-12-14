@@ -11,6 +11,8 @@ Writes only meta.CPRAbonnementKandidat, not to the share. Only counts in metadat
 
 import dagster as dg
 from core.resources import MSSQLResource
+from utils.sql.business_time import TODAY_DK_SQL
+from utils.sql.write_timestamp import WRITE_TIMESTAMP_UTC
 
 KANDIDAT_TABEL = "[meta].[CPRAbonnementKandidat]"
 
@@ -50,11 +52,11 @@ USING mangler AS kilde
    ON maal.pnr = kilde.pnr
 WHEN MATCHED THEN
     UPDATE SET maal.kilde = kilde.kilde,
-               maal.sidste_gang_set = SYSDATETIME(),
-               maal.dw_timestamp_update = SYSDATETIME()
+               maal.sidste_gang_set = {WRITE_TIMESTAMP_UTC},
+               maal.dw_timestamp_update = {WRITE_TIMESTAMP_UTC}
 WHEN NOT MATCHED BY TARGET THEN
     INSERT (pnr, kilde, foerste_gang_set, sidste_gang_set)
-    VALUES (kilde.pnr, kilde.kilde, SYSDATETIME(), SYSDATETIME())
+    VALUES (kilde.pnr, kilde.kilde, {WRITE_TIMESTAMP_UTC}, {WRITE_TIMESTAMP_UTC})
 WHEN NOT MATCHED BY SOURCE
      AND maal.tilmeldt_dato IS NULL
      AND maal.set_i_udtraek_dato IS NULL
@@ -68,8 +70,8 @@ WHEN NOT MATCHED BY SOURCE
 # A candidate that has since been delivered stays, with the date it was seen.
 LUKKET_SQL = f"""
 UPDATE k
-   SET k.set_i_udtraek_dato = CAST(SYSDATETIME() AS DATE),
-       k.dw_timestamp_update = SYSDATETIME()
+   SET k.set_i_udtraek_dato = {TODAY_DK_SQL},
+       k.dw_timestamp_update = {WRITE_TIMESTAMP_UTC}
 FROM {KANDIDAT_TABEL} k
 JOIN [arc].[cpr_001_person] c ON c.pnr = k.pnr AND c.dw_is_deleted = 0
 WHERE k.set_i_udtraek_dato IS NULL

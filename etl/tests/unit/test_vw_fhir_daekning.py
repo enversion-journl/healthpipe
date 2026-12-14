@@ -23,6 +23,8 @@ from __future__ import annotations
 import re
 from pathlib import Path
 
+from tests.utils.ddl_text import read_ddl
+
 ETL = Path(__file__).resolve().parents[2]
 TABLE_DDL = [
     ETL / "infrastructure" / "ddl" / "tables" / "fhir" / "01_tables.sql",
@@ -42,24 +44,26 @@ _UDVALGSVIEWS = {
     "Condition_pas_diagnose": "Condition",
 }
 
-_TABLE_RE = re.compile(r"CREATE TABLE \[fhir\]\.\[([A-Za-z_]+)\]")
-_FHIR_VIEW_RE = re.compile(r"CREATE OR ALTER VIEW \[fhir\]\.\[([A-Za-z_]+)\]")
-_VIEW_RE = re.compile(r"CREATE OR ALTER VIEW \[vw_fhir\]\.\[([A-Za-z_]+)\]")
+_TABLE_RE = re.compile(r"CREATE TABLE fhir\.\[?([A-Za-z_]+)\]?")
+_FHIR_VIEW_RE = re.compile(r"CREATE OR ALTER VIEW fhir\.\[?([A-Za-z_]+)\]?")
+_VIEW_RE = re.compile(r"CREATE OR ALTER VIEW vw_fhir\.\[?([A-Za-z_]+)\]?")
 
 
 def _fhir_tabeller() -> set[str]:
-    return {
-        name for path in TABLE_DDL for name in _TABLE_RE.findall(path.read_text(encoding="utf-8"))
-    }
+    tabeller = {name for path in TABLE_DDL for name in _TABLE_RE.findall(read_ddl(path))}
+    assert tabeller, "ingen fhir-tabel fundet i tabel-DDL'en — scanningen rammer forbi"
+    return tabeller
 
 
 def _fhir_objekter() -> set[str]:
     """Tabeller plus de views, fhir-skemaet selv definerer (fx SFI_datapoint)."""
-    return _fhir_tabeller() | set(_FHIR_VIEW_RE.findall(VIEW_DDL.read_text(encoding="utf-8")))
+    return _fhir_tabeller() | set(_FHIR_VIEW_RE.findall(read_ddl(VIEW_DDL)))
 
 
 def _vw_fhir_views() -> set[str]:
-    return set(_VIEW_RE.findall(VIEW_DDL.read_text(encoding="utf-8")))
+    views = set(_VIEW_RE.findall(read_ddl(VIEW_DDL)))
+    assert views, "intet vw_fhir-view fundet i view-DDL'en — scanningen rammer forbi"
+    return views
 
 
 def test_view_uden_egen_tabel_er_et_erklaeret_udvalg() -> None:
@@ -70,12 +74,12 @@ def test_view_uden_egen_tabel_er_et_erklaeret_udvalg() -> None:
 
 
 def test_udvalgsview_filtrerer_paa_sin_egen_tabel() -> None:
-    sql = VIEW_DDL.read_text(encoding="utf-8")
+    sql = read_ddl(VIEW_DDL)
     for view, tabel in _UDVALGSVIEWS.items():
         assert tabel in _fhir_objekter(), f"{view} udvælger fra et objekt der ikke findes"
-        start = sql.index(f"CREATE OR ALTER VIEW [vw_fhir].[{view}]")
+        start = sql.index(f"CREATE OR ALTER VIEW vw_fhir.{view}")
         blok = sql[start : sql.index("\nGO", start)]
-        assert f"FROM [fhir].[{tabel}]" in blok
+        assert re.search(rf"FROM fhir\.{tabel}\b", blok)
         assert "WHERE" in blok, f"{view} er erklæret som udvalg, men filtrerer ikke"
 
 

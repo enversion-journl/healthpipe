@@ -82,15 +82,19 @@ def _upload(os2mo, **config):
 
 
 class TestReadExportSet:
-    def test_codes_without_type_is_counted_and_rest_have_type(self):
+    def test_codes_delivered_as_ukendt_are_counted_from_the_source(self):
+        # The built rows say "Ukendt" either way, so the gaps are counted on
+        # the source: one code without a type, one without a name.
         source = [
             {"code": "A", "display": "Rod", "type": "juridisk enhed", "has_properties": 1},
-            {"code": "B", "display": "Rod uden type", "parent_code": "A", "has_properties": 1},
+            {"code": "B", "display": "Uden type", "parent_code": "A", "has_properties": 1},
+            {"code": "C", "display": "", "type": "afdeling", "parent_code": "A"},
         ]
         with patch(f"{MODULE}.read_source_rows", return_value=source):
             export_set = codesystem_assets.read_export_set(MagicMock(), OKOSTED_EXPORT)
 
-        assert export_set.codes_without_type == 1
+        assert (export_set.codes_without_type, export_set.codes_without_name) == (1, 1)
+        assert {row["type"] for row in export_set.rows} == {"juridisk enhed", "Ukendt", "afdeling"}
 
 
 class TestSchemaRegistration:
@@ -203,7 +207,7 @@ class TestPreview:
 
 class TestUpload:
     def test_a_dry_run_sends_nothing_and_logs_nothing(self):
-        os2mo = MagicMock()
+        os2mo = MagicMock(upload_file_store="EXPORTS")
         result, dfm_cls, _ = _upload(os2mo)
 
         os2mo.upload_file.assert_not_called()
@@ -217,21 +221,21 @@ class TestUpload:
         assert result.metadata["graphql_url"] == "not configured"
 
     def test_a_real_upload_sends_the_exact_bytes(self):
-        os2mo = MagicMock()
+        os2mo = MagicMock(upload_file_store="EXPORTS")
         _upload(os2mo, dry_run=False)
 
         call = os2mo.upload_file.call_args
         assert call.args == ("rsyd_okosted_20261006_013000.csv", encode_csv(_delivery()["csv"]))
-        assert call.kwargs == {"file_store": "INSERTS", "force": True}
+        assert call.kwargs == {"force": True}
 
     def test_a_real_upload_is_logged_under_os2mo(self):
-        _, _, dfm = _upload(MagicMock(), dry_run=False)
+        _, _, dfm = _upload(MagicMock(upload_file_store="EXPORTS"), dry_run=False)
 
         assert dfm.start_dfm_run.call_args.args[:2] == (DELIVERY_DFM_SCHEMA, "OkostedFile")
         dfm.complete_dfm_run.assert_called_once_with(9, rows_affected=1)
 
     def test_the_failure_reaches_the_run_log(self):
-        os2mo = MagicMock()
+        os2mo = MagicMock(upload_file_store="EXPORTS")
         os2mo.upload_file.side_effect = dg.Failure(description="HTTP 500")
 
         with patch(f"{MODULE}.DfmManager") as dfm_cls:

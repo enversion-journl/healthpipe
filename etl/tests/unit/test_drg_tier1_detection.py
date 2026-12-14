@@ -164,6 +164,17 @@ class TestFreshness:
         problems, _ = drg.evaluate_freshness(share, date(2026, 8, 25))
         assert any("DRG/U" in p for p in problems)
 
+    def test_weekly_feed_skipped_in_the_monthly_week_does_not_alarm(self):
+        """SDS sends no U in the week M lands, so the next U comes 14 days after the last."""
+        share = [
+            _file("T25", "M", "20261117094851"),
+            _file("T26", "M", "20261117110543"),
+            _file("T26", "U", "20261109190642"),
+        ]
+        problems, ages = drg.evaluate_freshness(share, date(2026, 11, 23))
+        assert problems == []
+        assert ages["DRG/U"] == 14
+
     def test_dead_monthly_feed_on_the_second_highest_is_caught(self):
         """T25 M and T26 M deliver together; checking only the highest would
         hide a dead T25."""

@@ -65,9 +65,9 @@ class Track(Enum):
     FHIR = "fhir"
     # The DWH datamart, incl. HAIBA's delivery-level arc.haiba_* checks: those
     # live on DWH (not ARCHIVE) because they belong to the HAIBA datamart's own
-    # quality surface, not to an Oracle-reconciled IFDB archive.
+    # quality surface, not to a source-reconciled arc.* archive.
     DWH = "dwh"
-    ARCHIVE = "arc"  # IFDB archive tables (arc.*) reconciled against the Oracle source
+    ARCHIVE = "arc"  # arc.* archive tables reconciled against their source system
 
 
 @dataclass(frozen=True)
@@ -110,6 +110,9 @@ class ReplaySpec:
     key_column: str  # flat column carrying the business key (the DFM ids value)
     entity: str  # arc base table name, e.g. "ifdb_encounter"
     filter_column: str  # DFM id_filter_column on the archive, e.g. "OBJECT_ID"
+    # The ext and arc assets dqa_arc_remediation replays in ids mode.
+    ext_asset: str | None = None
+    arc_asset: str | None = None
 
 
 @dataclass(frozen=True)
@@ -137,7 +140,7 @@ class DqaSubject:
     # so every result lands in the single ``dqa.Results`` table on DSA.
     results_resource_key: str | None = None
     # Source system this subject reconciles against, when a track spans several
-    # (e.g. the ARCHIVE track: "ifdb" today, later "kmd"/"ils"/...). Splits the
+    # (e.g. the ARCHIVE track: "ifdb", "mysupply"). Splits the
     # track's jobs per source -> dqa_<track>_<source>_<cadence>_job. None (fhir/dwh)
     # keeps the plain dqa_<track>_<cadence>_job.
     source: str | None = None

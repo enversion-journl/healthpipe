@@ -16,15 +16,42 @@ from DSA.FHIR.SqlOnFhir.DWKeys_dfm import DW_KEYS_CONFIG
 from DSA.FHIR.utils.sql_on_fhir.dw_keys import (
     DWKeysConfig,
     OrganisationKey,
+    OrganisationSource,
+    PatientSource,
+    TimeSource,
     candidates_sql,
     key_columns,
     lookup_sql,
     organisation_read_bound,
     resolve_scope,
     run_dw_keys,
+    time_value,
+    update_sql,
 )
 
 EPISODE_OF_CARE = DW_KEYS_CONFIG["episode_of_care"]
+ENCOUNTER = DW_KEYS_CONFIG["encounter"]
+# A table that reads its time and organisation from the first of several sources; Encounter is
+# read for both, EpisodeOfCare only for the time.
+SEVERAL_SOURCES = DWKeysConfig(
+    asset_suffix="several_sources",
+    table="Condition",
+    primary_keys=("condition_id",),
+    patient=PatientSource("patient_id"),
+    times=(
+        TimeSource("onset", is_text=True),
+        TimeSource("period_start", True, "encounter_id", ENCOUNTER),
+        TimeSource("period_start", False, "episode_of_care_id", EPISODE_OF_CARE),
+    ),
+    organisations=(
+        OrganisationKey(
+            (
+                OrganisationSource("organization_id"),
+                OrganisationSource("encounter_id", ENCOUNTER),
+            )
+        ),
+    ),
+)
 CHECKPOINTS = {
     EPISODE_OF_CARE.checkpoint_fhir: "2026-10-12 06:00:00.0000000",
     EPISODE_OF_CARE.checkpoint_borger: "2026-10-12 06:00:00.000",
@@ -72,13 +99,29 @@ class TestLookupContract:
         assert not live_only.search(entity)
         assert live_only.search(version)
 
+    def test_populationsansvar_comes_from_the_version_the_row_points_at(self) -> None:
+        """Read outside the version lookup, a row without a valid version gets a hospital, not NULL."""
+        expressions, applies = lookup_sql(EPISODE_OF_CARE)
+        assert re.search(r"borger_version\.populationsansvar AS populationsansvar", expressions)
+        version = applies.split(") AS borger_entity")[1].split(") AS borger_version")[0]
+        assert "d.populationsansvar" in version
+
+    def test_a_populationsansvar_change_from_or_to_null_is_written(self) -> None:
+        """With <>, NULL never differs, so the checkpoint reset would leave the column NULL."""
+        sql = update_sql(EPISODE_OF_CARE, from_candidates=True)
+        assert "f.[populationsansvar] <>" not in sql
+        assert re.search(
+            r"NOT EXISTS \(SELECT f\.\[populationsansvar\] INTERSECT SELECT computed\.\[populationsansvar\]\)",
+            sql,
+        )
+
     def test_an_inherited_organisation_is_read_and_followed_on_the_referenced_table(self) -> None:
         """Read from dim.Organisation, the Location id never matches; unfollowed, it goes stale."""
         cfg = DW_KEYS_CONFIG["appointment"]
         _, applies = lookup_sql(cfg)
         assert "[dim].[Organisation]" not in applies
         assert re.search(r"FROM\s+\[fhir\]\.\[Location\]", applies, re.IGNORECASE)
-        organisation_part = candidates_sql(cfg).split("UNION")[-1]
+        organisation_part = candidates_sql(cfg)[0].split("UNION")[-1]
         follows_location = re.compile(
             r"\[performing_location_id\]\s+IN\s*\(\s*SELECT\s+\w+\.\[location_id\]\s+"
             r"FROM\s+\[fhir\]\.\[Location\]",
@@ -90,23 +133,35 @@ class TestLookupContract:
         """Swapped roles would put the referring organisation on the referred-to key."""
         expressions, applies = lookup_sql(DW_KEYS_CONFIG["service_request"])
         for role, column in [("henvist_til", "performer_id"), ("henvist_fra", "requester_id")]:
-            own_alias = rf"organisation_{role}\.dw_ek_Organisation\s*,\s*-1\s*\)\s*AS\s+"
+            own_alias = (
+                rf"organisation_{role}_0\.dw_ek_Organisation\s*,\s*-1\s*\)\s*,\s*-1\)\s*AS\s+"
+            )
             assert re.search(rf"{own_alias}dw_ek_Organisation_{role}\b", expressions)
-            block = applies.split(f") AS organisation_{role}")[0].rsplit("OUTER APPLY", 1)[1]
+            block = applies.split(f") AS organisation_{role}_0")[0].rsplit("OUTER APPLY", 1)[1]
             assert f"f.[{column}]" in block
 
     @pytest.mark.parametrize(
         ("columns", "message"),
         [
-            ({"patient_column": "patient_id"}, "together"),
-            ({"time_column_is_text": True}, "needs a time_column"),
+            ({"patient": PatientSource("patient_id")}, "together"),
+            ({"times": (TimeSource("start"),)}, "together"),
             ({"organisations": ()}, "at least one organisation"),
             (
-                {"organisations": (OrganisationKey("a_id"), OrganisationKey("b_id", "b"))},
+                {
+                    "organisations": (
+                        OrganisationKey((OrganisationSource("a_id"),)),
+                        OrganisationKey((OrganisationSource("b_id"),), "b"),
+                    )
+                },
                 "a role each",
             ),
             (
-                {"organisations": (OrganisationKey("a_id", "x"), OrganisationKey("b_id", "x"))},
+                {
+                    "organisations": (
+                        OrganisationKey((OrganisationSource("a_id"),), "x"),
+                        OrganisationKey((OrganisationSource("b_id"),), "x"),
+                    )
+                },
                 "distinct",
             ),
         ],
@@ -117,11 +172,53 @@ class TestLookupContract:
                 **{
                     "asset_suffix": "x",
                     "table": "X",
-                    "primary_key": "x_id",
-                    "organisations": (OrganisationKey("organization_id"),),
+                    "primary_keys": ("x_id",),
+                    "organisations": (OrganisationKey((OrganisationSource("organization_id"),)),),
                     **columns,
                 }
             )
+
+    def test_the_time_is_the_first_source_in_configured_order(self) -> None:
+        """Out of order, a diagnosis with its own onset would take its contact's start instead."""
+        _, applies = lookup_sql(SEVERAL_SOURCES)
+        row_time = applies.split(") AS row_time")[0].rsplit("CROSS APPLY", 1)[1]
+        positions = [row_time.index(c) for c in ("f.[onset]", "time_1.t", "time_2.t")]
+        assert row_time.lstrip(" (").startswith("SELECT COALESCE(")
+        assert positions == sorted(positions)
+        for i, (table, column) in enumerate(
+            [("Encounter", "encounter_id"), ("EpisodeOfCare", "episode_of_care_id")], 1
+        ):
+            block = applies.split(f") AS time_{i}")[0].rsplit("OUTER APPLY", 1)[1]
+            assert f"FROM [fhir].[{table}]" in block
+            assert f"= f.[{column}]" in block
+
+    def test_a_child_row_takes_its_borger_from_the_parent_row(self) -> None:
+        """Encounter_Location has no patient_id; both lookups and the borger delta go through
+        the encounter, or every stay gets -1 and a borger's new version never reaches it."""
+        cfg = DW_KEYS_CONFIG["encounter_location"]
+        _, applies = lookup_sql(cfg)
+        patient = applies.split(") AS patient\n")[0].rsplit("OUTER APPLY", 1)[1]
+        assert "FROM [fhir].[Encounter] AS v" in patient
+        assert "= f.[encounter_id]" in patient
+        assert applies.count("d.fhir_Patient_id = patient.patient_id") == 2
+        borger_part = candidates_sql(cfg)[0].split("UNION")[1]
+        assert re.search(
+            r"f\.\[encounter_id\]\s+IN\s*\(\s*SELECT v\.\[encounter_id\] FROM \[fhir\]\.\[Encounter\]"
+            r"[\s\S]*v\.\[patient_id\]\s+IN\s*\(\s*SELECT d\.fhir_Patient_id FROM \[dim\]\.\[Borger\]",
+            borger_part,
+        )
+
+    def test_an_empty_text_time_is_absent_not_1900(self) -> None:
+        """SQL Server converts '' to 1900-01-01, which would pick the borger's first version."""
+        assert "TRY_CONVERT(DATETIME2(0), REPLACE(LEFT(NULLIF(f.[x], N''), 19)" in time_value(
+            "f.[x]", is_text=True
+        )
+
+    def test_an_organisation_falls_through_a_referenced_minus_one(self) -> None:
+        """A referenced row's -1 is a value to COALESCE, so it would hide the next source."""
+        expressions, _ = lookup_sql(SEVERAL_SOURCES)
+        found = [f"NULLIF(organisation_{j}.dw_ek_Organisation, -1)" for j in range(2)]
+        assert f"COALESCE({', '.join(found)}, -1) AS dw_ek_Organisation" in expressions
 
 
 class _RecordingCursor:
@@ -152,19 +249,36 @@ class _RecordingCursor:
 
 @pytest.mark.unit
 @pytest.mark.parametrize(
-    ("name", "expected"),
+    ("cfg", "expected", "followed"),
     [
-        ("episode_of_care", ["fhir", "borger", "organisation"]),
-        ("location", ["fhir", "organisation"]),
-        ("service_request", ["fhir", "borger", "organisation", "organisation"]),
-        ("appointment", ["fhir", "borger", "organisation"]),
+        (EPISODE_OF_CARE, ["fhir", "borger", "organisation"], []),
+        (DW_KEYS_CONFIG["location"], ["fhir", "organisation"], []),
+        (
+            DW_KEYS_CONFIG["service_request"],
+            ["fhir", "borger", "organisation", "organisation"],
+            [],
+        ),
+        (DW_KEYS_CONFIG["appointment"], ["fhir", "borger", "organisation"], ["Location"]),
+        # Encounter is read for a time and an organisation, but followed in one part.
+        (
+            SEVERAL_SOURCES,
+            ["fhir", "borger", "organisation", "organisation", "organisation"],
+            ["Encounter", "EpisodeOfCare"],
+        ),
+        # The patient comes through the encounter, so the borger part follows fhir.Encounter;
+        # its time and organisation share one part.
+        (
+            DW_KEYS_CONFIG["encounter_location"],
+            ["fhir", "borger", "organisation", "organisation"],
+            ["Encounter", "Location"],
+        ),
     ],
+    ids=lambda value: value.table if isinstance(value, DWKeysConfig) else None,
 )
 def test_delta_binds_one_checkpoint_per_candidate_source_in_query_order(
-    name: str, expected: list[str]
+    cfg: DWKeysConfig, expected: list[str], followed: list[str]
 ) -> None:
     """A wrong count or order puts one source's watermark on another and skips changes."""
-    cfg = DW_KEYS_CONFIG[name]
     checkpoints = {
         cfg.checkpoint_fhir: "fhir",
         cfg.checkpoint_borger: "borger",
@@ -179,22 +293,38 @@ def test_delta_binds_one_checkpoint_per_candidate_source_in_query_order(
     reads_source = {
         "fhir": lambda part: not re.search(r"\bIN\s*\(", part),
         "borger": lambda part: "[dim].[Borger]" in part,
-        "organisation": lambda part: re.search(r"\[dim\]\.\[Organisation\]|\[fhir\]\.\[", part),
+        "organisation": lambda part: re.search(
+            r"\[dim\]\.\[Organisation\]|FROM \[fhir\]\.\[\w+\] AS v\b", part
+        ),
     }
     for part, source in zip(parts, expected, strict=True):
         assert reads_source[source](part), f"{source} checkpoint bound to: {part.strip()[:80]}"
+    followed_tables = [
+        table
+        for part, source in zip(parts, expected, strict=True)
+        if source == "organisation"
+        for table in re.findall(r"FROM \[fhir\]\.\[(\w+)\] AS v", part)
+    ]
+    assert sorted(followed_tables) == followed
+
+
+def _config(name: str) -> DWKeysConfig:
+    return SEVERAL_SOURCES if name == "several_sources" else DW_KEYS_CONFIG[name]
 
 
 def _distribution(name: str, **counts: int) -> dict[str, int]:
     """A key distribution for one config: every key found once, then ``counts`` on top."""
-    cfg = DW_KEYS_CONFIG[name]
+    cfg = _config(name)
     distribution = {
         f"{c}_{kind}": 1 if kind == "found" else 0
         for c in key_columns(cfg)
         for kind in ("found", "minus1")
     }
-    if cfg.time_column_is_text:
-        distribution["time_unparseable"] = 0
+    if cfg.has_borger:
+        distribution["populationsansvar_null_with_version"] = 0
+    for time in cfg.times:
+        if time.is_text:
+            distribution[f"time_unparseable_{time.label}"] = 0
     return {**distribution, **counts}
 
 
@@ -216,8 +346,19 @@ def _distribution(name: str, **counts: int) -> dict[str, int]:
         ("service_request", _distribution("service_request"), None),
         (
             "service_request",
-            _distribution("service_request", time_unparseable=2),
+            _distribution("service_request", time_unparseable_authored_on=2),
             "2 rows evaluated with a authored_on that cannot be parsed",
+        ),
+        (
+            "several_sources",
+            _distribution("several_sources", **{"time_unparseable_Encounter.period_start": 4}),
+            "4 rows evaluated with a Encounter.period_start that cannot be parsed",
+        ),
+        (
+            "several_sources",
+            _distribution("several_sources", dw_sk_Borger_minus1=5),
+            "dw_sk_Borger=5 (dim.Borger, or no time in onset, Encounter.period_start, "
+            "EpisodeOfCare.period_start)",
         ),
     ],
 )
@@ -225,7 +366,7 @@ def test_a_value_the_lookup_cannot_use_is_logged(
     name: str, distribution: dict[str, int], warning: str | None
 ) -> None:
     """A -1 or an unparseable time is a source value the lookup cannot use; unlogged it is drift."""
-    cfg = DW_KEYS_CONFIG[name]
+    cfg = _config(name)
     checkpoints = {
         cfg.checkpoint_fhir: "fhir",
         cfg.checkpoint_borger: "borger",
@@ -261,14 +402,11 @@ def test_dso_sync_waits_for_the_dw_keys_and_index_maintenance_for_the_sync(sof_n
 
 
 @pytest.mark.unit
-@pytest.mark.parametrize(
-    "name", sorted(n for n, c in DW_KEYS_CONFIG.items() if any(o.via for o in c.organisations))
-)
-def test_an_inherited_organisation_waits_for_the_referenced_tables_dw_keys(name: str) -> None:
-    """Run before it, the inherited key is the referenced row's key from the previous night."""
+@pytest.mark.parametrize("name", sorted(n for n, c in DW_KEYS_CONFIG.items() if c.references))
+def test_a_referenced_table_is_keyed_before_the_table_reading_it(name: str) -> None:
+    """Run before it, an inherited key or time is the referenced row's from the previous night."""
     graph = defs.resolve_asset_graph()
     cfg = DW_KEYS_CONFIG[name]
     parents = graph.get(AssetKey.from_user_string(cfg.asset_name)).parent_keys
-    for organisation in cfg.organisations:
-        if organisation.via is not None:
-            assert AssetKey.from_user_string(organisation.via.asset_name) in parents
+    for _, via in cfg.references:
+        assert AssetKey.from_user_string(via.asset_name) in parents

@@ -1,0 +1,40 @@
+# SPDX-FileCopyrightText: 2026 Enversion Journl ApS
+# SPDX-License-Identifier: AGPL-3.0-or-later
+#
+# This file is part of Healthpipe. See the LICENSE file in the project
+# root for the full AGPL-3.0 license text.
+
+dso_lineage:
+  Type: dimension
+  TableName: dim.Personale
+  Domain: [Shared]
+  Description: "Personaledimensionen: én række pr. person blandt EPJ-konti (EPJI) og lønsystemets personer (SilkeborgData) i fhir.Practitioner. Type 1. En person, som ingen levende konto eller SilkeborgData-række længere peger på, bliver stående med dw_is_deleted = 1, så fact rækker på personens nedlagte konti stadig har en person. Fra en fact rækkes personalekode går vejen via bridge.PersonaleKonto."
+  Grain: "Én række pr. person. En person er de EPJ-konti, der deler RegionsId (nøgle REGIONSID_<RegionsId>), eller en enkelt EPJ-konto eller SilkeborgData-person, som ingen RegionsId-gruppe samler (nøgle PRACTITIONER_<practitioner_id>)."
+  Privacy: >
+    Tabellen bærer navn og RegionsId på ansatte. CPR bruges kun under
+    indlæsningen til at koble konti og SilkeborgData-personer og gemmes ikke.
+    Adgangen følger DSO's almindelige adgangsstyring og er ikke
+    kolonnebegrænset.
+  Notes:
+    - "En levende EPJ-konto uden RegionsId hører til en RegionsId-gruppe, når den er den eneste levende konto uden RegionsId med sit CPR, og alle levende konti med CPR'et og et RegionsId har det samme RegionsId. Ellers er kontoen sin egen person. En slettet konto uden RegionsId beholder den person, den havde i bridge.PersonaleKonto. CPR bruges aldrig selv som nøgle: ét CPR står på flere hundrede konti uden RegionsId med forskellige navne, og de bliver derfor hver sin person."
+    - "En levende SilkeborgData-person kobles via CPR: står CPR'et på konti i én RegionsId-gruppe, hører personen til den. Står det i flere grupper, vinder en gruppe med en aktiv konto og derefter det mindste RegionsId. Står det kun på konti uden gruppe, hører personen til en af dem: en person med en aktiv konto først, derefter den mindste nøgle. Ellers er SilkeborgData-personen sin egen person. Et afløst CPR følger den række, der har det som tidligere CPR."
+    - "Samme person kan derfor stå mere end én gang: når personens konti har flere RegionsId, bliver hvert RegionsId en person; en gruppe, hvis CPR også står i en anden gruppe, der vandt SilkeborgData-koblingen, står uden kobling; og en SilkeborgData-person, hvis EPJ-konti ingen CPR har, står for sig selv."
+
+  SourceSystems:
+    - epji:          [EPJI.PRACTITIONER, EPJI.PRACTITIONER_IDENTIFIER]
+    - silkeborgdata: [arc.silkeborgdata_e26_pers]
+
+  Columns:
+    dw_ek_Personale:          { Type: PK, DataType: INT }
+    clean_code_Personale:     { DataType: NVARCHAR(300), Source: [epji.EPJI.PRACTITIONER_IDENTIFIER.VALUE], Description: "Personens nøgle.", Expr: "'REGIONSID_' + UPPER(TRIM(RegionsId)) for en RegionsId-gruppe, ellers 'PRACTITIONER_' + fhir.Practitioner.practitioner_id for den konto eller SilkeborgData-person, personen er dannet af" }
+    noegle_type:              { DataType: NVARCHAR(20), Description: "Hvordan personen er dannet: 'regionsid' (en RegionsId-gruppe) eller 'practitioner' (en enkelt konto eller SilkeborgData-person). 'ukendt' på den ukendte række." }
+    identifier_regionsid:     { DataType: NVARCHAR(64), Source: [epji.EPJI.PRACTITIONER_IDENTIFIER.VALUE], Description: "Gruppens RegionsId. NULL når noegle_type = 'practitioner'.", Expr: "UPPER(TRIM(VALUE)) hvor SYSTEM = 'http://example.org/BSK/RegionsId'" }
+    name_text:                { DataType: NVARCHAR(100), Source: [epji.EPJI.PRACTITIONER.NAME, silkeborgdata.arc.silkeborgdata_e26_pers.Navn], Description: "Personens fulde navn, fra én vinderrække.", Expr: "Vinderrækken blandt personens rækker: levende før slettet, EPJ-konto før SilkeborgData, aktiv først, derefter senest opdateret og til sidst mindste practitioner_id. SilkeborgData-navnet bruges altså kun, når personen ingen levende EPJ-konto har. name_family og name_given kommer fra samme række." }
+    name_family:              { DataType: NVARCHAR(100), Source: [epji.EPJI.PRACTITIONER.FAMILY_NAME, silkeborgdata.arc.silkeborgdata_e26_pers.Navn], Description: "Efternavn fra samme vinderrække som name_text." }
+    name_given:               { DataType: NVARCHAR(100), Source: [epji.EPJI.PRACTITIONER.GIVEN_NAME, silkeborgdata.arc.silkeborgdata_e26_pers.Navn], Description: "Første fornavn fra samme vinderrække som name_text." }
+    active:                   { DataType: BIT, Source: [epji.EPJI.PRACTITIONER.STATE, silkeborgdata.arc.silkeborgdata_e26_pers.Udtraeksdato], Description: "1 når mindst én levende EPJ-konto er aktiv, eller personen er med i SilkeborgDatas seneste lønudtræk." }
+    antal_epj_konti:          { DataType: INT, Description: "Antal levende EPJ-konti i personen." }
+    antal_aktive_epj_konti:   { DataType: INT, Source: [epji.EPJI.PRACTITIONER.STATE], Description: "Antal levende, aktive EPJ-konti i personen." }
+    koblet_til_silkeborgdata: { DataType: BIT, Source: [silkeborgdata.arc.silkeborgdata_e26_pers.CprNr, epji.EPJI.PRACTITIONER_IDENTIFIER.VALUE], Description: "1 når personen er koblet til en levende SilkeborgData-person. 0 betyder 'ikke koblet', ikke 'findes ikke i SilkeborgData': personen kan stå i SilkeborgData, når en anden gruppe med samme CPR vandt koblingen, når kun et afløst CPR rammer gruppen, eller når EPJ-kontiene ingen CPR har." }
+    aktiv_i_silkeborgdata:    { DataType: BIT, Source: [silkeborgdata.arc.silkeborgdata_e26_pers.Udtraeksdato], Description: "1 når den koblede SilkeborgData-person er med i det seneste lønudtræk." }
+    dw_is_deleted:            { DataType: BIT, Description: "1 når ingen levende EPJ-konto eller SilkeborgData-række længere hører til personen, fx fordi en konto uden RegionsId har fået et og er flyttet til en gruppe. Rækken slettes ikke, og active, antallene og SilkeborgData-flagene sættes til 0." }

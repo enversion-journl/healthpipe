@@ -28,7 +28,7 @@ from datetime import date, datetime
 import dagster as dg
 from core.resources import MSSQLResource
 from DSA.CodeSystem.utils import merge_codesystem_tables, touch_concepts
-from DSA.FHIR.utils.sql_on_fhir.period_keys import DW_TIMEZONE
+from utils.business_time import DW_TIMEZONE
 from utils.sor_codes import parse_sor_date
 
 __all__ = [

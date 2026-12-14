@@ -54,6 +54,7 @@ from datetime import datetime
 from typing import Any, Protocol, TypeVar
 
 from core.file_delivery import DELIMITER
+from utils.sql.write_timestamp import WRITE_TIMESTAMP_UTC
 from utils.sql_safety import safe_bracket_quote
 
 T = TypeVar("T")
@@ -69,8 +70,8 @@ MOJIBAKE_MARKERS: tuple[str, str] = ("�", "ï¿½")
 # The delivery and audit columns every ext landing table ends with.
 _TRAILING_LINES = (
     "[leverance_dato] DATE NOT NULL",
-    "[dw_timestamp_insert] DATETIME2(0) NOT NULL DEFAULT GETDATE()",
-    "[dw_timestamp_update] DATETIME2(0) NOT NULL DEFAULT GETDATE()",
+    "[dw_timestamp_insert] DATETIME2(0) NOT NULL DEFAULT SYSUTCDATETIME()",
+    "[dw_timestamp_update] DATETIME2(0) NOT NULL DEFAULT SYSUTCDATETIME()",
 )
 
 # Members whose row counts are not part of the export log's control totals.
@@ -285,7 +286,7 @@ def upsert_register(
     cursor.execute(
         f"MERGE [meta].{safe_bracket_quote(table)} AS tgt USING (SELECT {source}) AS src ON {on} "
         f"WHEN MATCHED{condition} THEN UPDATE SET {updates}"
-        "tgt.[dw_timestamp_update] = CAST(SYSDATETIME() AS DATETIME2(0)) "
+        f"tgt.[dw_timestamp_update] = {WRITE_TIMESTAMP_UTC} "
         f"WHEN NOT MATCHED THEN INSERT ({columns}) VALUES ({src_columns});",
         tuple(values.values()),
     )

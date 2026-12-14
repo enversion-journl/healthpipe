@@ -41,23 +41,11 @@ def _read(path: Path) -> str:
 # ---------------------------------------------------------------------------
 
 
-def test_pre_stg_dedups_lafth_on_business_key():
-    """Plausible bug: the lafth join is left undeduplicated. arc.ils_lafth
-    upserts on prrowid alone, so several rowids can sit on the same
-    (lnr, aftale) — notably when Progress recreates a record under a new rowid.
-    Without dedup the INNER JOIN fans out and dim.Aftale can serve a stale
-    candidate."""
-    src = _read(DSA_SQL / "staging" / "pre_stg_Vareaftaler_ils.py")
-    assert (
-        "PARTITION BY h.lnr, h.aftale" in src
-    ), "the lafth join must be deduplicated (ROW_NUMBER rn=1) on (lnr, aftale)"
-
-
-def test_pre_stg_lafth_dedup_prefers_newest_archive_row():
+def test_stg_dim_lafth_dedup_prefers_newest_archive_row():
     """Plausible bug: the tiebreaker degrades to prrowid alone (as in the fct
     chain, where only the header's EXISTENCE matters). In the dimension the
     header's VALUES matter, so the newest archive row has to win."""
-    src = _read(DSA_SQL / "staging" / "pre_stg_Vareaftaler_ils.py")
+    src = _read(DSA_SQL / "staging" / "stg_dim_Aftale_ils.py")
     assert (
         "ORDER BY h.dw_timestamp_update DESC, h.prrowid DESC" in src
     ), "newest archive row must win; prrowid DESC is only a deterministic tiebreaker"
@@ -125,15 +113,6 @@ def test_dim_aftale_ddl_is_type1():
     assert "[alle_maa_benytte]" in block, "the Type 1 table must keep alle_maa_benytte"
 
 
-def test_vw_dim_aftale_has_no_soft_delete_filter():
-    """Plausible bug: the view still filters on dw_is_deleted, which no longer
-    exists — or filters expired agreements away."""
-    views = _read(DDL / "views" / "erp" / "01_vw_dim.sql")
-    start = views.index("CREATE OR ALTER VIEW [vw_dim].[Aftale]")
-    block = views[start : views.index("GO", start)]
-    assert "dw_is_deleted" not in block, "vw_dim.Aftale must not filter on dw_is_deleted"
-
-
 def test_dso_sync_keys_dim_aftale_on_entity_key_alone():
     """Plausible bug: the sync config keeps the composite key
     [dw_ek_Aftale, dw_valid_from], which no longer exists."""
@@ -178,7 +157,7 @@ _LAFTH_ENRICHMENT_DIM_COLUMNS = [
     "standard_leveringsdage",
     "dw_ek_Dato_sysdato",
     "dato_tid_sysdato",
-    "bruger",
+    "dw_ek_ILSBruger_ajourfoert_af",
     "aktiv",
     "fragt_beloeb",
     "sw_fragt",
@@ -192,8 +171,8 @@ _LAFTH_ENRICHMENT_DIM_COLUMNS = [
 def test_merge_writes_every_lafth_enrichment_column():
     """Plausible bug: a column is dropped from the MERGE's SET or INSERT list.
     That is the only silent break in the chain — the dim column stays NULL while
-    the pipeline stays green. A column missing from pre_stg, stg, the DDL or the
-    migration makes the next layer fail loudly with "Invalid column name"."""
+    the pipeline stays green. A column missing from stg, the DDL or the migration
+    makes the next layer fail loudly with "Invalid column name"."""
     dim = _read(DSA_SQL / "dim" / "dim_Aftale.py")
     set_block = dim[dim.index("UPDATE SET") : dim.index("WHEN NOT MATCHED BY TARGET")]
     insert_columns = dim[dim.index("INSERT (") : dim.index("VALUES (")]

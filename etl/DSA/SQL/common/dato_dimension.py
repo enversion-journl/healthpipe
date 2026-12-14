@@ -64,3 +64,14 @@ def dato_key(dt_sql: str) -> str:
 def dato_tid(dt_sql: str) -> str:
     """Raw companion timestamp expression (NULL when unparseable)."""
     return f"TRY_CONVERT(DATETIME2, {dt_sql})"
+
+
+def dato_tid_med_sekunder(dato_sql: str, sekunder_sql: str) -> str:
+    """ILS date plus seconds after midnight as one DATETIME2; the date alone without seconds."""
+    return f"""CASE
+                WHEN {dato_sql} IS NOT NULL AND {sekunder_sql} IS NOT NULL
+                THEN DATEADD(SECOND, {sekunder_sql}, CAST({dato_sql} AS DATETIME2))
+                WHEN {dato_sql} IS NOT NULL
+                THEN CAST({dato_sql} AS DATETIME2)
+                ELSE NULL
+            END"""

@@ -19,7 +19,7 @@ Verificerer (spec: docs/source_systems/udredningsret/udredningsret_model.md,
 afsnit 4 og 6; beslutning U2-U13):
 
 1. FULD INDLAESNING: facten har én raekke pr. stagede forloeb, deler PK med
-   dim.UdredningsretEgenskaber (praecis én egenskabsraekke pr. fact-raekke),
+   dim.Udredningsforloeb (praecis én egenskabsraekke pr. fact-raekke),
    klassifikationsdimensionen har ét medlem pr. attributkombination med de
    rendrede danske tekster (inkl. 'Ikke i opgørelsen' for blanke flag og
    SKS-teksten paa forloebslabel), dim.Forloebsmarkoer baerer bilag 1-grupperne
@@ -66,7 +66,7 @@ import pytest
 from core.dfm_config import RunModeConfig
 from DSA.SQL.common.dato_dimension import DATO_BLANK_KEY
 from DSA.SQL.dim.dim_Forloebsmarkoer import dim_Forloebsmarkoer
-from DSA.SQL.dim.dim_UdredningsretEgenskaber import dim_UdredningsretEgenskaber
+from DSA.SQL.dim.dim_Udredningsforloeb import dim_Udredningsforloeb
 from DSA.SQL.dim.dim_UdredningsretKlassifikation import dim_UdredningsretKlassifikation
 from DSA.SQL.fct.fct_Udredningsforloeb import fct_Udredningsforloeb
 from DSA.SQL.fct.fct_UdredningsretMarkoer import fct_UdredningsretMarkoer
@@ -77,10 +77,10 @@ from DSA.SQL.map.map_UdredningsretKlassifikation import map_UdredningsretKlassif
 from DSA.SQL.map.map_UdredningsretMarkoer import map_UdredningsretMarkoer
 from DSA.SQL.staging.udredningsret_kolonner import (
     AARSAG_TEKSTER,
-    DIM_EGENSKABER_DWH_TABLE,
-    DIM_EGENSKABER_TABLE,
     DIM_FORLOEBSMARKOER_DWH_TABLE,
     DIM_KLASSIFIKATION_DWH_TABLE,
+    DIM_UDREDNINGSFORLOEB_DWH_TABLE,
+    DIM_UDREDNINGSFORLOEB_TABLE,
     FCT_FORLOEB_DWH_TABLE,
     FCT_FORLOEB_TABLE,
     FCT_MARKOER_DWH_TABLE,
@@ -155,7 +155,7 @@ FORLOEBSLABEL_REVIDERET = "Almen udredning (revideret)"
 DWH_TABELLER = (
     (FCT_FORLOEB_DWH_TABLE, None),
     (FCT_MARKOER_DWH_TABLE, None),
-    (DIM_EGENSKABER_DWH_TABLE, "dw_ek_Udredningsforloeb"),
+    (DIM_UDREDNINGSFORLOEB_DWH_TABLE, "dw_ek_Udredningsforloeb"),
     (DIM_KLASSIFIKATION_DWH_TABLE, "dw_ek_UdredningsretKlassifikation"),
     (DIM_FORLOEBSMARKOER_DWH_TABLE, "dw_ek_Forloebsmarkoer"),
     (MAP_FORLOEB_TABLE, "dw_ek_Udredningsforloeb"),
@@ -200,7 +200,7 @@ def koer_dwh(resource, mode: str = "delta") -> dict[str, dg.MaterializeResult]:
         ("map_UdredningsretKlassifikation", map_UdredningsretKlassifikation),
         ("map_Forloebsmarkoer", map_Forloebsmarkoer),
         ("map_UdredningsretMarkoer", map_UdredningsretMarkoer),
-        ("dim_UdredningsretEgenskaber", dim_UdredningsretEgenskaber),
+        ("dim_Udredningsforloeb", dim_Udredningsforloeb),
         ("dim_UdredningsretKlassifikation", dim_UdredningsretKlassifikation),
         ("dim_Forloebsmarkoer", dim_Forloebsmarkoer),
         ("fct_Udredningsforloeb", fct_Udredningsforloeb),
@@ -448,7 +448,7 @@ def test_1_fuld_indlaesning_bygger_facten_og_dimensionerne(
     assert (
         scalar(
             dwh_db,
-            f"SELECT COUNT(*) FROM {FCT_FORLOEB_DWH_TABLE} f JOIN {DIM_EGENSKABER_DWH_TABLE} d "
+            f"SELECT COUNT(*) FROM {FCT_FORLOEB_DWH_TABLE} f JOIN {DIM_UDREDNINGSFORLOEB_DWH_TABLE} d "
             "ON d.[dw_ek_Udredningsforloeb] = f.[dw_ek_Udredningsforloeb]",
         )
         == stagede_forloeb
@@ -456,7 +456,7 @@ def test_1_fuld_indlaesning_bygger_facten_og_dimensionerne(
     assert (
         scalar(
             dwh_db,
-            f"SELECT COUNT(*) FROM {FCT_FORLOEB_DWH_TABLE} f LEFT JOIN {DIM_EGENSKABER_DWH_TABLE} d "
+            f"SELECT COUNT(*) FROM {FCT_FORLOEB_DWH_TABLE} f LEFT JOIN {DIM_UDREDNINGSFORLOEB_DWH_TABLE} d "
             "ON d.[dw_ek_Udredningsforloeb] = f.[dw_ek_Udredningsforloeb] "
             "WHERE d.[dw_ek_Udredningsforloeb] IS NULL",
         )
@@ -731,7 +731,7 @@ def test_2_delta_efter_leverance_b_holder_noeglen_og_overskriver_attributterne(
     # Type 1: egenskabsdimensionen baerer SDS' nye F_ID paa den SAMME noegle
     assert raekker(
         dwh_db,
-        f"SELECT [f_id], [clean_code_Udredningsforloeb] FROM {DIM_EGENSKABER_DWH_TABLE} "
+        f"SELECT [f_id], [clean_code_Udredningsforloeb] FROM {DIM_UDREDNINGSFORLOEB_DWH_TABLE} "
         "WHERE [dw_ek_Udredningsforloeb] = ?",
         dw_ek,
     ) == [("9001", clean_code)]
@@ -975,7 +975,7 @@ def test_5_nyt_opgoerelseskvartal_flytter_datonoeglen(dwh_db):
     assert (
         scalar(
             dwh_db,
-            f"SELECT [opgoerelseskvartal] FROM {DIM_EGENSKABER_DWH_TABLE} "
+            f"SELECT [opgoerelseskvartal] FROM {DIM_UDREDNINGSFORLOEB_DWH_TABLE} "
             "WHERE [dw_ek_Udredningsforloeb] = ?",
             dw_ek,
         )
@@ -1009,7 +1009,7 @@ def test_6_revideret_sks_tekst_naar_alle_medlemmer(dwh_db):
     assert (
         scalar(
             dwh_db,
-            f"SELECT COUNT(*) FROM {DIM_EGENSKABER_TABLE} s "
+            f"SELECT COUNT(*) FROM {DIM_UDREDNINGSFORLOEB_TABLE} s "
             f"JOIN {DIM_KLASSIFIKATION_DWH_TABLE} k ON k.[clean_code_UdredningsretKlassifikation] "
             "= s.[clean_code_UdredningsretKlassifikation] "
             "WHERE k.[dw_ek_UdredningsretKlassifikation] = ?",

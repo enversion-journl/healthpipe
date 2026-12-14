@@ -4,9 +4,9 @@
 # This file is part of Healthpipe. See the LICENSE file in the project
 # root for the full AGPL-3.0 license text.
 
-"""Guardrail: fct.Faktura and fct.Fakturalinje must depend on map.ean / dim.ean.
+"""Guardrail: fct.Faktura and fct.Fakturalinje must depend on map.EAN / dim.EAN.
 
-Both fact tables resolve dw_ek_EAN_regningsmodtager by LEFT JOINing map.ean
+Both fact tables resolve dw_ek_EAN_regningsmodtager by LEFT JOINing map.EAN
 (unresolved -> -1). If the fact asset runs before map_EAN/dim_EAN are
 materialized, the ean map can be empty/stale and every fact row silently gets
 dw_ek_EAN_regningsmodtager = -1.
@@ -43,7 +43,7 @@ class TestFctEanFkOrdering:
         missing = _REQUIRED_EAN_DEPS - deps
         assert not missing, (
             f"fct_Faktura is missing ean FK dependencies {sorted(missing)}. "
-            "It resolves dw_ek_EAN_regningsmodtager against map.ean and must run "
+            "It resolves dw_ek_EAN_regningsmodtager against map.EAN and must run "
             f"after them. Current deps: {sorted(deps)}"
         )
 
@@ -52,6 +52,6 @@ class TestFctEanFkOrdering:
         missing = _REQUIRED_EAN_DEPS - deps
         assert not missing, (
             f"fct_Fakturalinje is missing ean FK dependencies {sorted(missing)}. "
-            "It resolves dw_ek_EAN_regningsmodtager against map.ean and must run "
+            "It resolves dw_ek_EAN_regningsmodtager against map.EAN and must run "
             f"after them. Current deps: {sorted(deps)}"
         )

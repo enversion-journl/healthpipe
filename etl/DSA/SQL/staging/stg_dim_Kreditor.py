@@ -20,8 +20,9 @@ mysupply): the map only needs the changed CVR key set + source flags, and the
 descriptive attributes are enriched directly from the arc.* archives in
 dim_Kreditor.
 
-Grain: clean_code_Kreditor (CVR). Each source's CleanCode formula is kept
-exactly as its downstream flows use it, so existing map keys keep matching.
+Grain: clean_code_Kreditor (CVR). All three sources, and every flow that
+looks the key up, build it with sql_cvr_cleancode_from_column, so one tax id
+gives one member whichever system it comes from.
 """
 
 from core.dfm_config import RunModeConfig
@@ -30,7 +31,6 @@ from core.resources import MSSQLResource
 from dagster import AssetExecutionContext, AssetKey, MaterializeResult, asset
 from utils.sql.tax_id_sql import (
     sql_cvr_cleancode_from_column,
-    sql_cvr_cleancode_from_juridisk_enhed,
     sql_ils_kreditor_cleancode,
 )
 
@@ -65,9 +65,9 @@ def _build_stg_sql(checkpoint: str | None) -> str:
 
     return f"""
     ;WITH sources AS (
-        -- SydAX: CVR from JuridiskEnhed (DK prefix stripped, no space removal)
+        -- SydAX: CVR from JuridiskEnhed
         SELECT DISTINCT
-            {sql_cvr_cleancode_from_juridisk_enhed("k.JuridiskEnhed")} AS clean_code_Kreditor,
+            {sql_cvr_cleancode_from_column("k.JuridiskEnhed")} AS clean_code_Kreditor,
             1 AS dw_source_sydax,
             0 AS dw_source_ils,
             0 AS dw_source_mysupply
@@ -77,8 +77,8 @@ def _build_stg_sql(checkpoint: str | None) -> str:
 
         UNION ALL
 
-        -- ILS: CVR from lev.se_nr (spaces removed, DK prefix stripped). giro =
-        -- 'Person' rows yield NULL (se_nr is a birth date/CPR) and drop out below.
+        -- ILS: CVR from lev.se_nr. giro = 'Person' rows yield NULL (se_nr is a
+        -- birth date/CPR) and drop out below.
         SELECT DISTINCT
             {sql_ils_kreditor_cleancode("lev.se_nr")} AS clean_code_Kreditor,
             0, 1, 0
@@ -88,7 +88,7 @@ def _build_stg_sql(checkpoint: str | None) -> str:
 
         UNION ALL
 
-        -- MySupply: CVR from metadata.LeverandorCVR (shared helper formula)
+        -- MySupply: CVR from metadata.LeverandorCVR
         SELECT DISTINCT
             {sql_cvr_cleancode_from_column("m.LeverandorCVR")} AS clean_code_Kreditor,
             0, 0, 1
@@ -96,11 +96,8 @@ def _build_stg_sql(checkpoint: str | None) -> str:
         WHERE m.LeverandorCVR IS NOT NULL
           AND LTRIM(RTRIM(m.LeverandorCVR)) <> ''{cp_filter("m")}{header_delta_branch}
     )
-    -- clean_code_Kreditor is inferred from the union; the MySupply branch reads
-    -- arc.mysupply_metadata.LeverandorCVR (NVARCHAR(MAX)), so the SELECT INTO
-    -- column would inherit NVARCHAR(MAX) — invalid as an index key column. Bind
-    -- it to NVARCHAR(255) (the map.Kreditor/dim.Kreditor column width) so the
-    -- unique clustered index builds and the map MERGE gets no implicit convert.
+    -- Bound to NVARCHAR(255), the map.Kreditor/dim.Kreditor column width; the
+    -- union infers a wider type.
     SELECT
         CAST(clean_code_Kreditor AS NVARCHAR(255)) AS clean_code_Kreditor,
         CAST(MAX(dw_source_sydax) AS BIT) AS dw_source_sydax,

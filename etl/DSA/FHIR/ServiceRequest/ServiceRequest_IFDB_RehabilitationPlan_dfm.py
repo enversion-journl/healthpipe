@@ -30,14 +30,12 @@ from core.dfm_manager import DfmManager
 from core.resources import FHIRDatabaseResource, MSSQLResource
 
 # Generic (resource-agnostic) DFM helpers shared with the DocumentReference
-# transforms — a scalar sub-field builder, a per-batch child-row fetch, and the
-# fhir_server checkpoint advance. Reused rather than duplicated.
-from DSA.FHIR.DocumentReference.document_reference_common import (
-    append_subfield,
-    fetch_child_rows_for_batch,
-)
+# transforms — a scalar sub-field builder and the fhir_server checkpoint advance.
+# Reused rather than duplicated.
+from DSA.FHIR.DocumentReference.document_reference_common import append_subfield
 from DSA.FHIR.utils.dfm_query import build_fhir_archive_query
 from DSA.FHIR.utils.fhir_checkpoint import advance_fhir_checkpoint
+from DSA.FHIR.utils.ifdb.arc_lookup import chunked_in_fetch_grouped
 from DSA.FHIR.utils.ifdb.fhir_posting import post_resources_direct, prepare_resources_for_upsert
 from DSA.FHIR.utils.ifdb.patient_cpr_fallback import build_patient_cpr_fallback
 from DSA.FHIR.utils.ifdb.posting_config import TAG_CHUNK_SIZE, TAG_MAX_WORKERS
@@ -407,12 +405,13 @@ def fhir_server_rehabilitation_plan_dfm(
                     )
 
                     plan_ids = [str(r["OBJECT_ID"]) for r in batch if r.get("OBJECT_ID")]
-                    receivers_by_plan = fetch_child_rows_for_batch(
-                        mssql_target_staging,
-                        "arc.ifdb_rehabilitation_plan_receiver",
-                        "OBJECT_ID",
+                    receivers_by_plan = chunked_in_fetch_grouped(
                         plan_ids,
-                        list(REHABILITATION_PLAN_RECEIVER_COLUMNS),
+                        table="arc.ifdb_rehabilitation_plan_receiver",
+                        columns=REHABILITATION_PLAN_RECEIVER_COLUMNS,
+                        where_column="OBJECT_ID",
+                        mssql=mssql_target_staging,
+                        key_fn=lambda row: str(row["OBJECT_ID"]),
                     )
 
                     requests = _transform_rehabilitation_plans_to_fhir(batch, receivers_by_plan)

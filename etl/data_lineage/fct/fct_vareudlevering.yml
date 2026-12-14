@@ -13,7 +13,7 @@ dso_lineage:
 
   SourceSystems:
     - ils_udlev: [dbo.udlev]
-    - ils: [dbo.vare]
+    - ils: [dbo.vare, dbo.zz_oper]
     - lager_codesystem: [codesystem.LagerConcept]
 
   Columns:
@@ -73,11 +73,22 @@ dso_lineage:
         lvnr_1) fra kilderaekken; raekker uden lvnr_1 faar -1. Yderligere
         Vare-relationer kan potentielt oploeses ad hoc via dw_ek_ILSVare ->
         bridge.LeverandoervareILSVare, men det er bevidst ikke indbygget i modellen.
+    dw_ek_ILSBruger_ajourfoert_af: { Type: FK, DataType: INT, FK-Target: dim.ILSBruger, Source: [ils_udlev.dbo.udlev.bruger, ils.dbo.zz_oper.bd_init, ils.dbo.zz_oper.bd_oprid], Description: "Brugeren, der senest ajourførte udleveringslinjen; slås op på initialer og ellers bruger-id i zz_oper, og uden match peger den på en udledt bruger (er_udledt = 1). -1 når værdien er tom, over 6 tegn (herunder CPR-numre) eller en liste. En delta-kørsel opløser kun de rækker, den genindlæser." }
+    dw_ek_ILSLeverandoer:
+      Type: FK
+      DataType: INT
+      Source: [ils_udlev.dbo.udlev.lnr]
+      Description: >
+        Leverandoeren paa udleveringslinjen (ILS-leverandoernummer); -1 naar ILS
+        ikke har registreret en leverandoer paa linjen, eller naar
+        leverandoernummeret ikke findes i dim.ILSLeverandoer. CVR-niveauet naas
+        via dim.ILSLeverandoer.dw_ek_Kreditor.
 
     dw_ek_Dato_vareudlevering: { Type: FK, DataType: INT, Source: [ils_udlev.dbo.udlev.udldto] }
     dw_ek_Dato_udloeb:     { Type: FK, DataType: INT, Source: [ils_udlev.dbo.udlev.udlobdto] }
     dw_ek_Dato_postering:  { Type: FK, DataType: INT, Source: [ils_udlev.dbo.udlev.postdto] }
     dw_ek_Dato_aflevering: { Type: FK, DataType: INT, Source: [ils_udlev.dbo.udlev.aflevdto] }
+    dw_ek_Dato_ajourfoert: { Type: FK, DataType: INT, FK-Target: dim.Dato, Source: [ils_udlev.dbo.udlev.sysdato], Description: "Dato for seneste ajourføring af udleveringslinjen i ILS. Datoer uden for dim.Dato's interval lander paa foer-/efter-medlemmerne (-2/99999999)." }
 
     vareudlevering_antal:  { Type: Measure, DataType: DECIMAL(18,4), Source: [ils_udlev.dbo.udlev.udlant] }
     vareudlevering_beloeb: { Type: Measure, DataType: DECIMAL(19,4), Source: [ils_udlev.dbo.udlev.udlbel] }
@@ -89,7 +100,9 @@ dso_lineage:
     dato_tid_udloeb:         { DataType: DATETIME2, Source: [ils_udlev.dbo.udlev.udlobdto] }
     dato_tid_postering:      { DataType: DATETIME2, Source: [ils_udlev.dbo.udlev.postdto] }
     dato_tid_aflevering:     { DataType: DATETIME2, Expr: "DATEADD(SECOND, aflevklk, aflevdto)" }
+    dato_tid_ajourfoert:     { DataType: DATETIME2, Source: [ils_udlev.dbo.udlev.sysdato] }
 
     dw_haendelsestidspunkt: { DataType: DATETIME2, Expr: "DATEADD(SECOND, udlklk, udldto)" }
   Notes:
     - "Transaktionsdimension: dw_ek_Vareudlevering er en delt nøgle med dim.Vareudlevering (begge sourced fra map.Vareudlevering via clean_code_Vareudlevering)."
+    - "Den ajourførende bruger (bruger) er initialer. Opslaget går på initialer og ellers på bruger-id, som for alle kolonner med initialer, fordi ILS i nogle af dem skrev login-id i stedet for initialer indtil 2020-06-16. I udlev.bruger er der ikke målt nogen værdi, der kun matcher et bruger-id."

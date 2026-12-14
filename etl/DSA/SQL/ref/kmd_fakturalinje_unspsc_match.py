@@ -10,7 +10,8 @@ ref.KMDFakturalinjeUNSPSCMatch — KMD-only UNSPSC match lookup.
 Pre-computed tiered match keys from KMD SpendAnalysisLines. MySupply joins in
 fct_apply_fakturalinje_unspsc (primary + header cvr branches).
 
-Delta: MERGE scoped to KMD invoices changed since the ref DFM checkpoint.
+Delta: MERGE rebuilds the kreditor/faktura pairs of current KMD invoices changed since the
+ref DFM checkpoint, from every current invoice with that pair.
 full_load / first run rebuilds the entire KMD match set.
 """
 
@@ -19,7 +20,21 @@ from core.dfm_config import RunModeConfig
 from core.dfm_manager import DfmManager
 from core.resources import MSSQLResource
 from DSA.SQL.common.unspsc_match_shared import MATCH_CURRENCY_SCALE, sql_match_currency
-from utils.sql.tax_id_sql import sql_strip_tax_id_country_prefix
+from utils.sql.tax_id_sql import sql_cvr_cleancode_from_column
+from utils.sql.write_timestamp import WRITE_TIMESTAMP_UTC
+
+KMD_CLEAN_CODE_KREDITOR_SQL = sql_cvr_cleancode_from_column("inv.[SupplierCompanyTaxID]")
+KMD_CLEAN_CODE_FAKTURA_SQL = (
+    "'FAKTURA_' + UPPER(LTRIM(RTRIM(REPLACE(inv.[InvoiceNumber], ' ', ''))))"
+)
+
+UNKEYED_TAX_ID_COUNT_SQL = f"""
+SELECT COUNT(*)
+FROM [arc].[kmd_uddata_invoice] inv
+WHERE inv.[DW_IsCurrent] = 1
+  AND NULLIF(LTRIM(RTRIM(inv.[SupplierCompanyTaxID])), '') IS NOT NULL
+  AND {KMD_CLEAN_CODE_KREDITOR_SQL} IS NULL
+"""
 
 MAX_CHECKPOINT_SQL = """
 SELECT CONVERT(
@@ -110,8 +125,8 @@ KmdAggregated AS (
 ),
 KmdExpanded AS (
     SELECT
-        'CVR_' + {sql_strip_tax_id_country_prefix("inv.[SupplierCompanyTaxID]")} AS clean_code_kreditor,
-        'FAKTURA_' + UPPER(LTRIM(RTRIM(REPLACE(inv.[InvoiceNumber], ' ', '')))) AS clean_code_faktura,
+        {KMD_CLEAN_CODE_KREDITOR_SQL} AS clean_code_kreditor,
+        {KMD_CLEAN_CODE_FAKTURA_SQL} AS clean_code_faktura,
         {sql_match_currency("inv.[LineExtensionTotalAmount]")} AS invoice_total,
         agg.line_amount_sum,
         agg.InvoicedQuantity_Sum,
@@ -124,8 +139,7 @@ KmdExpanded AS (
         AND inv.[DW_IsCurrent] = 1
     WHERE inv.[InvoiceNumber] IS NOT NULL
       AND LTRIM(RTRIM(inv.[InvoiceNumber])) <> ''
-      AND inv.[SupplierCompanyTaxID] IS NOT NULL
-      AND LTRIM(RTRIM(inv.[SupplierCompanyTaxID])) <> ''
+      AND {KMD_CLEAN_CODE_KREDITOR_SQL} IS NOT NULL
 ),
 KmdCandidatesTier1 AS (
     SELECT
@@ -218,22 +232,21 @@ MatchRows AS (
 """
 
 
-def build_affected_invoices_cte(*, checkpoint_param: str) -> str:
-    """Invoices touched by KMD arc delta since checkpoint."""
+def build_affected_invoices_sql(*, checkpoint_param: str) -> str:
+    """#AffectedInvoices: invoices touched by KMD arc delta since checkpoint."""
     return f"""
-;WITH AffectedInvoices AS (
-    SELECT DISTINCT sal.[DW_SK_Invoice]
-    FROM [arc].[kmd_uddata_spend_analysis_lines] sal
-    WHERE sal.[DW_SK_Invoice] IS NOT NULL
-      AND sal.[dw_timestamp_update] > '{checkpoint_param}'
-    UNION
-    SELECT DISTINCT sal.[DW_SK_Invoice]
-    FROM [arc].[kmd_uddata_spend_analysis_lines] sal
-    INNER JOIN [arc].[kmd_uddata_invoice] inv
-        ON inv.[DW_SK_Invoice] = sal.[DW_SK_Invoice]
-    WHERE sal.[DW_SK_Invoice] IS NOT NULL
-      AND inv.[dw_timestamp_update] > '{checkpoint_param}'
-)
+SELECT DISTINCT sal.[DW_SK_Invoice]
+INTO #AffectedInvoices
+FROM [arc].[kmd_uddata_spend_analysis_lines] sal
+WHERE sal.[DW_SK_Invoice] IS NOT NULL
+  AND sal.[dw_timestamp_update] > '{checkpoint_param}'
+UNION
+SELECT DISTINCT sal.[DW_SK_Invoice]
+FROM [arc].[kmd_uddata_spend_analysis_lines] sal
+INNER JOIN [arc].[kmd_uddata_invoice] inv
+    ON inv.[DW_SK_Invoice] = sal.[DW_SK_Invoice]
+WHERE sal.[DW_SK_Invoice] IS NOT NULL
+  AND inv.[dw_timestamp_update] > '{checkpoint_param}';
 """
 
 
@@ -243,7 +256,7 @@ def build_ref_merge_sql(*, full_scope: bool, checkpoint_param: str) -> str:
         invoice_filter = ""
         soft_delete_predicate = "tgt.[dw_is_deleted] = 0"
     else:
-        invoice_filter = "sal.[DW_SK_Invoice] IN (SELECT DW_SK_Invoice FROM AffectedInvoices)"
+        invoice_filter = "sal.[DW_SK_Invoice] IN (SELECT DW_SK_Invoice FROM #AffectedPairInvoices)"
         soft_delete_predicate = (
             "tgt.[dw_is_deleted] = 0 "
             "AND EXISTS ("
@@ -256,23 +269,30 @@ def build_ref_merge_sql(*, full_scope: bool, checkpoint_param: str) -> str:
 
     affected_pairs_block = ""
     if not full_scope:
-        affected_pairs_cte = build_affected_invoices_cte(checkpoint_param=checkpoint_param)
+        affected_invoices_sql = build_affected_invoices_sql(checkpoint_param=checkpoint_param)
         affected_pairs_block = f"""
-{affected_pairs_cte}
+{affected_invoices_sql}
 SELECT DISTINCT clean_code_kreditor, clean_code_faktura
 INTO #AffectedPairs
 FROM (
     SELECT
-        'CVR_' + {sql_strip_tax_id_country_prefix("inv.[SupplierCompanyTaxID]")} AS clean_code_kreditor,
-        'FAKTURA_' + UPPER(LTRIM(RTRIM(REPLACE(inv.[InvoiceNumber], ' ', '')))) AS clean_code_faktura
+        {KMD_CLEAN_CODE_KREDITOR_SQL} AS clean_code_kreditor,
+        {KMD_CLEAN_CODE_FAKTURA_SQL} AS clean_code_faktura
     FROM [arc].[kmd_uddata_invoice] inv
     WHERE inv.[DW_IsCurrent] = 1
-      AND inv.[DW_SK_Invoice] IN (SELECT DW_SK_Invoice FROM AffectedInvoices)
+      AND inv.[DW_SK_Invoice] IN (SELECT DW_SK_Invoice FROM #AffectedInvoices)
       AND inv.[InvoiceNumber] IS NOT NULL
       AND LTRIM(RTRIM(inv.[InvoiceNumber])) <> ''
-      AND inv.[SupplierCompanyTaxID] IS NOT NULL
-      AND LTRIM(RTRIM(inv.[SupplierCompanyTaxID])) <> ''
+      AND {KMD_CLEAN_CODE_KREDITOR_SQL} IS NOT NULL
 ) pairs;
+
+SELECT inv.[DW_SK_Invoice]
+INTO #AffectedPairInvoices
+FROM [arc].[kmd_uddata_invoice] inv
+INNER JOIN #AffectedPairs ap
+    ON ap.clean_code_kreditor = {KMD_CLEAN_CODE_KREDITOR_SQL}
+   AND ap.clean_code_faktura = {KMD_CLEAN_CODE_FAKTURA_SQL}
+WHERE inv.[DW_IsCurrent] = 1;
 """
 
     # Guard: on a full-scope rebuild an empty MatchRows would make every existing
@@ -293,6 +313,8 @@ IF NOT EXISTS (SELECT 1 FROM #ref_matches)
     return f"""
 DROP TABLE IF EXISTS #ref_matches;
 DROP TABLE IF EXISTS #AffectedPairs;
+DROP TABLE IF EXISTS #AffectedInvoices;
+DROP TABLE IF EXISTS #AffectedPairInvoices;
 {affected_pairs_block}
 {match_cte}
 SELECT *
@@ -345,8 +367,8 @@ WHEN NOT MATCHED BY TARGET THEN
         src.invoice_total,
         src.dw_ek_UNSPSC,
         0,
-        CAST(SYSDATETIME() AS datetime2(0)),
-        CAST(SYSDATETIME() AS datetime2(0))
+        {WRITE_TIMESTAMP_UTC},
+        {WRITE_TIMESTAMP_UTC}
     )
 
 WHEN MATCHED AND (
@@ -356,12 +378,12 @@ WHEN MATCHED AND (
     UPDATE SET
         tgt.[dw_ek_UNSPSC] = src.[dw_ek_UNSPSC],
         tgt.[dw_is_deleted] = 0,
-        tgt.[dw_timestamp_update] = CAST(SYSDATETIME() AS datetime2(0))
+        tgt.[dw_timestamp_update] = {WRITE_TIMESTAMP_UTC}
 
 WHEN NOT MATCHED BY SOURCE AND {soft_delete_predicate} THEN
     UPDATE SET
         tgt.[dw_is_deleted] = 1,
-        tgt.[dw_timestamp_update] = CAST(SYSDATETIME() AS datetime2(0));
+        tgt.[dw_timestamp_update] = {WRITE_TIMESTAMP_UTC};
 """
 
 
@@ -407,11 +429,17 @@ def ref_kmd_fakturalinje_unspsc_match(
                 )
                 cursor.execute(merge_sql)
                 merge_affected = cursor.rowcount
+                # SQL Server can defer an error in a later statement until nextset().
+                while cursor.nextset():
+                    pass
 
                 cursor.execute(
                     "SELECT COUNT(*) FROM [ref].[KMDFakturalinjeUNSPSCMatch] WHERE [dw_is_deleted] = 0"
                 )
                 row_count = cursor.fetchone()[0]
+
+                cursor.execute(UNKEYED_TAX_ID_COUNT_SQL)
+                unkeyed_tax_id_count = cursor.fetchone()[0]
 
                 cursor.execute(MAX_CHECKPOINT_SQL)
                 max_row = cursor.fetchone()
@@ -429,6 +457,11 @@ def ref_kmd_fakturalinje_unspsc_match(
                 mode=config.mode,
             )
 
+        if unkeyed_tax_id_count:
+            context.log.warning(
+                f"{unkeyed_tax_id_count} current KMD invoices have a SupplierCompanyTaxID "
+                "that gives no clean_code_kreditor; their lines get no match row"
+            )
         context.log.info(
             f"ref.KMDFakturalinjeUNSPSCMatch: {merge_affected} rows touched by MERGE, "
             f"{row_count} active match rows (scope={'full' if full_scope else 'delta'}, "
@@ -447,6 +480,7 @@ def ref_kmd_fakturalinje_unspsc_match(
         metadata={
             "merge_affected": merge_affected,
             "row_count": row_count,
+            "unkeyed_tax_id_count": unkeyed_tax_id_count,
             "target_table": "ref.KMDFakturalinjeUNSPSCMatch",
             "checkpoint_before": checkpoint,
             "checkpoint_after": new_checkpoint,

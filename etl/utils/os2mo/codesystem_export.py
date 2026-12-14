@@ -11,38 +11,42 @@ and every one comes out in the same format — the phase-1 SOR file, generalised
 and renamed to Example Region's own column naming standard, as agreed with
 Magenta:
 
-``kode;kode_parent;gyldig_fra;gyldig_til;navn;type;niveau;aktiv;dw_is_deleted;dw_timestamp_insert;dw_timestamp_update``
+``kode;kode_parent;gyldig_fra;gyldig_til;navn;type;niveau``
 
 * ``kode``, ``navn`` and ``type`` are the code's own fields: its identifier,
-  display name and classification.
+  display name and classification. Magenta's import rejects a file with an
+  empty ``navn`` or ``type``, so a code whose source has none is delivered
+  with ``Ukendt``.
 * ``kode_parent`` names the code's parent in the delivered tree by its own
   ``kode`` — empty for a root, even when the codesystem gives it a parent
   outside the delivered set. It is the only ancestry information in the file:
   there are no grandparent or ancestor-name columns, so an ancestor's rename
   or move changes nothing but its own row.
-* ``gyldig_fra`` / ``gyldig_til`` are the code's validity, as ISO dates, and
-  never empty: where the source names no start, ``gyldig_fra`` is
-  ``1900-01-01``; where it names no end, ``gyldig_til`` is ``9999-12-31``
-  (open-ended). A source end date in year 9000 or later is a "never ends"
-  sentinel and is rendered ``9999-12-31`` too.
+* ``gyldig_fra`` / ``gyldig_til`` are the code's validity, as ISO dates.
+  ``gyldig_fra`` is never empty: where the source names no start, it is
+  ``1900-01-01``. ``gyldig_til`` is empty where the code is open-ended — the
+  source names no end, or an end in year 9000 or later, a "never ends"
+  sentinel (SydAX's 9999-12-31) that OS2mo cannot take as a date.
 * ``niveau`` is the code's depth in the delivered tree: a root is ``"1"``, a
   child is its parent's niveau plus one. It is computed from the walk, not
   read from the source, so it always matches the tree the file actually
   delivers.
 
-``aktiv`` and ``dw_is_deleted`` are the code's own status flags, ``true``/
-``false``, or empty where the codesystem has no such flag. A codesystem whose
-dates do not say whether a code is still in use (Okosted's are always
-1900-01-01 → 9999-12-31) is delivered whole, and these columns carry the
-status instead.
+The file carries no status. Every code is delivered, active or not, and
+OS2mo creates them all: a closed SOR unit ends through its ``gyldig_til``,
+while Okosted's inactive and deleted codes stay open-ended, because SydAX
+dates every one of them 1900-01-01 → 9999-12-31.
 
-``dw_timestamp_insert`` and ``dw_timestamp_update`` are the code's own
-source/warehouse timestamps (ISO 8601, local time, to the second) — not an
-audit trail of this file, but when the code first entered the codesystem and
-when its own row last changed. They let a consumer act on the rows that
-changed rather than on the whole file. ``dw_timestamp_update`` does not move
-when only an ancestor changes: the file carries no ancestor information for it
-to move with.
+Each row also carries three table-only columns, which go to
+export.CodesystemToOs2mo but not into the file, for debugging a delivery:
+
+* ``dw_is_deleted`` is the code's own deleted flag, ``true``/``false``, or
+  empty where the codesystem has no such flag.
+* ``dw_timestamp_insert`` and ``dw_timestamp_update`` are the code's own
+  source/warehouse timestamps (ISO 8601, local time, to the second) — when
+  the code first entered the codesystem and when its own row last changed.
+  ``dw_timestamp_update`` does not move when only an ancestor changes: the
+  row carries no ancestor information for it to move with.
 
 What differs between codesystems is described by a :class:`CodesystemExportSpec`
 — which properties carry the dates and the type, whether the set is limited to
@@ -66,6 +70,7 @@ from utils.sor_codes import parse_sor_date
 
 __all__ = [
     "BASE_COLUMNS",
+    "UNKNOWN",
     "CodeSource",
     "CodesystemExportSpec",
     "build_export_rows",
@@ -73,6 +78,7 @@ __all__ = [
     "format_export_date",
     "format_export_end_date",
     "format_flag",
+    "is_blank",
     "parse_export_date",
     "parse_export_timestamp",
     "unreadable_values",
@@ -86,11 +92,10 @@ BASE_COLUMNS = [
     "navn",
     "type",
     "niveau",
-    "aktiv",
-    "dw_is_deleted",
-    "dw_timestamp_insert",
-    "dw_timestamp_update",
 ]
+
+# navn or type where the source has none: Magenta rejects an empty one.
+UNKNOWN = "Ukendt"
 
 EXPORT_TIMESTAMP_FORMAT = "%Y-%m-%dT%H:%M:%S"
 
@@ -130,22 +135,23 @@ class CodesystemExportSpec:
             set is built.
         from_property / to_property: Properties holding the validity dates,
             or None when the codesystem carries none (EAN, Lager) — the file's
-            ``gyldig_fra`` / ``gyldig_til`` are then ``1900-01-01`` /
-            ``9999-12-31``.
-        type_property: Property rendered as type, or None for empty.
+            ``gyldig_fra`` is then ``1900-01-01`` and ``gyldig_til`` empty.
+        type_property: Property rendered as type, or None: every code's type
+            is then ``Ukendt``.
         scope_property: When set, only codes whose property equals
             ``scope_value`` are delivered, and only those reachable from the
             root through such codes. None delivers the whole codesystem.
-        status_active_property / status_deleted_property: Properties rendered
-            as the ``aktiv`` / ``dw_is_deleted`` flags, or None for empty.
+        status_deleted_property: Property rendered as the table-only
+            ``dw_is_deleted`` flag, or None for empty.
         root_code: The single root the tree is walked from. None means every
             code without a parent in the set is a root.
         code_source: When set, the codes come from this table instead of
             ``codesystem.<name>Concept`` (EAN: the invoice receivers in
             MySupply), and every code in it is delivered. Such a spec is flat
             and reads only ``display_property`` from the codesystem.
-        display_property: Property rendered as navn — empty when the code has
-            none — instead of the concept's display. Only with ``code_source``.
+        display_property: Property rendered as navn — ``Ukendt`` when the code
+            has none — instead of the concept's display. Only with
+            ``code_source``.
     """
 
     name: str
@@ -156,7 +162,6 @@ class CodesystemExportSpec:
     type_property: str | None = None
     scope_property: str | None = None
     scope_value: str = "true"
-    status_active_property: str | None = None
     status_deleted_property: str | None = None
     root_code: str | None = None
     code_source: CodeSource | None = None
@@ -170,7 +175,6 @@ class CodesystemExportSpec:
             self.to_property,
             self.type_property,
             self.scope_property,
-            self.status_active_property,
             self.status_deleted_property,
             self.display_property,
         ):
@@ -186,7 +190,6 @@ class CodesystemExportSpec:
                 "to_property": self.to_property,
                 "type_property": self.type_property,
                 "scope_property": self.scope_property,
-                "status_active_property": self.status_active_property,
                 "status_deleted_property": self.status_deleted_property,
                 "root_code": self.root_code,
             }
@@ -223,15 +226,18 @@ def format_export_date(value: Any) -> str:
 # A source end date this far out means "never ends", not a real closing date.
 OPEN_ENDED_FROM_YEAR = 9000
 
-# The validity a code is delivered with where the source names no date (none,
-# unreadable, or a never-ends sentinel): valid since always, until further
-# notice — so gyldig_fra and gyldig_til are never empty in the file.
+# The start a code is delivered with where the source names none (or one that
+# cannot be read): valid since always. Magenta rejects an empty gyldig_fra.
+# There is no such default for gyldig_til: an open-ended code is delivered with
+# it empty, because OS2mo cannot take 9999-12-31.
 DEFAULT_VALID_FROM = "1900-01-01"
-DEFAULT_VALID_TO = "9999-12-31"
 
 
 def format_export_end_date(value: Any) -> str:
-    """Like :func:`format_export_date`, but a never-ends sentinel renders empty."""
+    """Like :func:`format_export_date`, but a never-ends sentinel renders empty.
+
+    Empty is how the file says "open-ended".
+    """
     parsed = parse_sor_date(value)
     if parsed is None or parsed.year >= OPEN_ENDED_FROM_YEAR:
         return ""
@@ -256,6 +262,16 @@ def format_flag(value: Any) -> str:
     if text in _FALSE_VALUES:
         return "false"
     return ""
+
+
+def is_blank(value: Any) -> bool:
+    """True when a value is absent, empty or only whitespace."""
+    return not str(value if value is not None else "").strip()
+
+
+def _or_unknown(value: Any) -> str:
+    """The value as text, or ``Ukendt`` where it is blank."""
+    return UNKNOWN if is_blank(value) else str(value)
 
 
 def parse_export_date(value: Any) -> date | None:
@@ -293,21 +309,23 @@ def _format_timestamp(value: datetime | None) -> str:
 
 
 def unreadable_values(source_rows: list[dict[str, Any]]) -> dict[str, int]:
-    """How many present source values the file cannot carry as read.
+    """How many present source values the export cannot carry as read.
 
-    A status flag that is present but unreadable becomes "" in the file, and
-    such a date becomes the default — an unreadable gyldig_til then reads as
-    "open-ended". Counting them makes a change in the source's format visible
-    instead of silent.
+    A date that is present but unreadable is delivered as if it were absent —
+    gyldig_fra as the default, gyldig_til empty, so the code reads as
+    "open-ended" — and such a deleted flag becomes empty in the export table.
+    Counting them makes a change in the source's format visible instead of
+    silent.
     """
-    counts = {"valid_from": 0, "valid_to": 0, "status_active": 0, "status_deleted": 0}
+    counts = {"valid_from": 0, "valid_to": 0, "status_deleted": 0}
     for row in source_rows:
         for key in ("valid_from", "valid_to"):
             if str(row.get(key) or "").strip() and parse_sor_date(row.get(key)) is None:
                 counts[key] += 1
-        for key in ("status_active", "status_deleted"):
-            if str(row.get(key) or "").strip() and not format_flag(row.get(key)):
-                counts[key] += 1
+        if str(row.get("status_deleted") or "").strip() and not format_flag(
+            row.get("status_deleted")
+        ):
+            counts["status_deleted"] += 1
     return {key: count for key, count in counts.items() if count}
 
 
@@ -340,11 +358,13 @@ def build_export_rows(
         spec: The codesystem's delivery description.
         source_rows: One dict per code with ``code``, ``display``,
             ``parent_code``, ``valid_from``, ``valid_to``, ``type``, ``scope``,
-            ``status_active``, ``status_deleted``, ``created`` and ``updated``
-            (all but the first three may be absent).
+            ``status_deleted``, ``created`` and ``updated`` (all but the first
+            three may be absent).
 
     Returns:
-        One dict per exported code, keyed exactly by :data:`BASE_COLUMNS`.
+        One dict per exported code, keyed exactly by :data:`BASE_COLUMNS`
+        followed by the table-only ``dw_is_deleted``, ``dw_timestamp_insert``
+        and ``dw_timestamp_update``.
 
     Raises:
         ValueError: if the spec names a root that is not in the selected set —
@@ -411,11 +431,10 @@ def _build_export_row(
         "kode": code,
         "kode_parent": "" if is_root else parent,
         "gyldig_fra": format_export_date(row.get("valid_from")) or DEFAULT_VALID_FROM,
-        "gyldig_til": format_export_end_date(row.get("valid_to")) or DEFAULT_VALID_TO,
-        "navn": str(row.get("display") or ""),
-        "type": str(row.get("type") or ""),
+        "gyldig_til": format_export_end_date(row.get("valid_to")),
+        "navn": _or_unknown(row.get("display")),
+        "type": _or_unknown(row.get("type")),
         "niveau": str(depth),
-        "aktiv": format_flag(row.get("status_active")),
         "dw_is_deleted": format_flag(row.get("status_deleted")),
         "dw_timestamp_insert": _format_timestamp(parse_export_timestamp(row.get("created"))),
         "dw_timestamp_update": _format_timestamp(parse_export_timestamp(row.get("updated"))),

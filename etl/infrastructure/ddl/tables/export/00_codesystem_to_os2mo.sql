@@ -12,11 +12,13 @@
 -- rows that are rendered into the uploaded CSV file. Whether that file was
 -- delivered is in meta.DFMRunLog (schema_name 'os2mo').
 --
--- Grain: one row per (codesystem, kode). The columns carry the file's agreed
--- names (kode/kode_parent/gyldig_fra/gyldig_til/navn/type/niveau/aktiv), so a
--- query reads like the file — except the three that would collide with this
--- warehouse's own audit-column names, which carry a _codesystem postfix.
+-- Grain: one row per (codesystem, kode). The file's columns carry the file's
+-- agreed names (kode/kode_parent/gyldig_fra/gyldig_til/navn/type/niveau), so a
+-- query reads like the file. The three _codesystem-postfixed columns are not
+-- in the file: they are kept here for debugging a delivery, postfixed because
+-- they would collide with this warehouse's own audit-column names.
 -- dw_timestamp_insert, without that postfix, is this table's own build stamp.
+-- An open-ended code has gyldig_til NULL, as the file has it empty.
 --
 -- REPLACED EVERY RUN, per codesystem — DELETE + INSERT, no history. A delivery
 -- set is state, not an archive. The run history lives in meta.DFMRunLog under
@@ -51,7 +53,6 @@ BEGIN
         [navn]                           NVARCHAR(500)  NULL,
         [type]                           NVARCHAR(500)  NULL,
         [niveau]                         INT            NOT NULL,
-        [aktiv]                          BIT            NULL,
         [dw_is_deleted_codesystem]       BIT            NULL,
         [dw_timestamp_insert_codesystem] DATETIME2(0)   NULL,
         [dw_timestamp_update_codesystem] DATETIME2(0)   NULL,

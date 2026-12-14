@@ -102,7 +102,7 @@ BEGIN
             -1, ''UNKNOWN'',
             NULL, NULL,
             ''Unknown Organisation'', 1,
-            GETDATE(), GETDATE()
+            SYSUTCDATETIME(), SYSUTCDATETIME()
         )
     ');
 END

@@ -18,13 +18,11 @@ otherwise unchanged, so two different values cannot collapse onto one identifier
 """
 
 from DSA.SQL.common.ils_clean_code_shared import sql_norm_code
+from utils.sql.collation import PATTERN_COLLATION
 
 _MARKER = "[A-Z][A-Z]-"
 _CODE_LENGTHS = (5, 6)
 _TAILS = ("", "-[0-9]", "--[0-9]")
-
-# Binary collation keeps [A-Z] to the 26 ASCII capitals whatever the database collation.
-_PATTERN_COLLATION = "Latin1_General_100_BIN2"
 
 
 def _long_form_patterns() -> list[str]:
@@ -36,7 +34,7 @@ def sql_staff_identifier(expr: str) -> str:
     """``identifier_staff`` from a raw staff code, or NULL when it is empty."""
     v = f"UPPER({sql_norm_code(expr)})"
     is_long_form = "\n        OR ".join(
-        f"{v} COLLATE {_PATTERN_COLLATION} LIKE '{p}'" for p in _long_form_patterns()
+        f"{v} COLLATE {PATTERN_COLLATION} LIKE '{p}'" for p in _long_form_patterns()
     )
     # The code starts after the marker (position 4) and ends at the next hyphen.
     short_code = f"SUBSTRING({v}, 4, CHARINDEX('-', {v} + '-', 4) - 4)"

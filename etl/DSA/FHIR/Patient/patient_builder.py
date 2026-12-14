@@ -12,19 +12,28 @@ and the winner supplies all its elements in the group. Lists follow the canonica
 sources. A field without an owner, a field the source does not own, and two contributions from
 the same source are hard failures.
 
-After the merge the builder lifts the municipality of residence onto Patient, and for a person
-with name and address protection it replaces name and addresses with the standard texts.
+After the merge the builder lifts the municipality of residence onto Patient. For a person with
+name and address protection it instead replaces name and addresses with the standard texts and
+leaves out the municipality; the municipality per address period is returned beside the
+resource, for the staging table ``ref.BeskyttetPatientKommune`` only.
 """
 
 from collections.abc import Iterable, Sequence
+from dataclasses import dataclass
+from datetime import datetime
 
 from DSA.FHIR.Patient.patient_ownership import PATIENT_OWNERSHIP, SOURCE_IFDB, USE_OFFICIAL
+from DSA.FHIR.utils.code_normalization import normalize_municipality_code
 from DSA.FHIR.utils.field_ownership import (
     Contribution,
     apply_provenance,
     by_source,
     merged_fields,
     winner,
+)
+from DSA.FHIR.utils.sql_on_fhir.period_keys import (
+    PERIOD_START_SENTINEL,
+    normalize_fhir_datetime,
 )
 from fhir.resources.R4B.address import Address
 from fhir.resources.R4B.codeableconcept import CodeableConcept
@@ -66,15 +75,15 @@ def assemble(bidrag: Sequence[Contribution]) -> Patient:
 
 
 def _municipality_code(address: Address) -> str | None:
-    """The address's municipality code: the register's extension, otherwise the EPJ district."""
+    """The address's municipality code from the dk-core extension, four digits when numeric."""
     for extension in address.extension or []:
         if extension.url != EXTENSION_DK_MUNICIPALITY_CODES:
             continue
         concept = extension.valueCodeableConcept
         for coding in (concept.coding if concept is not None else None) or []:
             if coding.code:
-                return str(coding.code)
-    return address.district
+                return normalize_municipality_code(coding.code)
+    return None
 
 
 def _residence_municipality(addresses: Sequence[Address]) -> str | None:
@@ -82,20 +91,59 @@ def _residence_municipality(addresses: Sequence[Address]) -> str | None:
     current = [a for a in addresses if a.use != "old"]
     if not current:
         return None
-    code = (_municipality_code(current[-1]) or "").strip()
-    if not code:
-        return None
-    return code.zfill(4) if code.isdigit() else code
+    return _municipality_code(current[-1])
 
 
 def _is_protected(extensions: Sequence[Extension]) -> bool:
     return any(e.url == EXTENSION_ADDRESS_PROTECTION and e.valueBoolean is True for e in extensions)
 
 
+def is_protected_patient(patient: Patient) -> bool:
+    """True when the resource carries name and address protection."""
+    return _is_protected(patient.extension or [])
+
+
+@dataclass(frozen=True)
+class MunicipalityPeriod:
+    """One address period's municipality, keyed on the start fhir.Patient_Address would store."""
+
+    start: datetime
+    kommunekode: str | None
+
+
+def municipality_periods(addresses: Sequence[Address]) -> tuple[MunicipalityPeriod, ...]:
+    """The addresses' periods with municipality, one per start, ordered by start.
+
+    Without an address, one period from the sentinel start without a municipality, as
+    fhir.Patient_Address stores it.
+    """
+    by_start: dict[datetime, MunicipalityPeriod] = {}
+    for address in addresses:
+        period = address.period
+        start = normalize_fhir_datetime(period.start if period is not None else None)
+        # On the same start the current address wins, as the CPR contribution keeps it.
+        if start in by_start and address.use == "old":
+            continue
+        by_start[start] = MunicipalityPeriod(
+            start=start,
+            kommunekode=_municipality_code(address),
+        )
+    if not by_start:
+        return (MunicipalityPeriod(start=PERIOD_START_SENTINEL, kommunekode=None),)
+    return tuple(by_start[start] for start in sorted(by_start))
+
+
 def shield(felter: dict) -> dict:
-    """Municipality of residence on Patient; name and addresses as standard text if protected."""
+    """Municipality of residence on Patient; if protected, name and addresses as standard text
+    and no municipality."""
     felter = dict(felter)
     extensions = list(felter.get("extension") or [])
+    if _is_protected(extensions):
+        felter["name"] = [
+            HumanName(use=USE_OFFICIAL, family=NAME_PROTECTED_TEXT, text=NAME_PROTECTED_TEXT)
+        ]
+        felter["address"] = [Address(use="home", line=[ADDRESS_PROTECTED_TEXT])]
+        return felter
     code = _residence_municipality(felter.get("address") or [])
     if code:
         extensions.append(
@@ -107,12 +155,33 @@ def shield(felter: dict) -> dict:
             )
         )
         felter["extension"] = extensions
-    if _is_protected(extensions):
-        felter["name"] = [
-            HumanName(use=USE_OFFICIAL, family=NAME_PROTECTED_TEXT, text=NAME_PROTECTED_TEXT)
-        ]
-        felter["address"] = [Address(use="home", line=[ADDRESS_PROTECTED_TEXT])]
     return felter
+
+
+@dataclass(frozen=True)
+class BuiltPatient:
+    """The resource to write and, for a protected person, its municipality per address period."""
+
+    patient: Patient
+    protected_periods: tuple[MunicipalityPeriod, ...] | None
+
+
+def build_with_periods(
+    bidrag: Sequence[Contribution], bevarede_kilder: Iterable[str] = ()
+) -> BuiltPatient:
+    """``build``, plus the protected person's municipality periods (None when not protected)."""
+    felter = _merged_fields(bidrag)
+    periods = (
+        municipality_periods(felter.get("address") or [])
+        if _is_protected(felter.get("extension") or [])
+        else None
+    )
+    patient = apply_provenance(
+        PATIENT_OWNERSHIP,
+        Patient(**shield(felter)),
+        [*(b.source for b in bidrag), *bevarede_kilder],
+    )
+    return BuiltPatient(patient=patient, protected_periods=periods)
 
 
 def build(bidrag: Sequence[Contribution], bevarede_kilder: Iterable[str] = ()) -> Patient:
@@ -120,10 +189,7 @@ def build(bidrag: Sequence[Contribution], bevarede_kilder: Iterable[str] = ()) -
 
     ``bevarede_kilder`` are sources the resource is already tagged with that do not contribute now.
     """
-    patient = Patient(**shield(_merged_fields(bidrag)))
-    return apply_provenance(
-        PATIENT_OWNERSHIP, patient, [*(b.source for b in bidrag), *bevarede_kilder]
-    )
+    return build_with_periods(bidrag, bevarede_kilder).patient
 
 
 # ---------------------------------------------------------------------------
@@ -143,8 +209,13 @@ def contributions_from_ifdb(patient_rows: list[dict], context) -> list[Contribut
 
 
 __all__ = [
+    "BuiltPatient",
+    "MunicipalityPeriod",
     "contributions_from_ifdb",
     "build",
+    "build_with_periods",
     "assemble",
+    "is_protected_patient",
+    "municipality_periods",
     "shield",
 ]

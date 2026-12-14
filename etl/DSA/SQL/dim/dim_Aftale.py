@@ -9,7 +9,8 @@ Dimension Update: Aftale
 
 Type 1 SCD maintenance for dim.Aftale — one row per dw_ek_Aftale.
 
-The dimension carries active, expired and deleted agreements alike. The source
+The dimension carries every agreement that has a header in ILS: active, expired
+and deleted agreements alike, with or without item lines. The source
 removes an agreement once it expires, and the archive keeps it
 (detect_deletes=False) because historical purchases reference it. There is
 therefore no soft delete here: an expired agreement is simply an agreement
@@ -17,11 +18,22 @@ whose hoved_slut lies in the past.
 
 The business key is (lnr, aftale). Where the archive holds several rows for
 that key — arc.ils_lafth upserts on prrowid alone — the newest archive row
-wins. That choice is made in pre_stg_Vareaftaler_ils, so staging already
-delivers one row per agreement.
+wins. That choice is made in stg_dim_Aftale_ils, so staging already delivers
+one row per agreement.
 
 alle_maa_benytte: 1 = no lafthsgh steering ("Benyttes af" blank in ILS) = every
 hospital/warehouse may buy on the agreement; 0 = steered, see bridge.AftaleLager.
+
+dim.ILSLeverandoer is an outrigger of this dimension; the supplier's CVR is
+reached through dim.ILSLeverandoer.dw_ek_Kreditor.
+
+dw_ek_ILSBruger_ajourfoert_af (the user who last updated the agreement) is resolved here
+via map.ILSBruger, from the CleanCode stg_dim_Aftale_ils stages. It is -1 only when
+staging gave the agreement no CleanCode (blank, over 6 characters or a list); any other
+unmatched value points at a derived user. A CleanCode that map.ILSBruger does not hold
+raises (check_ilsbruger_mapped): the map is insert-only, so a full_load can stage a user
+that map_ILSBruger has not minted yet. The dimension is restaged in full on every run, so
+an agreement whose user appears in ILS later is resolved on the next run.
 """
 
 from core.dfm_config import RunModeConfig
@@ -29,6 +41,8 @@ from core.dfm_manager import DfmManager
 from core.resources import MSSQLResource
 from dagster import AssetExecutionContext, AssetKey, MaterializeResult, asset
 from DSA.SQL.common.dato_dimension import dato_key, dato_tid
+from DSA.SQL.common.ilsbruger_map_guard import check_ilsbruger_mapped
+from utils.sql.write_timestamp import WRITE_TIMESTAMP_UTC
 
 # Attributes that constitute a change. Without a change guard the MERGE would
 # update every row on every run, and dw_timestamp_update would stop being a
@@ -37,7 +51,7 @@ _CHANGE_CHECK = """
                    ISNULL(tgt.clean_code_Aftale, '') <> ISNULL(src.clean_code_Aftale, '')
                 OR ISNULL(tgt.aftale_nummer, '') <> ISNULL(src.aftale_nummer, '')
                 OR ISNULL(tgt.leverandoernummer, '') <> ISNULL(src.leverandoernummer, '')
-                OR ISNULL(tgt.dw_ek_Kreditor, -1) <> ISNULL(src.dw_ek_Kreditor, -1)
+                OR ISNULL(tgt.dw_ek_ILSLeverandoer, -1) <> ISNULL(src.dw_ek_ILSLeverandoer, -1)
                 OR ISNULL(tgt.aftale_ansvarlig, '') <> ISNULL(src.aftale_ansvarlig, '')
                 OR ISNULL(CAST(tgt.aftale_dato AS datetime2(0)), '1900-01-01') <>
                    ISNULL(CAST(src.aftale_dato AS datetime2(0)), '1900-01-01')
@@ -52,7 +66,7 @@ _CHANGE_CHECK = """
                 OR ISNULL(tgt.dw_ek_Dato_sysdato, -1) <> ISNULL(src.dw_ek_Dato_sysdato, -1)
                 OR ISNULL(CAST(tgt.dato_tid_sysdato AS datetime2(0)), '1900-01-01') <>
                    ISNULL(CAST(src.dato_tid_sysdato AS datetime2(0)), '1900-01-01')
-                OR ISNULL(tgt.bruger, '') <> ISNULL(src.bruger, '')
+                OR tgt.dw_ek_ILSBruger_ajourfoert_af <> src.dw_ek_ILSBruger_ajourfoert_af
                 -- BIT columns compare through a sentinel OUTSIDE the BIT domain:
                 -- with ISNULL(..., 0) a NULL <-> 0 transition is invisible, and the
                 -- post-migration backfill would never lift NULL to a source 0.
@@ -77,7 +91,7 @@ MERGE_SQL = f"""
             tgt.clean_code_Aftale = src.clean_code_Aftale,
             tgt.aftale_nummer = src.aftale_nummer,
             tgt.leverandoernummer = src.leverandoernummer,
-            tgt.dw_ek_Kreditor = src.dw_ek_Kreditor,
+            tgt.dw_ek_ILSLeverandoer = src.dw_ek_ILSLeverandoer,
             tgt.aftale_dato = src.aftale_dato,
             tgt.aftale_ansvarlig = src.aftale_ansvarlig,
             tgt.aftaletype = src.aftaletype,
@@ -88,7 +102,7 @@ MERGE_SQL = f"""
             tgt.standard_leveringsdage = src.standard_leveringsdage,
             tgt.dw_ek_Dato_sysdato = src.dw_ek_Dato_sysdato,
             tgt.dato_tid_sysdato = src.dato_tid_sysdato,
-            tgt.bruger = src.bruger,
+            tgt.dw_ek_ILSBruger_ajourfoert_af = src.dw_ek_ILSBruger_ajourfoert_af,
             tgt.aktiv = src.aktiv,
             tgt.fragt_beloeb = src.fragt_beloeb,
             tgt.sw_fragt = src.sw_fragt,
@@ -96,7 +110,7 @@ MERGE_SQL = f"""
             tgt.sw_gebyr = src.sw_gebyr,
             tgt.graense_beloeb = src.graense_beloeb,
             tgt.fragt_graense_beloeb = src.fragt_graense_beloeb,
-            tgt.dw_timestamp_update = CAST(SYSDATETIME() AS datetime2(0))
+            tgt.dw_timestamp_update = {WRITE_TIMESTAMP_UTC}
 
     WHEN NOT MATCHED BY TARGET THEN
         INSERT (
@@ -104,7 +118,7 @@ MERGE_SQL = f"""
             clean_code_Aftale,
             aftale_nummer,
             leverandoernummer,
-            dw_ek_Kreditor,
+            dw_ek_ILSLeverandoer,
             aftale_dato,
             aftale_ansvarlig,
             aftaletype,
@@ -115,7 +129,7 @@ MERGE_SQL = f"""
             standard_leveringsdage,
             dw_ek_Dato_sysdato,
             dato_tid_sysdato,
-            bruger,
+            dw_ek_ILSBruger_ajourfoert_af,
             aktiv,
             fragt_beloeb,
             sw_fragt,
@@ -131,7 +145,7 @@ MERGE_SQL = f"""
             src.clean_code_Aftale,
             src.aftale_nummer,
             src.leverandoernummer,
-            src.dw_ek_Kreditor,
+            src.dw_ek_ILSLeverandoer,
             src.aftale_dato,
             src.aftale_ansvarlig,
             src.aftaletype,
@@ -142,7 +156,7 @@ MERGE_SQL = f"""
             src.standard_leveringsdage,
             src.dw_ek_Dato_sysdato,
             src.dato_tid_sysdato,
-            src.bruger,
+            src.dw_ek_ILSBruger_ajourfoert_af,
             src.aktiv,
             src.fragt_beloeb,
             src.sw_fragt,
@@ -150,8 +164,8 @@ MERGE_SQL = f"""
             src.sw_gebyr,
             src.graense_beloeb,
             src.fragt_graense_beloeb,
-            CAST(SYSDATETIME() AS datetime2(0)),
-            CAST(SYSDATETIME() AS datetime2(0))
+            {WRITE_TIMESTAMP_UTC},
+            {WRITE_TIMESTAMP_UTC}
         )
     OUTPUT $action;
 """
@@ -162,7 +176,8 @@ MERGE_SQL = f"""
     compute_kind="mssql",
     deps=[
         AssetKey(["map_Aftale"]),
-        AssetKey(["map_Kreditor"]),
+        AssetKey(["map_ILSLeverandoer"]),
+        AssetKey(["map_ILSBruger"]),
         AssetKey(["erp", "stg_dim_Aftale_ils"]),
     ],
     tags={
@@ -192,6 +207,7 @@ def dim_Aftale(
     updated = 0
     unmapped_rows = 0
     total_rows = 0
+    missing_ilsleverandoer = 0
 
     try:
         with mssql_target_staging.get_connection() as conn:
@@ -214,6 +230,13 @@ def dim_Aftale(
                         f"Found {unmapped_rows} stg.dim_Aftale_ils rows without map match"
                     )
 
+                check_ilsbruger_mapped(
+                    cursor,
+                    "dim_Aftale",
+                    "[stg].[dim_Aftale_ils]",
+                    ("clean_code_ILSBruger_ajourfoert_af",),
+                )
+
                 cursor.execute(
                     f"""
                 DROP TABLE IF EXISTS #Aftale_Source;
@@ -223,7 +246,7 @@ def dim_Aftale(
                     s.clean_code_Aftale,
                     s.aftale_nummer,
                     s.leverandoernummer,
-                    COALESCE(mk.dw_ek_Kreditor, -1) AS dw_ek_Kreditor,
+                    COALESCE(ml.dw_ek_ILSLeverandoer, -1) AS dw_ek_ILSLeverandoer,
                     s.aftaletype,
                     s.aftaletekst,
                     s.aftale_dato,
@@ -234,7 +257,7 @@ def dim_Aftale(
                     s.standard_leveringsdage,
                     {dato_key('s.sysdato')} AS dw_ek_Dato_sysdato,
                     {dato_tid('s.sysdato')} AS dato_tid_sysdato,
-                    s.bruger,
+                    COALESCE(ub_map.dw_ek_ILSBruger, -1) AS dw_ek_ILSBruger_ajourfoert_af,
                     s.aktiv,
                     s.fragt_beloeb,
                     s.sw_fragt,
@@ -246,8 +269,11 @@ def dim_Aftale(
                 FROM [stg].[dim_Aftale_ils] s
                 LEFT JOIN [map].[Aftale] m
                     ON m.clean_code_Aftale = s.clean_code_Aftale
-                LEFT JOIN [map].[Kreditor] mk
-                    ON mk.clean_code_Kreditor = s.clean_code_Kreditor
+                LEFT JOIN [map].[ILSLeverandoer] ml
+                    ON ml.clean_code_ILSLeverandoer = s.clean_code_ILSLeverandoer
+                -- ILSBRUGER_ + initials: the user lafth names, or a derived user
+                LEFT JOIN [map].[ILSBruger] ub_map
+                    ON ub_map.clean_code_ILSBruger = s.clean_code_ILSBruger_ajourfoert_af
                 WHERE m.dw_ek_Aftale IS NOT NULL;
 
                 CREATE UNIQUE CLUSTERED INDEX IX_Aftale_Source_EK
@@ -266,13 +292,27 @@ def dim_Aftale(
 
                 cursor.execute("UPDATE STATISTICS [dim].[Aftale]")
 
-                cursor.execute("SELECT COUNT(*) FROM [dim].[Aftale]")
-                total_rows = cursor.fetchone()[0]
+                cursor.execute(
+                    """
+                    SELECT
+                        COUNT(*),
+                        COALESCE(SUM(CASE WHEN dw_ek_ILSLeverandoer = -1 THEN 1 ELSE 0 END), 0)
+                    FROM [dim].[Aftale]
+                    WHERE dw_ek_Aftale <> -1
+                """
+                )
+                total_rows, missing_ilsleverandoer = (v or 0 for v in cursor.fetchone())
 
                 context.log.info(
                     "Aftale Type 1 sync complete: "
                     f"inserted={inserted}, updated={updated}, total={total_rows}"
                 )
+                if missing_ilsleverandoer:
+                    context.log.warning(
+                        f"dim.Aftale: {missing_ilsleverandoer} of {total_rows} agreements have "
+                        "a supplier that map.ILSLeverandoer does not hold "
+                        "(dw_ek_ILSLeverandoer = -1)"
+                    )
             finally:
                 cursor.close()
 
@@ -295,6 +335,7 @@ def dim_Aftale(
             "updated": updated,
             "unmapped_stg_rows": unmapped_rows,
             "total_rows": total_rows,
+            "missing_ilsleverandoer_fk": missing_ilsleverandoer,
             "scd_type": "Type 1",
             "grain": "one row per dw_ek_Aftale (lnr + aftale)",
             "source_table": "stg.dim_Aftale_ils",

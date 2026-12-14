@@ -1,0 +1,58 @@
+# SPDX-FileCopyrightText: 2026 Enversion Journl ApS
+# SPDX-License-Identifier: AGPL-3.0-or-later
+#
+# This file is part of Healthpipe. See the LICENSE file in the project
+# root for the full AGPL-3.0 license text.
+
+"""DDL text in one identifier form, for tests that match on the text of a .sql file."""
+
+import re
+from pathlib import Path
+
+_RESERVED_WORDS = frozenset(
+    """
+    ADD ALL ALTER AND ANY AS ASC AUTHORIZATION BACKUP BEGIN BETWEEN BREAK BROWSE BULK BY CASCADE
+    CASE CHECK CHECKPOINT CLOSE CLUSTERED COALESCE COLLATE COLUMN COMMIT COMPUTE CONSTRAINT
+    CONTAINS CONTAINSTABLE CONTINUE CONVERT CREATE CROSS CURRENT CURRENT_DATE CURRENT_TIME
+    CURRENT_TIMESTAMP CURRENT_USER CURSOR DATABASE DBCC DEALLOCATE DECLARE DEFAULT DELETE DENY
+    DESC DISK DISTINCT DISTRIBUTED DOUBLE DROP DUMP ELSE END ERRLVL ESCAPE EXCEPT EXEC EXECUTE
+    EXISTS EXIT EXTERNAL FETCH FILE FILLFACTOR FOR FOREIGN FREETEXT FREETEXTTABLE FROM FULL
+    FUNCTION GOTO GRANT GROUP HAVING HOLDLOCK IDENTITY IDENTITY_INSERT IDENTITYCOL IF IN INDEX
+    INNER INSERT INTERSECT INTO IS JOIN KEY KILL LEFT LIKE LINENO LOAD MERGE NATIONAL NOCHECK
+    NONCLUSTERED NOT NULL NULLIF OF OFF OFFSETS ON OPEN OPENDATASOURCE OPENQUERY OPENROWSET
+    OPENXML OPTION OR ORDER OUTER OVER PERCENT PIVOT PLAN PRECISION PRIMARY PRINT PROC PROCEDURE
+    PUBLIC RAISERROR READ READTEXT RECONFIGURE REFERENCES REPLICATION RESTORE RESTRICT RETURN
+    REVERT REVOKE RIGHT ROLLBACK ROWCOUNT ROWGUIDCOL RULE SAVE SCHEMA SECURITYAUDIT SELECT
+    SEMANTICKEYPHRASETABLE SEMANTICSIMILARITYDETAILSTABLE SEMANTICSIMILARITYTABLE SESSION_USER
+    SET SETUSER SHUTDOWN SOME STATISTICS SYSTEM_USER TABLE TABLESAMPLE TEXTSIZE THEN TO TOP TRAN
+    TRANSACTION TRIGGER TRUNCATE TRY_CONVERT TSEQUAL UNION UNIQUE UNPIVOT UPDATE UPDATETEXT USE
+    USER VALUES VARYING VIEW WAITFOR WHEN WHERE WHILE WITH WITHIN WRITETEXT
+    """.split()
+)
+
+# A name as unbracket_identifiers leaves it: bare, or a T-SQL reserved word in its brackets.
+NAME = rf"(?:\[\w+\]|(?!(?i:{'|'.join(sorted(_RESERVED_WORDS))})\b)\w+)"
+
+_STRING_COMMENT_OR_BRACKETED_NAME = re.compile(
+    r"'(?:[^']|'')*'|--[^\n]*|/\*.*?\*/|\[(\w+)\]", re.DOTALL
+)
+
+
+def _unbracket(match: re.Match[str]) -> str:
+    name = match.group(1)
+    if name is None or name.upper() in _RESERVED_WORDS:
+        return match.group(0)
+    return name
+
+
+def unbracket_identifiers(sql: str) -> str:
+    """Remove the brackets of plain identifiers outside string literals and comments.
+
+    A T-SQL reserved word keeps its brackets: SQL Server rejects it without them.
+    """
+    return _STRING_COMMENT_OR_BRACKETED_NAME.sub(_unbracket, sql)
+
+
+def read_ddl(path: Path) -> str:
+    """Text of the .sql file ``path`` with plain identifiers unbracketed."""
+    return unbracket_identifiers(path.read_text(encoding="utf-8"))

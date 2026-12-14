@@ -8,8 +8,8 @@ dso_lineage:
   Type: dimension
   TableName: dim.Borger
   Domain: [Shared]
-  Description: "Patient-/borgerdimension. dw_sk_Borger carried from ref.Patient_Address_To_Borger (no local IDENTITY). T2 historik er KUN på adresse-felter — alle øvrige attributter er Type 1 (overskrives ved opdatering)."
-  Grain: "Én række pr. (patient × adresseperiode). antal rækker pr. borger = antal kendte adresseperioder."
+  Description: "Patient-/borgerdimension. dw_sk_Borger carried from ref.Patient_Address_To_Borger (no local IDENTITY). T2 historik er på adresse-felterne og populationsansvar — alle øvrige attributter er Type 1 (overskrives ved opdatering)."
+  Grain: "Én række pr. (patient × adresseperiode). antal rækker pr. borger = antal kendte adresseperioder. En borger med navne- og adressebeskyttelse har i stedet én række pr. skift i populationsansvar."
   SCD: type2
   T2Scope:
     - dato_tid_tilflytning
@@ -23,6 +23,7 @@ dso_lineage:
     - regionnavn
     - kvhx
     - land
+    - populationsansvar
 
   SourceSystems:
     # "datafordeler" er CPR-registerets filudtræk (U12160P og U12170P), ikke Datafordelerens
@@ -92,8 +93,8 @@ dso_lineage:
     # ------------------------------------------------------------------
     # adresse — T2-bærende (én række pr. periode i fhir.Patient_Address)
     # ------------------------------------------------------------------
-    dato_tid_tilflytning:    { DataType: DATETIME2,     Source: [datafordeler.CPR.Adressehistorik.Tilflytningsdato] }
-    dato_tid_fraflytning:    { DataType: DATETIME2,     Source: [datafordeler.CPR.Adressehistorik.Fraflytningsdato] }
+    dato_tid_tilflytning:    { DataType: DATETIME2,     Source: [datafordeler.CPR.Adressehistorik.Tilflytningsdato], Description: "NULL for en borger med navne- og adressebeskyttelse." }
+    dato_tid_fraflytning:    { DataType: DATETIME2,     Source: [datafordeler.CPR.Adressehistorik.Fraflytningsdato], Description: "NULL for en borger med navne- og adressebeskyttelse." }
     gade:                   { DataType: NVARCHAR(500), Source: [datafordeler.CPR.Adresse.Vejnavn, ifdb.IFDB.PATIENT_OPLYSNINGER_COLUMNA.VEJ], Description: "'Adressebeskyttet' for en borger med navne- og adressebeskyttelse; de øvrige adressefelter, også kommune_id, er da tomme." }
     postnr:                 { DataType: VARCHAR(10),   Source: [datafordeler.CPR.Adresse.Postnummer, ifdb.IFDB.PATIENT_OPLYSNINGER_COLUMNA.POSTNR] }
     postdistrikt:           { DataType: NVARCHAR(255), Source: [datafordeler.CPR.Adresse.Postdistrikt, ifdb.IFDB.PATIENT_OPLYSNINGER_COLUMNA.STEDNAVN] }
@@ -145,21 +146,21 @@ dso_lineage:
     dw_valid_to:             { DataType: DATETIME2(0), Expr: "= ref.Patient_Address_To_Borger.dw_valid_to (sentinel 9999-12-31 23:59:59 for åben aktuel version; non-overlap garanteret via LEAD over address_period_start)" }
     dw_is_current:           { DataType: BIT,          Expr: "= ref.Patient_Address_To_Borger.dw_is_current (1 hvor dw_valid_to = 9999-12-31 23:59:59)" }
     dw_is_deleted:           { DataType: BIT,          Source: [ifdb.IFDB.PATIENT_OPLYSNINGER_COLUMNA.SLETTET],                                                               Description: "Følger fhir.Patient — borger slettet i kilden" }
-    dw_timestamp_insert:    { DataType: DATETIME2(0), Expr: "SYSDATETIME() ved insert" }
-    dw_timestamp_update:    { DataType: DATETIME2(0), Expr: "SYSDATETIME() ved opdatering" }
+    dw_timestamp_insert:    { DataType: DATETIME2(0), Expr: "SYSUTCDATETIME() ved insert" }
+    dw_timestamp_update:    { DataType: DATETIME2(0), Expr: "SYSUTCDATETIME() ved opdatering" }
 
     # ------------------------------------------------------------------
-    # Populationsansvar (Type 1)
+    # Populationsansvar pr. version
     # ------------------------------------------------------------------
-    populationsansvar:      { DataType: NVARCHAR(50), Source: [datafordeler.CPR.Adresse.Kommunekode, ifdb.IFDB.PATIENT_OPLYSNINGER_COLUMNA.KOMMUNEKODE], Expr: "ref.KommuneToPopulationsansvar.populationsansvar for fhir.Patient.municipality_code", Description: "Sygehuset med populationsansvar for borgerens aktuelle bopælskommune (SLB, EGS, SHS eller OUH). Ens på alle versioner af borgeren og udfyldt også for en borger med navne- og adressebeskyttelse. NULL for en borger, der bor uden for regionens kommuner eller ikke har en gældende adresse." }
+    populationsansvar:      { DataType: NVARCHAR(50), Source: [datafordeler.CPR.Adresse.Kommunekode, ifdb.IFDB.PATIENT_OPLYSNINGER_COLUMNA.KOMMUNEKODE], Expr: "ref.KommuneToPopulationsansvar.populationsansvar for versionens kommune_id; for en borger med adressebeskyttelse ref.Patient_Address_To_Borger.populationsansvar, og for fhir.Patient.municipality_code, indtil borgeren står i ref.BeskyttetPatientKommune", Description: "Sygehuset med populationsansvar for borgerens bopælskommune i versionens periode (SLB, EGS, SHS eller OUH). NULL for en version uden kommune, fx en periode i udlandet, og for en version med en kommune uden for regionen. En borger med navne- og adressebeskyttelse har ingen kommune på versionerne, men har en version pr. skift i populationsansvar med populationsansvaret for perioden. En udgået version af en beskyttet borger har intet populationsansvar." }
 
   Notes:
-    - "dw_ek_Borger og dw_sk_Borger er INT-surrogater. Mapping mellem dem og FHIR-resource-id (fhir.Patient.patient_id) lever i ref.PatientToBorger (entity-mapping) og ref.Patient_Address_To_Borger (version-mapping med non-overlap-garanterede T2-intervaller via LEAD over address_period_start). Mappingen ligger IKKE her og IKKE i fhir.Patient."
+    - "dw_ek_Borger og dw_sk_Borger er INT-surrogater. Mapping mellem dem og FHIR-resource-id (fhir.Patient.patient_id) lever i ref.PatientToBorger (entity-mapping) og ref.Patient_Address_To_Borger (version-mapping med non-overlap-garanterede T2-intervaller via LEAD over address_period_start). Mappingen ligger IKKE her og IKKE i fhir.Patient. Begge ref-tabeller findes kun i staging-databasen, ikke på DSO."
     - "T2-omfang er BEVIDST snævert: kun felterne i T2Scope genererer nye versioner. Ændringer i navn, gender, civilstand, statsborgerskab, GP, distrikt etc. overskriver eksisterende række(r)."
     - "Identifier-felter (cpr_nummer, x_ecpr_nummer, d_ecpr_nummer) er Type 1. Mindst én skal være udfyldt pr. borger — håndhæves af ref.PatientToBorger, ikke her. Identifier-systemer (URI) defineres centralt i etl/utils/fhir/identifier_systems.py."
     - "Ingen periode-felter på civilstand eller statsborgerskab — hvis historik bliver påkrævet, modelleres det i separat sidecar (dim.BorgerCivilstand / dim.BorgerStatsborgerskab) eller via fhir.Patient_Citizenship analogt med fhir.Patient_Address."
-    - "Build-flow: dim.Borger bygges via patient-scoped delta MERGE i DSA/SQL/dim/borger.py fra fhir.Patient + ref.PatientToBorger + ref.Patient_Address_To_Borger + fhir.Patient_Address. Keyed on dw_sk_Borger (carried from ref.Patient_Address_To_Borger). Delta via DfmManager: kun patienter med nyere dw_timestamp_update/Insert i ref-tabellerne re-merges."
+    - "Build-flow: dim.Borger bygges via patient-scoped delta MERGE i DSA/SQL/dim/borger.py fra fhir.Patient + ref.PatientToBorger + ref.Patient_Address_To_Borger + fhir.Patient_Address. Keyed on dw_sk_Borger (carried from ref.Patient_Address_To_Borger). Delta via DfmManager: kun patienter med nyere dw_timestamp_update/Insert i ref-tabellerne re-merges. ref_patient_address_borger stempler alle rækker i ref.Patient_Address_To_Borger for en patient, hvis fhir.Patient eller fhir.Patient_Address har fået nyere last_updated."
     - "Sync-mode i DSO/load/sync_configs.py: 'merge' (Type 2 SCD; dw_sk_Borger carried from ref.Patient_Address_To_Borger)."
     - "TVF/indeks: dbo.GetBorgerSK_TVF og IX_Dim_Borger_Temporal beholder INT-parameter på dw_ek_Borger (modsat tidligere foreslået NVARCHAR-migration). Detaljer afventer ref.PatientToBorger-implementeringen."
-    - "Sentinelrækker (-1 = ukendt, -2 = N/A, -99 = maskeret) defineres centralt i infrastructure/ddl/tables/shared_dimensions/02_dims.sql — ikke her."
-    - "Populationsansvar: koblingen kommune → sygehus ligger i ref.KommuneToPopulationsansvar. dim.Borger sætter kolonnen på alle versioner i hver kørsel, så en ændret kobling slår igennem uden, at borgeren ændres."
+    - "Sentinelrækker (-1 = ukendt, -2 = N/A, -99 = skjult) defineres centralt i infrastructure/ddl/tables/shared_dimensions/02_dims.sql — ikke her."
+    - "Populationsansvar: koblingen kommune → sygehus ligger i ref.KommuneToPopulationsansvar. dim.Borger sætter kolonnen på alle versioner i hver kørsel ud fra versionens egen kommune, for en borger med navne- og adressebeskyttelse ud fra versionens populationsansvar i ref.Patient_Address_To_Borger, så en ændret kobling slår igennem uden, at borgeren ændres. En kommunekode, der ikke er et til fire cifre, giver intet populationsansvar og logges."

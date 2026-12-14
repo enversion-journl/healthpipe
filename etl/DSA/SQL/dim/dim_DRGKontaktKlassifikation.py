@@ -22,6 +22,7 @@ from core.dfm_manager import DfmManager
 from core.resources import MSSQLResource
 from dagster import AssetExecutionContext, AssetKey, MaterializeResult, asset
 from DSA.SQL.staging.drg_kontakt_kolonner import KLASSIFIKATION_ATTRIBUTES
+from utils.sql.write_timestamp import WRITE_TIMESTAMP_UTC
 
 ATTRIBUTES: tuple[str, ...] = ("leverancetype", "takstsystem", *KLASSIFIKATION_ATTRIBUTES)
 DENORMALISED: tuple[str, ...] = ("drg_beskrivelse", "trimpunkt", "standardtakst")
@@ -35,7 +36,7 @@ _max_attrs = ",\n        ".join(f"MAX(ds.[{c}]) AS [{c}]" for c in ATTRIBUTES)
 
 UNMAPPED_SQL = """
 SELECT COUNT(*)
-FROM [stg].[dim_DRGKontaktEgenskaber] ds
+FROM [stg].[dim_DRGKontakt] ds
 LEFT JOIN [map].[DRGKontaktKlassifikation] m
     ON m.[clean_code_DRGKontaktKlassifikation] = ds.[clean_code_DRGKontaktKlassifikation]
 WHERE m.[dw_ek_DRGKontaktKlassifikation] IS NULL;
@@ -57,7 +58,7 @@ FROM (
         {_max_attrs},
         MAX(ds.[trimpunkt]) AS [trimpunkt],
         MAX(fs.[pris_drg]) AS [standardtakst]
-    FROM [stg].[dim_DRGKontaktEgenskaber] ds
+    FROM [stg].[dim_DRGKontakt] ds
     LEFT JOIN [stg].[fct_DRGKontakt] fs
         ON fs.[clean_code_DRGKontakt] = ds.[clean_code_DRGKontakt]
     GROUP BY ds.[clean_code_DRGKontaktKlassifikation]
@@ -90,7 +91,7 @@ WHEN MATCHED AND EXISTS (
 ) THEN
     UPDATE SET
         {_updates},
-        tgt.[dw_timestamp_update] = CAST(SYSDATETIME() AS datetime2(0))
+        tgt.[dw_timestamp_update] = {WRITE_TIMESTAMP_UTC}
 
 WHEN NOT MATCHED BY TARGET THEN
     INSERT (
@@ -102,8 +103,8 @@ WHEN NOT MATCHED BY TARGET THEN
     VALUES (
         src.[dw_ek_DRGKontaktKlassifikation],
         {_src_cols},
-        CAST(SYSDATETIME() AS datetime2(0)),
-        CAST(SYSDATETIME() AS datetime2(0))
+        {WRITE_TIMESTAMP_UTC},
+        {WRITE_TIMESTAMP_UTC}
     );
 """
 
@@ -117,8 +118,8 @@ INSERT INTO [dim].[DRGKontaktKlassifikation] WITH (TABLOCK) (
 SELECT
     src.[dw_ek_DRGKontaktKlassifikation],
     {_src_cols},
-    CAST(SYSDATETIME() AS datetime2(0)),
-    CAST(SYSDATETIME() AS datetime2(0))
+    {WRITE_TIMESTAMP_UTC},
+    {WRITE_TIMESTAMP_UTC}
 FROM #DRGKontaktKlassifikation src;
 """
 
@@ -127,10 +128,10 @@ FROM #DRGKontaktKlassifikation src;
 # so they only change when contacts do — and those are in the delta anyway).
 # A catalogue-only revision therefore reaches existing members only through
 # this global refresh across ALL members, keyed on (takstsystem, drg_kode).
-BESKRIVELSE_REFRESH_SQL = """
+BESKRIVELSE_REFRESH_SQL = f"""
 UPDATE k
 SET k.[drg_beskrivelse] = t.[BESKRIVELSE],
-    k.[dw_timestamp_update] = CAST(SYSDATETIME() AS datetime2(0))
+    k.[dw_timestamp_update] = {WRITE_TIMESTAMP_UTC}
 FROM [dim].[DRGKontaktKlassifikation] k
 INNER JOIN [arc].[drg_takstbeskrivelse] t
     ON t.[takstsystem] = k.[takstsystem]
@@ -146,7 +147,7 @@ WHERE k.[dw_ek_DRGKontaktKlassifikation] <> -1
     compute_kind="mssql",
     deps=[
         AssetKey(["map_DRGKontaktKlassifikation"]),
-        AssetKey(["drg", "stg_dim_DRGKontaktEgenskaber"]),
+        AssetKey(["drg", "stg_dim_DRGKontakt"]),
         AssetKey(["drg", "stg_fct_DRGKontakt"]),
         AssetKey(["arc_drg_takstbeskrivelse"]),
     ],
@@ -236,7 +237,7 @@ def dim_DRGKontaktKlassifikation(
             "beskrivelse_refreshed": beskrivelse_refresh,
             "table": "dim.DRGKontaktKlassifikation",
             "source_tables": (
-                "stg.dim_DRGKontaktEgenskaber + stg.fct_DRGKontakt + "
+                "stg.dim_DRGKontakt + stg.fct_DRGKontakt + "
                 "map.DRGKontaktKlassifikation + arc.drg_takstbeskrivelse"
             ),
             "scd_type": "Type 1 (overwrite)",

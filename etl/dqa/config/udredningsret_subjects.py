@@ -80,8 +80,8 @@ from __future__ import annotations
 
 from dqa.model import Cadence, CheckSpecification, DqaSubject, Severity, Track
 from DSA.SQL.staging.udredningsret_kolonner import (
-    DIM_EGENSKABER_DWH_TABLE,
     DIM_FORLOEBSMARKOER_DWH_TABLE,
+    DIM_UDREDNINGSFORLOEB_DWH_TABLE,
     FCT_FORLOEB_DWH_TABLE,
     FCT_MARKOER_DWH_TABLE,
     MAP_HF_TABLE,
@@ -410,7 +410,7 @@ _SOR_ROLLER: tuple[tuple[str, str], ...] = (
 def _sor_check(noegle_kolonne: str, raa_kolonne: str) -> CheckSpecification:
     krop = (
         f"FROM {FCT_FORLOEB_DWH_TABLE} AS f "
-        f"INNER JOIN {DIM_EGENSKABER_DWH_TABLE} AS e "
+        f"INNER JOIN {DIM_UDREDNINGSFORLOEB_DWH_TABLE} AS e "
         f"ON e.[dw_ek_Udredningsforloeb] = f.[dw_ek_Udredningsforloeb] "
         f"WHERE f.[dw_is_deleted] = 0 "
         f"AND NULLIF(LTRIM(RTRIM(e.[{raa_kolonne}])), '') IS NOT NULL"
@@ -453,7 +453,7 @@ _SKIFTET_FOERSTE_MARKOER_SQL = f"""
 SELECT COUNT(*) FROM (
     SELECT DISTINCT gammel.[dw_ek_Helbredsforloeb]
     FROM {FCT_FORLOEB_DWH_TABLE} AS gammel
-    INNER JOIN {DIM_EGENSKABER_DWH_TABLE} AS gammel_e
+    INNER JOIN {DIM_UDREDNINGSFORLOEB_DWH_TABLE} AS gammel_e
         ON gammel_e.[dw_ek_Udredningsforloeb] = gammel.[dw_ek_Udredningsforloeb]
     WHERE gammel.[dw_is_deleted] = 1
       AND gammel.[dw_ek_Borger] > 0
@@ -461,7 +461,7 @@ SELECT COUNT(*) FROM (
       AND EXISTS (
           SELECT 1
           FROM {FCT_FORLOEB_DWH_TABLE} AS ny
-          INNER JOIN {DIM_EGENSKABER_DWH_TABLE} AS ny_e
+          INNER JOIN {DIM_UDREDNINGSFORLOEB_DWH_TABLE} AS ny_e
               ON ny_e.[dw_ek_Udredningsforloeb] = ny.[dw_ek_Udredningsforloeb]
           WHERE ny.[dw_is_deleted] = 0
             AND ny.[dw_ek_Borger] = gammel.[dw_ek_Borger]

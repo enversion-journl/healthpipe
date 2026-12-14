@@ -16,16 +16,17 @@ from core.dfm_config import RunModeConfig
 from core.dfm_manager import DfmManager
 from core.resources import MSSQLResource
 from dagster import AssetExecutionContext, AssetKey, MaterializeResult, asset
+from utils.sql.write_timestamp import WRITE_TIMESTAMP_UTC
 
-INSERT_SQL = """
+INSERT_SQL = f"""
 INSERT INTO [map].[DRGKontaktKlassifikation] (
     [clean_code_DRGKontaktKlassifikation],
     [dw_timestamp_insert]
 )
 SELECT DISTINCT
     src.[clean_code_DRGKontaktKlassifikation],
-    CAST(SYSDATETIME() AS datetime2(0))
-FROM [stg].[dim_DRGKontaktEgenskaber] src
+    {WRITE_TIMESTAMP_UTC}
+FROM [stg].[dim_DRGKontakt] src
 WHERE src.[clean_code_DRGKontaktKlassifikation] IS NOT NULL
   AND src.[clean_code_DRGKontaktKlassifikation] <> ''
   AND NOT EXISTS (
@@ -39,7 +40,7 @@ WHERE src.[clean_code_DRGKontaktKlassifikation] IS NOT NULL
 @asset(
     group_name="drg_map",
     compute_kind="mssql",
-    deps=[AssetKey(["drg", "stg_dim_DRGKontaktEgenskaber"])],
+    deps=[AssetKey(["drg", "stg_dim_DRGKontakt"])],
     tags={"domain": "drg", "layer": "maps", "module": "datawarehouse"},
     description=(
         "Assign dw_ek_DRGKontaktKlassifikation via IDENTITY using the hashed "
@@ -83,7 +84,7 @@ def map_DRGKontaktKlassifikation(
             "total_rows": total_count,
             "table": "map.DRGKontaktKlassifikation",
             "natural_key": "clean_code_DRGKontaktKlassifikation",
-            "source_table": "stg.dim_DRGKontaktEgenskaber",
+            "source_table": "stg.dim_DRGKontakt",
             "mode": config.mode,
         }
     )

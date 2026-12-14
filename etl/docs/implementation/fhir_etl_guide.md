@@ -302,7 +302,7 @@ Location (`DSA/FHIR/Location/`) use it.
   `SYSTEM_SOURCE_TAG` per contributing source, in the table's source order. A *stub source*
   delivers only a personal number (HAIBA, SDSDRG and SDSUDRED, `STUB_SOURCES` in
   `patient_service.py`). Patient also keeps the tag of a stub source that the existing resource
-  already carries but that does not contribute now (`patient_builder.build`, `bevarede_kilder`). The SoF view
+  already carries but that does not contribute now (`patient_builder.build_with_periods`, `bevarede_kilder`). The SoF view
   projects each tag to a `source_<code>` BIT column in `fhir.*`.
 
 To add a source to a resource that has an ownership table:
@@ -564,6 +564,12 @@ One extension URL is used across **Patient**, **Encounter**, **EpisodeOfCare**, 
 
 **Code**: `EXTENSION_FHIR_IS_DELETED`, `build_is_deleted_extension()` in `utils/fhir/is_deleted_extension.py`.
 
+### Time zones in `dateTime`
+
+IFDB sends Danish local time without an offset, and `fhir_datetime` labels a naive value `+00:00` without converting it. Never read that offset as UTC: set `keep_datetime_wall_clock` on the table config in `etl/DSA/FHIR/utils/sql_on_fhir/sof_utils.py`, and never convert the value with `AT TIME ZONE` in a migration. A pure date stays a FHIR `date` without an offset.
+
+Technical timestamps written by the pipeline itself follow the timestamp convention in `sql_etl_guide.md` ("Timestamps"): UTC, set in code.
+
 ## Example Implementation: CarePlan Alle Markoerer
 
 Alle Markoerer is the only CarePlan the repo produces. The patient-rights
@@ -668,7 +674,7 @@ Every ViewDefinition needs a corresponding entry in `SOF_RESOURCE_CONFIGS` (`sof
 
 Optional fields:
 - **`null_sentinel_columns`** -- `forEachOrNull` PK columns that may be NULL, replaced with `''` before MERGE (PK columns cannot be NULL).
-- **`deduplicate_by_pk`** / **`dedup_tiebreak_columns`** / **`validation_trigger_column`** -- deduplication and validation for complex multi-row views (e.g. PatientAddress, EncounterLocation). See existing entries in `SOF_RESOURCE_CONFIGS` for usage.
+- **`deduplicate_by_pk`** / **`dedup_tiebreak_columns`** -- deduplication for complex multi-row views (e.g. PatientAddress, EncounterLocation). See existing entries in `SOF_RESOURCE_CONFIGS` for usage.
 
 ### Asset Naming
 

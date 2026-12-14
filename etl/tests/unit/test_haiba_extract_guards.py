@@ -34,6 +34,7 @@ from DSI.csv_files.haiba import (
     select_newest,
     unusable_types_for_schema,
 )
+from tests.utils.ddl_text import read_ddl
 
 pytestmark = pytest.mark.unit
 
@@ -61,13 +62,13 @@ def test_arc_widths_match_the_archive_ddl():
     """Every NVARCHAR width in the archive DDL must equal schema.arc_width, and
     every text column in the schema must have a width — a drift on either side
     silently re-opens the 8152 abort the guard exists to prevent."""
-    ddl = "\n".join(p.read_text(encoding="utf-8") for p in sorted(_DDL_DIR.glob("*.sql")))
-    blocks = re.split(r"CREATE TABLE \[arc\]\.\[(\w+)\]", ddl)
+    ddl = "\n".join(read_ddl(p) for p in sorted(_DDL_DIR.glob("*.sql")))
+    blocks = re.split(r"CREATE TABLE arc\.(\w+)", ddl)
     ddl_widths: dict[str, dict[str, int]] = {}
     for table, body in zip(blocks[1::2], blocks[2::2], strict=True):
         ddl_widths[table] = {
             column: int(width)
-            for column, width in re.findall(r"\[(\w+)\]\s+NVARCHAR\((\d+)\)", body)
+            for column, width in re.findall(r"^\s*(\w+)\s+NVARCHAR\((\d+)\)", body, re.MULTILINE)
         }
 
     for schema in (AGG_INFEKTION, AGG_ORTOPAEDI, CASES_INFEKTION, CASES_SSI):
@@ -119,7 +120,9 @@ def test_retired_type_produces_no_note_and_passes(tmp_path):
     assert unusable_types_for_schema(files, unusable, AGG_INFEKTION, "cp1252") == []
 
 
-def test_extract_fails_on_blocked_type_and_allows_the_override(tmp_path, monkeypatch):
+# The override takes the type as the operator spells it; Acute_HIP is mixed case in the filename.
+@pytest.mark.parametrize("allowed", ["BACT", "Bact"])
+def test_extract_fails_on_blocked_type_and_allows_the_override(tmp_path, monkeypatch, allowed):
     agg_dir = tmp_path / "HAIBAagg"
     agg_dir.mkdir()
     _write(agg_dir / "HAIBA_BACT_agg_RegS_2026-08-15.csv", _AGG_HEADER, [])
@@ -147,7 +150,7 @@ def test_extract_fails_on_blocked_type_and_allows_the_override(tmp_path, monkeyp
         MagicMock(),
         share,
         AGG_INFEKTION,
-        HaibaExtractConfig(allow_missing_hai_types=["BACT"]),
+        HaibaExtractConfig(allow_missing_hai_types=[allowed]),
     )
     assert result.metadata["row_count"].value == 1
 

@@ -17,11 +17,13 @@ These tests assert the SQL statement sequence, the scoping constructs, the
 unchanged NMBS bookkeeping, and the lookback_days checkpoint arithmetic.
 """
 
+import re
 from contextlib import contextmanager
 from types import SimpleNamespace
 
 import pytest
 from core.dfm_config import RunModeConfig
+from DSA.SQL.ref.kommune_to_populationsansvar import kommunekode_key_sql
 
 pytestmark = pytest.mark.unit
 
@@ -85,6 +87,8 @@ class FakeCursor:
             return (0,)
         if "MAX(ts)" in s:
             return ("2026-08-26 04:37:04",)
+        if "COUNT(*)" in s and "kommunekode" in s:
+            return (0,)
         if "COUNT(*)" in s and "[dim].[Borger]" in s:
             return (1_999_685,)
         return (0,)
@@ -193,6 +197,19 @@ class TestPopulationsansvarAndProtection:
         assert not any("MERGE INTO ScopedTarget" in s for s in executed)
         refresh_sql = _find(executed, "SET b.populationsansvar")
         assert "[ref].[KommuneToPopulationsansvar]" in refresh_sql
+
+    def test_populationsansvar_follows_the_versions_municipality(self, monkeypatch):
+        executed = _run(monkeypatch, RunModeConfig(mode="delta"))
+        refresh_sql = _find(executed, "SET b.populationsansvar")
+        # A citizen without protection gets the populationsansvar of the version's own municipality.
+        assert re.search(
+            r"else\s+rk\.populationsansvar\s+end", refresh_sql, re.IGNORECASE
+        ) and re.search(
+            r"as\s+rk\s+on\s+rk\.kommunekode\s*=\s*"
+            + re.escape(kommunekode_key_sql("b.kommune_id")),
+            refresh_sql,
+            re.IGNORECASE,
+        )
 
     def test_populationsansvar_set_after_merge(self, monkeypatch):
         executed = _run(monkeypatch, RunModeConfig(mode="delta"))

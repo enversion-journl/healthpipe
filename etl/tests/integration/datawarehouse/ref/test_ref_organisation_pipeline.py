@@ -30,7 +30,9 @@ Coverage:
 import os
 
 import pytest
-from DSA.SQL.dim.dim_Organisation import _HIERARCHY_SQL
+from DSA.SQL.common.hierarchy_unfold import hierarchy_update_sql
+from DSA.SQL.dim.dim_Organisation import ORGANISATION_HIERARCHY
+from utils.sql.write_timestamp import WRITE_TIMESTAMP_UTC
 
 pytestmark = [
     pytest.mark.integration,
@@ -45,6 +47,7 @@ pytestmark = [
 ]
 
 TEST_PREFIX = "TEST-ORG-"
+_HIERARCHY_SQL = hierarchy_update_sql(ORGANISATION_HIERARCHY)
 
 
 # ============================================================================
@@ -405,7 +408,7 @@ class TestDimOrganisationParentResolution:
     """dim.Organisation resolves dw_ek_Organisation_parent from fhir.Organization.part_of_id."""
 
     # MERGE source identical to DSA/SQL/dim/dim_Organisation.py, scoped to test rows.
-    _DIM_MERGE = """
+    _DIM_MERGE = f"""
         MERGE INTO [dim].[Organisation] AS target
         USING (
             SELECT
@@ -438,14 +441,14 @@ class TestDimOrganisationParentResolution:
             dw_ek_Organisation_parent = source.dw_ek_Organisation_parent,
             kode_parent = source.kode_parent, navn = source.navn,
             fhir_Organization_id = source.fhir_Organization_id,
-            aktiv = source.aktiv, dw_timestamp_update = GETDATE()
+            aktiv = source.aktiv, dw_timestamp_update = {WRITE_TIMESTAMP_UTC}
         WHEN NOT MATCHED THEN
             INSERT (dw_ek_Organisation, kode, dw_is_deleted, dw_ek_Organisation_parent, kode_parent,
                     fhir_Organization_id, navn, aktiv, dw_timestamp_insert, dw_timestamp_update)
             VALUES (source.dw_ek_Organisation, source.kode, source.dw_is_deleted,
                     source.dw_ek_Organisation_parent, source.kode_parent,
                     source.fhir_Organization_id, source.navn,
-                    source.aktiv, GETDATE(), GETDATE());
+                    source.aktiv, {WRITE_TIMESTAMP_UTC}, {WRITE_TIMESTAMP_UTC});
     """
 
     def test_child_resolves_parent_dw_ek(self, mssql_target_staging, clean_org_test_data):

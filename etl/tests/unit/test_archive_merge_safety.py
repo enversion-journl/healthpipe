@@ -15,6 +15,7 @@ Verifies that:
 """
 
 import dataclasses
+import re
 from contextlib import contextmanager
 from unittest.mock import MagicMock, patch
 
@@ -394,6 +395,112 @@ class TestKeyOnlyMergeSql:
         assert "1 = 0 OR tgt.[dw_is_deleted] <> 0" in compact
         assert "tgt.[dw_is_deleted] = 0" in sql
         assert "WHEN NOT MATCHED BY SOURCE AND tgt.[dw_is_deleted] = 0" in sql
+
+
+# ===========================================================================
+# revive_soft_deleted on a delta archive
+# ===========================================================================
+
+
+class TestReviveSoftDeleted:
+    """A row soft-deleted by remediation is cleared when the delta extract delivers it again."""
+
+    @pytest.mark.parametrize("revive", [True, False])
+    def test_matched_row_clears_the_flag_only_with_revive(self, revive):
+        from core.archive_merge import build_archive_merge_sql
+
+        config = ArchiveMergeConfig(
+            source_schema="ext",
+            source_table="mysupply_metadata",
+            target_schema="arc",
+            target_table="mysupply_metadata",
+            merge_keys=("id",),
+            non_key_columns=("Guid",),
+            strategy="upsert",
+            update_only_on_change=True,
+            detect_deletes=False,
+            revive_soft_deleted=revive,
+        )
+        sql = build_archive_merge_sql(config)
+
+        matched = re.search(
+            r"WHEN MATCHED AND \((.*?)\)\s*THEN UPDATE SET(.*?)WHEN NOT MATCHED BY TARGET",
+            sql,
+            re.I | re.S,
+        )
+        assert matched, "WHEN MATCHED clause not found in the generated MERGE"
+        guard_sql, set_sql = matched.groups()
+        clears = re.search(r"tgt\.\[dw_is_deleted\]\s*=\s*0\b", set_sql, re.I)
+        counts_as_change = re.search(r"tgt\.\[dw_is_deleted\]\s*<>\s*0\b", guard_sql, re.I)
+        assert bool(clears) is revive and bool(counts_as_change) is revive
+        assert "NOT MATCHED BY SOURCE" not in sql
+
+
+# ===========================================================================
+# Source delete column combined with full-load delete detection
+# ===========================================================================
+
+
+class TestSourceDeleteColumnWithDeleteDetection:
+    def test_change_guard_compares_archived_flag_with_source_delete_column(self):
+        """A hard-deleted row that returns unchanged must pass the change guard and be un-deleted."""
+        from core.archive_merge import build_archive_merge_sql
+
+        config = ArchiveMergeConfig(
+            source_schema="ext",
+            source_table="simatech_table_vehicle",
+            target_schema="arc",
+            target_table="simatech_table_vehicle",
+            merge_keys=("VehicleId",),
+            non_key_columns=("Name", "DeletedTime"),
+            strategy="upsert",
+            update_only_on_change=True,
+            upstream_is_full_load=True,
+            detect_deletes=True,
+            source_delete_column="DeletedTime",
+        )
+        sql = build_archive_merge_sql(config)
+
+        guard = re.search(r"WHEN MATCHED AND \((.*?)\)\s*THEN UPDATE SET", sql, re.I | re.S)
+        assert guard, "change guard not found in the generated MERGE"
+        guard_sql = guard.group(1)
+        assert re.search(
+            r"tgt\.\[dw_is_deleted\]\s*<>\s*CASE\s+WHEN\s+src\.\[DeletedTime\]"
+            r"\s+IS\s+NULL\s+THEN\s+0\b.*?ELSE\s+1\s+END",
+            guard_sql,
+            re.I | re.S,
+        )
+        assert not re.search(r"tgt\.\[dw_is_deleted\]\s*<>\s*0\b", guard_sql, re.I)
+
+    def test_source_delete_values_replace_the_default_rule(self):
+        """Only the listed values mark a row deleted; each value is an escaped literal."""
+        from core.archive_merge import build_archive_merge_sql
+
+        config = ArchiveMergeConfig(
+            source_schema="ext",
+            source_table="vehicle",
+            target_schema="arc",
+            target_table="vehicle",
+            merge_keys=("VehicleId",),
+            non_key_columns=("Name", "Status"),
+            strategy="upsert",
+            update_only_on_change=True,
+            upstream_is_full_load=True,
+            detect_deletes=True,
+            source_delete_column="Status",
+            source_delete_values=("D", "O'Brien"),
+        )
+        sql = build_archive_merge_sql(config)
+
+        update_set = re.search(r"THEN UPDATE SET(.*?)WHEN NOT MATCHED BY TARGET", sql, re.I | re.S)
+        assert update_set, "UPDATE SET list not found in the generated MERGE"
+        assert re.search(
+            r"tgt\.\[dw_is_deleted\]\s*=\s*CASE\s+WHEN\s+CAST\(src\.\[Status\]\s+AS\s+nvarchar\(\w+\)\)"
+            r"\s+IN\s+\(N'D',\s*N'O''Brien'\)\s+THEN\s+1\s+ELSE\s+0\s+END",
+            update_set.group(1),
+            re.I,
+        )
+        assert "TRY_CONVERT" not in sql
 
 
 # ===========================================================================

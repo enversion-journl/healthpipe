@@ -18,6 +18,7 @@ from pathlib import Path
 
 import pytest
 from DSA.FHIR.utils.sql_on_fhir.sof_utils import SOF_RESOURCE_CONFIGS, VIEW_DEFINITIONS_DIR
+from tests.utils.ddl_text import NAME, read_ddl
 
 DDL_PATH = (
     Path(__file__).parents[2] / "infrastructure" / "ddl" / "tables" / "fhir" / "01_tables.sql"
@@ -27,9 +28,9 @@ DDL_PATH = (
 def _extract_ddl_columns(ddl_text: str, table_name: str) -> set[str]:
     """Parse DDL text and extract column names for a given [fhir].[TableName] table."""
     pattern = (
-        r"CREATE\s+TABLE\s+\[fhir\]\.\["
+        r"CREATE\s+TABLE\s+fhir\.\[?"
         + re.escape(table_name)
-        + r"\]\s*\((.*?)\)\s*ON\s*\[PRIMARY\]"
+        + r"\]?\s*\((.*?)\)\s*ON\s*\[PRIMARY\]"
     )
     match = re.search(pattern, ddl_text, re.DOTALL | re.IGNORECASE)
     if not match:
@@ -38,9 +39,9 @@ def _extract_ddl_columns(ddl_text: str, table_name: str) -> set[str]:
     cols: set[str] = set()
     for line in block.splitlines():
         line = line.strip()
-        col_match = re.match(r"\[(\w+)\]", line)
+        col_match = re.match(rf"({NAME})\s", line)
         if col_match:
-            cols.add(col_match.group(1))
+            cols.add(col_match.group(1).strip("[]"))
     return cols
 
 
@@ -63,8 +64,7 @@ def _extract_view_columns(view_name: str) -> set[str]:
 
 @pytest.fixture(scope="module")
 def ddl_text() -> str:
-    with open(DDL_PATH) as f:
-        return f.read()
+    return read_ddl(DDL_PATH)
 
 
 AUDIT_COLUMNS = {"last_updated", "created_at", "dw_timestamp_insert", "dw_timestamp_update"}
@@ -97,8 +97,7 @@ class TestSofDdlCrossCheck:
     )
     def test_ddl_has_audit_columns(self, view_name: str, mssql_table: str, ddl_text: str):
         ddl_cols = _extract_ddl_columns(ddl_text, mssql_table)
-        if not ddl_cols:
-            pytest.skip(f"No DDL found for [fhir].[{mssql_table}]")
+        assert ddl_cols, f"No DDL columns found for [fhir].[{mssql_table}]"
         missing_audit = AUDIT_COLUMNS - ddl_cols
         assert not missing_audit, f"[fhir].[{mssql_table}] missing audit columns: {missing_audit}"
 
@@ -146,8 +145,9 @@ def test_indeks_staar_i_sin_egen_tabels_vagt():
     og indekset i forvejen er lagt af en migration — altsaa ikke paa den
     server, hvor begge dele blev bygget forfra.
     """
-    ddl = DDL_PATH.read_text(encoding="utf-8")
+    ddl = read_ddl(DDL_PATH)
     fejl: list[str] = []
+    antal_indeks = 0
     for blok in re.finditer(r"IF NOT EXISTS\s*\((.*?)\)\s*BEGIN(.*?)\nEND\b", ddl, re.DOTALL):
         vagt, krop = blok.group(1), blok.group(2)
         vagtens_tabeller = set(
@@ -156,10 +156,12 @@ def test_indeks_staar_i_sin_egen_tabels_vagt():
         if not vagtens_tabeller:
             continue
         for indeks, tabel in re.findall(
-            r"CREATE (?:UNIQUE )?(?:NON)?CLUSTERED INDEX \[([A-Za-z_]+)\]\s*\n?\s*"
-            r"ON \[fhir\]\.\[([A-Za-z_]+)\]",
+            r"CREATE (?:UNIQUE )?(?:NON)?CLUSTERED INDEX ([A-Za-z_]+)\s*\n?\s*"
+            r"ON fhir\.\[?([A-Za-z_]+)\]?",
             krop,
         ):
+            antal_indeks += 1
             if tabel not in vagtens_tabeller:
                 fejl.append(f"{indeks} paa fhir.{tabel} i vagten for {sorted(vagtens_tabeller)}")
+    assert antal_indeks, "intet indeks fundet i en tabelvagt — testen rammer forbi"
     assert not fejl, "indeks i fremmed vagt: " + "; ".join(fejl)

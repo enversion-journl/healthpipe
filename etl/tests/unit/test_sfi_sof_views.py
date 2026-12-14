@@ -32,6 +32,7 @@ import re
 from pathlib import Path
 
 import pytest
+from tests.utils.ddl_text import unbracket_identifiers
 
 REPO_ROOT = Path(__file__).resolve().parents[2]
 VIEW_DEFS_DIR = REPO_ROOT / "DSA" / "FHIR" / "SqlOnFhir" / "view_definitions"
@@ -459,13 +460,15 @@ class TestSfiDdlAdditions:
         assert for_each == ["code.coding.where(userSelected.empty() or userSelected = false)"]
 
     def test_routing_decision_audit_table_exists(self, etl_ddl_text: str):
-        assert "[meta].[IFDBAktivitetsresultatRoutingDecision]" in etl_ddl_text
-        assert "[routing_source]" in etl_ddl_text
+        ddl = unbracket_identifiers(etl_ddl_text)
+        assert re.search(r"CREATE TABLE meta\.IFDBAktivitetsresultatRoutingDecision\b", ddl)
+        assert re.search(r"^\s*routing_source\s", ddl, re.MULTILINE)
         assert "xml_fallback" in etl_ddl_text
 
     def test_sfi_alias_curation_tables_exist(self, codesystem_ddl_text: str):
-        assert "[codesystem].[SFIAlias]" in codesystem_ddl_text
-        assert "[codesystem].[SFIAliasMember]" in codesystem_ddl_text
+        ddl = unbracket_identifiers(codesystem_ddl_text)
+        assert re.search(r"CREATE TABLE codesystem\.SFIAlias\b", ddl)
+        assert re.search(r"CREATE TABLE codesystem\.SFIAliasMember\b", ddl)
 
     def test_dso_fhir_views_have_source_metadata_dependencies(self, dso_infra_text: str):
         assert "dso_infra_codesystem" in dso_infra_text

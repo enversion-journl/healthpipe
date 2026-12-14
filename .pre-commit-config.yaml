@@ -42,6 +42,17 @@ repos:
         pass_filenames: false
         always_run: true
 
+  # Server-local time. pygrep checks the whole file, so the hook fails on any touched file that
+  # still has a hit. A source-clock: marker on the line exempts a source system's own clock.
+  - repo: local
+    hooks:
+      - id: no-server-local-time
+        name: Server-local time (use SYSUTCDATETIME / WRITE_TIMESTAMP_UTC / AT TIME ZONE)
+        language: pygrep
+        entry: '(?i)(?<![a-z_])(sysdatetime|getdate)\(\)(?!.*source-clock:)'
+        files: ^etl/.*\.(py|sql)$
+        exclude: ^etl/(infrastructure/ddl/migrations|tests|docs)/
+
   # Pre-commit hooks for general file checks
   - repo: https://github.com/pre-commit/pre-commit-hooks
     rev: v5.0.0

@@ -76,6 +76,7 @@ from DSI.csv_files.drg_datasets import (
     DrgDataset,
 )
 from pydantic import Field, field_validator
+from utils.business_time import DW_TIMEZONE
 
 TAKSTSYSTEM_COLUMN = "takstsystem"
 DELIVERY_COLUMN = "leverance_dato"
@@ -430,7 +431,7 @@ def _manifest_create_sql(leverancetype: str) -> str:
         f"    [{DELIVERY_COLUMN}] DATE NOT NULL,\n"
         f"    [lpropdateringsdato] NVARCHAR(10) NULL,\n"
         f"    [cap_kilde] NVARCHAR(6) NULL,\n"
-        f"    [dw_timestamp_insert] DATETIME2(0) NOT NULL DEFAULT GETDATE()\n"
+        f"    [dw_timestamp_insert] DATETIME2(0) NOT NULL DEFAULT SYSUTCDATETIME()\n"
         f");"
     )
 
@@ -510,8 +511,9 @@ def write_manifest(
 
 # Freshness caps per (leverancetype, kadence). U is weekly, M monthly — an
 # M-check on the U cap would false-alarm every month between the 18th and the
-# next 10th.
-FRESHNESS_CAPS = {("DRG", "U"): 10, ("DRG", "M"): 40, ("DRGPSYK", "M"): 40}
+# next 10th. SDS skips the U in the week the M lands, so a healthy U series has a
+# 14–15 day gap once a month.
+FRESHNESS_CAPS = {("DRG", "U"): 16, ("DRG", "M"): 40, ("DRGPSYK", "M"): 40}
 
 
 def top_two_takstsystemer(archives: list[DrgArchiveFile], leverancetype: str) -> list[str]:
@@ -918,7 +920,11 @@ def _run_extract(
     elif config.kadence is None and config.takstsystemer is None:
         discovered = {a.takstsystem for a in archives}
         leverance_alder = check_delivery_age(
-            selected, discovered, leverancetype, date.today(), config.max_delivery_age_days
+            selected,
+            discovered,
+            leverancetype,
+            datetime.now(DW_TIMEZONE).date(),
+            config.max_delivery_age_days,
         )
     else:
         # A filtered run sees one cadence and often one takstsystem, so
@@ -1081,7 +1087,7 @@ def drg_leverance_freshness(
 ) -> dg.MaterializeResult:
     root = drg_share.root()
     archives = discover_archives(root, "DRG") + discover_archives(root, "DRGPSYK")
-    problems, ages = evaluate_freshness(archives, date.today())
+    problems, ages = evaluate_freshness(archives, datetime.now(DW_TIMEZONE).date())
     for problem in problems:
         context.log.error(problem)
     if problems:

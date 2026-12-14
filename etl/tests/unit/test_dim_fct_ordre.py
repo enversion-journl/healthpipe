@@ -6,13 +6,12 @@
 
 """Unit tests for the dim.Ordre / fct.Ordre chain.
 
-The chain's contract is its column set: staging, the MERGEs, the DDL and the
-lineage YAML must name the same columns.
+The chain's contract is its column set: staging, the MERGEs and the DDL must
+name the same columns. The lineage YAML is held to the DDL by lineage_ddl_check.
 """
 
 import re
 import sys
-from pathlib import Path
 
 import DSA.SQL.dim.dim_Ordre  # noqa: F401
 import DSA.SQL.fct.fct_Ordre  # noqa: F401
@@ -20,9 +19,9 @@ import DSA.SQL.staging.pre_stg_Ordre_ils  # noqa: F401
 import DSA.SQL.staging.stg_dim_Ordre_ils  # noqa: F401
 import DSA.SQL.staging.stg_fct_Ordre_ils  # noqa: F401
 import pytest
-import yaml
 from DSA.SQL.common.cpr_form_sql import CPR_FORM_MARKER
 from DSI.mssql.archive.ils_archive_configs import ils_dfm_archive_configs
+from tests.utils.column_contract_helpers import ddl_columns, selected_aliases
 
 pytestmark = [pytest.mark.unit, pytest.mark.erp]
 
@@ -32,78 +31,47 @@ _stg_fct = sys.modules["DSA.SQL.staging.stg_fct_Ordre_ils"]
 _dim = sys.modules["DSA.SQL.dim.dim_Ordre"]
 _fct = sys.modules["DSA.SQL.fct.fct_Ordre"]
 
-ETL = Path(__file__).resolve().parents[2]
-DDL = ETL / "infrastructure" / "ddl" / "tables" / "erp"
-LINEAGE = ETL / "data_lineage"
-
-
-def _ddl_columns(file: str, schema: str, table: str) -> list[str]:
-    ddl = (DDL / file).read_text(encoding="utf-8")
-    body = re.search(rf"CREATE TABLE \[{schema}\]\.\[{table}\]\s*\((.*?)\n    \) ON", ddl, re.S)
-    assert body, f"CREATE TABLE [{schema}].[{table}] not found in {file}"
-    return re.findall(r"^\s+\[(\w+)\]", body.group(1), re.M)
-
-
-def _selected_aliases(sql: str, into: str) -> list[str]:
-    select = sql.split(f"INTO {into}")[0].rsplit("SELECT", 1)[1]
-    return [
-        re.search(r"(\w+)\s*$", line.strip().rstrip(",")).group(1)
-        for line in select.strip().splitlines()
-    ]
-
-
-def _lineage_columns(path: str) -> list[str]:
-    doc = yaml.safe_load((LINEAGE / path).read_text(encoding="utf-8"))
-    return list(doc["dso_lineage"]["Columns"])
-
 
 class TestDimColumnContract:
-    def test_staging_and_dim_lookups_cover_the_dim_attributes(self):
-        staged = _selected_aliases(_stg_dim.BUILD_SQL, "[stg].[dim_Ordre_ils]")
-        resolved = _selected_aliases(_dim.RESOLVE_SQL, "#Ordre_Resolved")
+    def test_staging_feeds_every_dim_attribute(self):
+        staged = selected_aliases(_stg_dim.BUILD_SQL, "[stg].[dim_Ordre_ils]")
+        resolved = selected_aliases(_dim.RESOLVE_SQL, "#Ordre_Resolved")
         assert resolved == ["dw_ek_Ordre", *_dim.ATTRIBUTE_COLUMNS]
-        # The dim layer turns the user's CleanCode into its key and adds the date key.
-        lookups = {"dw_ek_ILSBruger_oprettet_af": "clean_code_ILSBruger_oprettet_af"}
-        assert staged == [
-            lookups.get(c, c) for c in _dim.ATTRIBUTE_COLUMNS if c != "dw_ek_Dato_ajourfoert"
-        ]
+        # Attributes only: the user and date roles sit on fct.Ordre, so nothing is looked up.
+        assert staged == list(_dim.ATTRIBUTE_COLUMNS)
 
     def test_dim_reads_staging_and_maps_only(self):
         assert "[dim]." not in _dim.RESOLVE_SQL
 
     def test_ddl_holds_key_attributes_and_audit(self):
-        assert _ddl_columns("02_dims.sql", "dim", "Ordre") == [
+        assert ddl_columns("02_dims.sql", "dim", "Ordre") == [
             "dw_ek_Ordre",
             *_dim.ATTRIBUTE_COLUMNS,
             "dw_timestamp_insert",
             "dw_timestamp_update",
         ]
 
-    def test_lineage_documents_every_non_audit_column(self):
-        assert _lineage_columns("dim/dim_Ordre.yml") == ["dw_ek_Ordre", *_dim.ATTRIBUTE_COLUMNS]
-
 
 class TestFctColumnContract:
     def test_staging_feeds_every_fact_column(self):
-        staged = _selected_aliases(_stg_fct.BUILD_SQL, "[stg].[fct_Ordre_ils]")
-        resolved = _selected_aliases(_fct.RESOLVE_SQL, "#Ordre_Facts")
+        staged = selected_aliases(_stg_fct.BUILD_SQL, "[stg].[fct_Ordre_ils]")
+        resolved = selected_aliases(_fct.RESOLVE_SQL, "#Ordre_Facts")
         assert resolved == ["dw_ek_Ordre", *_fct.FACT_COLUMNS]
         lookups = {
             "dw_ek_Lager": "clean_code_Lager",
             "dw_ek_ILSLeverandoer": "clean_code_ILSLeverandoer",
+            "dw_ek_ILSBruger_oprettet_af": "clean_code_ILSBruger_oprettet_af",
+            "dw_ek_ILSBruger_ajourfoert_af": "clean_code_ILSBruger_ajourfoert_af",
         }
         assert staged == [lookups.get(c, c) for c in _fct.FACT_COLUMNS]
 
     def test_ddl_holds_key_columns_and_audit(self):
-        assert _ddl_columns("03_facts.sql", "fct", "Ordre") == [
+        assert ddl_columns("03_facts.sql", "fct", "Ordre") == [
             "dw_ek_Ordre",
             *_fct.FACT_COLUMNS,
             "dw_timestamp_insert",
             "dw_timestamp_update",
         ]
-
-    def test_lineage_documents_every_non_audit_column(self):
-        assert set(_lineage_columns("fct/fct_Ordre.yml")) == {"dw_ek_Ordre", *_fct.FACT_COLUMNS}
 
 
 class TestPreStaging:
@@ -134,4 +102,4 @@ class TestPreStaging:
 
 class TestCprFormMasking:
     def test_creator_is_masked_in_staging(self):
-        assert CPR_FORM_MARKER in _stg_dim.BUILD_SQL
+        assert CPR_FORM_MARKER in _stg_fct.BUILD_SQL

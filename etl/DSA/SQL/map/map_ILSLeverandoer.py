@@ -14,6 +14,7 @@ from core.dfm_config import RunModeConfig
 from core.dfm_manager import DfmManager
 from core.resources import MSSQLResource
 from dagster import AssetExecutionContext, AssetKey, MaterializeResult, asset
+from utils.sql.write_timestamp import WRITE_TIMESTAMP_UTC
 
 
 @asset(
@@ -54,14 +55,14 @@ def map_ILSLeverandoer(
                 context.log.info(f"stg.dim_ILSLeverandoer has {stg_count} rows")
 
                 cursor.execute(
-                    """
+                    f"""
                 INSERT INTO [map].[ILSLeverandoer] (
                     clean_code_ILSLeverandoer,
                     dw_timestamp_insert
                 )
                 SELECT DISTINCT
                     s.clean_code_ILSLeverandoer,
-                    CAST(SYSDATETIME() AS datetime2(0))
+                    {WRITE_TIMESTAMP_UTC}
                 FROM [stg].[dim_ILSLeverandoer] s
                 WHERE s.clean_code_ILSLeverandoer IS NOT NULL
                   AND s.clean_code_ILSLeverandoer <> ''

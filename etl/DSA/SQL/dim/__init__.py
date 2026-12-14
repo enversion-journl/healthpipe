@@ -18,7 +18,7 @@ from .dim_AfdelingLagerbeholdningEgenskaber import (
 from .dim_Aftale import dim_Aftale
 from .dim_BudgetEgenskaber import dim_BudgetEgenskaber
 from .dim_DRGDiagnose import dim_DRGDiagnose
-from .dim_DRGKontaktEgenskaber import dim_DRGKontaktEgenskaber
+from .dim_DRGKontakt import dim_DRGKontakt
 from .dim_DRGKontaktKlassifikation import dim_DRGKontaktKlassifikation
 from .dim_DRGProcedure import dim_DRGProcedure
 from .dim_Dato import dim_Dato
@@ -31,6 +31,7 @@ from .dim_Forloebsmarkoer import dim_Forloebsmarkoer
 from .dim_ILSBruger import dim_ILSBruger
 from .dim_ILSVare import dim_ILSVare
 from .dim_ILSLeverandoer import dim_ILSLeverandoer
+from .dim_Personale import dim_Personale
 from .dim_Kontoplan import dim_Kontoplan
 from .dim_Kreditor import dim_Kreditor
 from .dim_Lager import dim_Lager
@@ -38,11 +39,12 @@ from .dim_LagerbeholdningEgenskaber import dim_LagerbeholdningEgenskaber
 from .dim_Leverandoervare import dim_Leverandoervare
 from .dim_Okosted import dim_Okosted
 from .dim_Ordre import dim_Ordre
+from .dim_Varemodtagelse import dim_Varemodtagelse
 from .dim_Organisation import dim_Organisation
 from .dim_Postering import dim_Postering
 from .dim_Rekvirent import dim_Rekvirent
 from .dim_SHAK import dim_SHAK
-from .dim_UdredningsretEgenskaber import dim_UdredningsretEgenskaber
+from .dim_Udredningsforloeb import dim_Udredningsforloeb
 from .dim_UdredningsretKlassifikation import dim_UdredningsretKlassifikation
 from .dim_SHAKAlike import dim_SHAKAlike
 from .dim_UNSPSC import dim_UNSPSC
@@ -52,9 +54,9 @@ all_assets = [
     dim_DRGProcedure,
     dim_DRGDiagnose,
     dim_DRGKontaktKlassifikation,
-    dim_DRGKontaktEgenskaber,
+    dim_DRGKontakt,
     dim_UdredningsretKlassifikation,
-    dim_UdredningsretEgenskaber,
+    dim_Udredningsforloeb,
     dim_Forloebsmarkoer,
     dim_Aftale,
     dim_BudgetEgenskaber,
@@ -64,6 +66,7 @@ all_assets = [
     dim_ILSBruger,
     dim_ILSVare,
     dim_ILSLeverandoer,
+    dim_Personale,
     dim_Fakturalinje,
     dim_Finanskladde,
     dim_Finanskladdelinje,
@@ -80,6 +83,7 @@ all_assets = [
     dim_Organisation,
     dim_Okosted,
     dim_Ordre,
+    dim_Varemodtagelse,
     dim_SHAK,
     dim_SHAKAlike,
     dim_Borger,

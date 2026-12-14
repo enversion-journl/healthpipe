@@ -14,6 +14,7 @@ from pathlib import Path
 from unittest.mock import MagicMock
 
 import pytest
+from tests.utils.ddl_text import read_ddl
 
 pytestmark = pytest.mark.unit
 
@@ -115,20 +116,19 @@ def test_ddl_column_lists_match_non_key_columns(config_name):
         / "epji"
         / f"{table}.sql"
     )
-    ddl = ddl_path.read_text(encoding="utf-8")
+    ddl = read_ddl(ddl_path)
 
     audit_cols = {"dw_timestamp_insert", "dw_timestamp_update", "dw_is_deleted"}
 
     pattern = re.compile(
-        rf"CREATE TABLE \[arc\]\.\[{table}\](.*?)\bEND\b",
+        rf"CREATE TABLE arc\.{table}\b(.*?)\bEND\b",
         re.DOTALL,
     )
     match = pattern.search(ddl)
     assert match, f"No CREATE TABLE block found for arc.{table}"
 
     body = match.group(1)
-    col_names = set(re.findall(r"\[([^\]]+)\]", body))
-    col_names = {name for name in col_names if not name.startswith(("PK_", "DF_", "UQ_"))}
+    col_names = set(re.findall(r"^\s*(?!CONSTRAINT\b)(\w+)\s+\w", body, re.MULTILINE))
     col_names -= audit_cols
 
     expected = set(archive_config.non_key_columns) | set(archive_config.merge_keys)
@@ -140,7 +140,7 @@ def test_ddl_column_lists_match_non_key_columns(config_name):
 
     primary_key = re.search(r"PRIMARY KEY CLUSTERED\s*\(([^)]*)\)", body)
     assert primary_key, f"No clustered primary key in arc.{table}"
-    assert tuple(re.findall(r"\[([^\]]+)\]", primary_key.group(1))) == archive_config.merge_keys
+    assert tuple(re.findall(r"\w+", primary_key.group(1))) == archive_config.merge_keys
 
 
 @pytest.mark.parametrize(

@@ -15,7 +15,7 @@ Uses:
 - stg.dim_Postering_sydax: Deduplicated postering attributes at clean_code_Postering grain
 
 Business key: bk_ref_ledgertrans_id
-Descriptive attributes: ref_ledgertrans_id (grain/PK), ref_vend_trans_id, dokument_id,
+Descriptive attributes: ref_vend_trans_id, dokument_id,
   kreditornummer, kreditornavn, juridisk_enhed, kontonummer, faktura_nr,
   sidst_udlignet_bilagsnummer, bilagsnummer_trans, bilagsnummer_postering,
   valutakode_trans, valutakode_postering, transaktionstekst, posteringstekst
@@ -29,6 +29,7 @@ from core.dfm_config import RunModeConfig
 from core.dfm_manager import DfmManager
 from core.resources import MSSQLResource
 from dagster import AssetExecutionContext, AssetKey, MaterializeResult, asset
+from utils.sql.write_timestamp import WRITE_TIMESTAMP_UTC
 
 
 @asset(
@@ -87,7 +88,6 @@ def dim_Postering(
 
                 SELECT
                     m.dw_ek_Postering,
-                    ps.ref_ledgertrans_id,
                     ps.bk_ref_ledgertrans_id,
                     ps.ref_vend_trans_id,
                     ps.dokument_id,
@@ -119,14 +119,14 @@ def dim_Postering(
                 )
                 context.log.info("Temp table #Postering_Attributes created")
 
-                merge_sql = """
+                merge_sql = f"""
                 MERGE [dim].[Postering] AS tgt
                 USING #Postering_Attributes AS src
                 ON tgt.dw_ek_Postering = src.dw_ek_Postering
 
                 WHEN MATCHED AND EXISTS (
                     SELECT
-                        src.ref_ledgertrans_id, src.bk_ref_ledgertrans_id, src.ref_vend_trans_id,
+                        src.bk_ref_ledgertrans_id, src.ref_vend_trans_id,
                         src.dokument_id, src.kreditornummer, src.kreditornavn, src.juridisk_enhed,
                         src.kontonummer, src.faktura_nr, src.sidst_udlignet_bilagsnummer,
                         src.bilagsnummer_trans, src.bilagsnummer_postering,
@@ -134,7 +134,7 @@ def dim_Postering(
                         src.transaktionstekst, src.posteringstekst
                     EXCEPT
                     SELECT
-                        tgt.ref_ledgertrans_id, tgt.bk_ref_ledgertrans_id, tgt.ref_vend_trans_id,
+                        tgt.bk_ref_ledgertrans_id, tgt.ref_vend_trans_id,
                         tgt.dokument_id, tgt.kreditornummer, tgt.kreditornavn, tgt.juridisk_enhed,
                         tgt.kontonummer, tgt.faktura_nr, tgt.sidst_udlignet_bilagsnummer,
                         tgt.bilagsnummer_trans, tgt.bilagsnummer_postering,
@@ -142,7 +142,6 @@ def dim_Postering(
                         tgt.transaktionstekst, tgt.posteringstekst
                 ) THEN
                     UPDATE SET
-                        tgt.ref_ledgertrans_id = src.ref_ledgertrans_id,
                         tgt.bk_ref_ledgertrans_id = src.bk_ref_ledgertrans_id,
                         tgt.ref_vend_trans_id = src.ref_vend_trans_id,
                         tgt.dokument_id = src.dokument_id,
@@ -158,12 +157,11 @@ def dim_Postering(
                         tgt.valutakode_postering = src.valutakode_postering,
                         tgt.transaktionstekst = src.transaktionstekst,
                         tgt.posteringstekst = src.posteringstekst,
-                        tgt.dw_timestamp_update = CAST(SYSDATETIME() AS datetime2(0))
+                        tgt.dw_timestamp_update = {WRITE_TIMESTAMP_UTC}
 
                 WHEN NOT MATCHED BY TARGET THEN
                     INSERT (
                         dw_ek_Postering,
-                        ref_ledgertrans_id,
                         bk_ref_ledgertrans_id,
                         ref_vend_trans_id,
                         dokument_id,
@@ -184,7 +182,6 @@ def dim_Postering(
                     )
                     VALUES (
                         src.dw_ek_Postering,
-                        src.ref_ledgertrans_id,
                         src.bk_ref_ledgertrans_id,
                         src.ref_vend_trans_id,
                         src.dokument_id,
@@ -200,14 +197,14 @@ def dim_Postering(
                         src.valutakode_postering,
                         src.transaktionstekst,
                         src.posteringstekst,
-                        CAST(SYSDATETIME() AS datetime2(0)),
-                        CAST(SYSDATETIME() AS datetime2(0))
+                        {WRITE_TIMESTAMP_UTC},
+                        {WRITE_TIMESTAMP_UTC}
                     );
             """
 
-                insert_sql = """
+                insert_sql = f"""
             INSERT INTO [dim].[Postering] WITH (TABLOCK) (
-                    dw_ek_Postering, ref_ledgertrans_id, bk_ref_ledgertrans_id,
+                    dw_ek_Postering, bk_ref_ledgertrans_id,
                     ref_vend_trans_id, dokument_id, kreditornummer,
                     kreditornavn, juridisk_enhed, kontonummer,
                     faktura_nr, sidst_udlignet_bilagsnummer, bilagsnummer_trans,
@@ -216,13 +213,13 @@ def dim_Postering(
                     dw_timestamp_update
             )
             SELECT
-                    src.dw_ek_Postering, src.ref_ledgertrans_id, src.bk_ref_ledgertrans_id,
+                    src.dw_ek_Postering, src.bk_ref_ledgertrans_id,
                     src.ref_vend_trans_id, src.dokument_id, src.kreditornummer,
                     src.kreditornavn, src.juridisk_enhed, src.kontonummer,
                     src.faktura_nr, src.sidst_udlignet_bilagsnummer, src.bilagsnummer_trans,
                     src.bilagsnummer_postering, src.valutakode_trans, src.valutakode_postering,
-                    src.transaktionstekst, src.posteringstekst, CAST(SYSDATETIME() AS datetime2(0)),
-                    CAST(SYSDATETIME() AS datetime2(0))
+                    src.transaktionstekst, src.posteringstekst, {WRITE_TIMESTAMP_UTC},
+                    {WRITE_TIMESTAMP_UTC}
             FROM #Postering_Attributes src;
             """
 

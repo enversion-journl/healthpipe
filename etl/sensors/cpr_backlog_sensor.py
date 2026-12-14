@@ -33,8 +33,8 @@ def evaluate(context, *, job_name: str, mssql: MSSQLResource, share: FileShareRe
             f"{SENSOR_NAME}: a {job_name} run is still active; the next success re-evaluates."
         )
     try:
-        sidst, _ = sidst_indlaeste_leverance(mssql)
-        naeste = naeste_leverance(share.root(), sidst)
+        sidst, sidst_var_grundudtraek = sidst_indlaeste_leverance(mssql)
+        naeste = naeste_leverance(share.root(), sidst, sidst_var_grundudtraek)
     except TRANSIENT_ERRORS as exc:
         return dg.SkipReason(
             f"{SENSOR_NAME}: the backlog could not be determined ({type(exc).__name__}); "

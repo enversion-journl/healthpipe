@@ -149,8 +149,8 @@ class TestApplyCheckpoint:
         # ROUNDING cast, so a sub-second checkpoint can sit above an unprocessed
         # write. With no fact-side watermark and no demote pass left, such a row
         # would be skipped permanently — hence floor + one second of margin.
-        assert "CAST(DATEADD(SECOND, -1, SYSDATETIME()) AS datetime2(0))" in RUN_STARTED_AT_SQL
-        assert "SYSDATETIME(), 121" not in RUN_STARTED_AT_SQL
+        assert "CAST(DATEADD(SECOND, -1, SYSUTCDATETIME()) AS datetime2(0))" in RUN_STARTED_AT_SQL
+        assert "SYSDATETIME()" not in RUN_STARTED_AT_SQL
 
 
 class TestApplyAsset:

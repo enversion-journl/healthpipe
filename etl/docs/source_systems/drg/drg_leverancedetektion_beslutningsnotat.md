@@ -601,7 +601,7 @@ takstsystemer pr. leverancetype** — ikke til ét "aktivt" takstsystem:
 | check | omfang | cap |
 |---|---|---|
 | DRG / M | pr. takstsystem, begge skal være friske | ~40 dage |
-| DRG / U | aggregeret over de to — alarm kun hvis INGEN har en frisk U | ~10 dage (nuværende `DRG=10`) |
+| DRG / U | aggregeret over de to — alarm kun hvis INGEN har en frisk U | 16 dage — SDS springer U over i ugen, hvor M lander, så et sundt U-spor har et hul på 14–15 dage én gang om måneden |
 | DRGPSYK / M | pr. takstsystem, begge skal være friske | ~40 dage (nuværende `DRGPSYK=40`) |
 
 Afgrænsningen er ikke et gæt — den følger leveranceinventaret
@@ -634,7 +634,7 @@ robust over et takstårsskifte:
 
 Øvrige krav, uændret:
 
-- **Cap pr. kadence.** Den nuværende `DRG=10` passer til U. Et M-check med
+- **Cap pr. kadence.** U har sin egen cap på 16 dage. Et M-check med
   samme cap ville falsk-alarmere hver måned mellem d. 18. og næste d. 10.
 - **Kun filnavne.** Ingen tar åbnes, ingen database læses, og checket må ikke
   påvirkes af checkpoint, `takstsystemer`-filter eller
@@ -998,13 +998,17 @@ længere). Begge prædikater er indekseret (`IX_Fct_DRGKontakt_Borger`,
 mere end vinduet, ældes de berørte rækker ud og selvhelbreder ikke — de kræver
 en bevidst `mode=full_load`.
 
-`#uoploest_borger` bygges i sin EGEN batch og sin egen `execute()`. Med
-mssql-python når en fejl fra en senere sætning i en batch ikke Python, når en
-tidligere sætning har afgivet et row count (samme mekanisme som de lydløst
-fejlende migrationer). Delta-scopet åbner med to `SELECT ... INTO`, så en INSERT
-lagt bagefter kunne fejle ned i en tom temp-tabel — og gen-opløsningen ville
-stille holde op med at virke. Alene er INSERT'en batchens første
-row-count-producent, og fejlen kommer frem.
+`#uoploest_borger` bygges i SAMME parameteriserede batch som delta-scopet og
+den `SELECT INTO`, der bruger det (`build_pre_stg_batch`). Driveren kører en
+parameteriseret batch gennem `sp_executesql`, og temp-tabeller oprettet dér
+forsvinder, når kaldet vender tilbage — scope og `SELECT INTO` kan derfor ikke
+ligge i hver sin `execute()`. Med mssql-python når en fejl fra en senere
+sætning i en batch ikke Python, når en tidligere sætning har afgivet et row
+count (samme mekanisme som de lydløst fejlende migrationer). Derfor åbner
+batchen med `SET NOCOUNT ON`, og Python tømmer den med `while
+cursor.nextset(): pass`: en fejlende INSERT i `#uoploest_borger` får batchen
+til at fejle i stedet for at efterlade en stille tom temp-tabel, hvor
+gen-opløsningen ville holde op med at virke uden at nogen så det.
 
 Alternativet — en "afterburn", altså en målrettet UPDATE direkte på
 `fct.DRGKontakt` hvor `dw_ek_Borger = -1` — blev overvejet og fravalgt. Den er

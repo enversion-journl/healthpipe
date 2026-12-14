@@ -15,6 +15,7 @@ from core.dfm_config import RunModeConfig
 from core.dfm_manager import DfmManager
 from core.resources import MSSQLResource
 from dagster import AssetExecutionContext, AssetKey, MaterializeResult, asset
+from utils.sql.write_timestamp import WRITE_TIMESTAMP_UTC
 
 
 @asset(
@@ -55,14 +56,14 @@ def map_AftaleVarePris(
                 context.log.info(f"stg.fct_AftaleVarePris_ils has {stg_count} rows")
 
                 cursor.execute(
-                    """
+                    f"""
                 INSERT INTO [map].[AftaleVarePris] (
                     clean_code_AftaleVarePris,
                     dw_timestamp_insert
                 )
                 SELECT DISTINCT
                     s.clean_code_AftaleVarePris,
-                    CAST(SYSDATETIME() AS datetime2(0))
+                    {WRITE_TIMESTAMP_UTC}
                 FROM [stg].[fct_AftaleVarePris_ils] s
                 WHERE s.clean_code_AftaleVarePris IS NOT NULL
                   AND s.clean_code_AftaleVarePris <> ''

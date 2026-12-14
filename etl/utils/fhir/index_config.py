@@ -26,6 +26,7 @@ URI constants themselves live in `utils.fhir.identifier_systems`.
 
 import re
 
+from utils.fhir.identifier_index_names import generated_unique_index_name
 from utils.fhir.identifier_systems import (
     _SAFE_IDENTIFIER_SYSTEM_RE,
     SYSTEM_BOM_IFDB_AFTALE_OID,
@@ -146,20 +147,24 @@ _UNIQUE_PAIRS = set(IDENTIFIER_UNIQUE_INDEX_SPECS)
 # Rettelsen er et kortere navn, ikke en afkortning: navnet skal vaere det
 # samme, foer og efter Postgres har set det. "urn_source_" baerer ingen
 # information, som ikke allerede staar i resten af navnet.
-#
-# Kun PractitionerRole er daekket her med vilje. De tre oevrige specs over
-# graensen (Condition/aktivitetsresultat_xml_condition 67, QuestionnaireResponse
-# 65, DocumentReference 64) er IFDB-ressourcer og hoerer til deres egen sag: et
-# nyt navn paa et udrullet indeks koster en genopbygning, og de har levende
-# data. PractitionerRole har ikke.
 IDENTIFIER_UNIQUE_INDEX_NAME_OVERRIDES: dict[tuple[str, str], str] = {
     ("PractitionerRole", SYSTEM_SILKEBORGDATA_TJENESTENUMMER): (
         "idx_practitionerrole_silkeborgdata_tjenestenummer_uniq"
+    ),
+    ("Condition", SYSTEM_IFDB_AKTIVITETSRESULTAT_XML_CONDITION): (
+        "idx_condition_ifdb_aktivitetsresultat_xml_condition_uniq"
+    ),
+    ("QuestionnaireResponse", SYSTEM_IFDB_AKTIVITETSRESULTAT): (
+        "idx_questionnaireresponse_ifdb_aktivitetsresultat_uniq"
+    ),
+    ("DocumentReference", SYSTEM_IFDB_CARE_DISCHARGE_REPORT): (
+        "idx_documentreference_ifdb_care_discharge_report_uniq"
     ),
 }
 
 # Et override, der selv er for langt, eller som peger paa et par uden for
 # specs, ville vaere praecis den lydloese fejl, det er skrevet for at fjerne.
+# Det samme gaelder et genereret navn over graensen uden override.
 _SAFE_INDEX_NAME_RE = re.compile(r"^[a-z][a-z0-9_]*$")
 for _pair, _navn in IDENTIFIER_UNIQUE_INDEX_NAME_OVERRIDES.items():
     if _pair not in _UNIQUE_PAIRS:
@@ -175,6 +180,14 @@ for _pair, _navn in IDENTIFIER_UNIQUE_INDEX_NAME_OVERRIDES.items():
         )
     if not _SAFE_INDEX_NAME_RE.match(_navn):
         raise ValueError(f"Index name {_navn!r} is not a safe unquoted SQL identifier")
+for _pair in IDENTIFIER_UNIQUE_INDEX_SPECS:
+    _navn = generated_unique_index_name(*_pair)
+    if _pair not in IDENTIFIER_UNIQUE_INDEX_NAME_OVERRIDES and len(_navn) > 63:
+        raise ValueError(
+            f"Index name {_navn!r} for {_pair} is {len(_navn)} characters; PostgreSQL "
+            "truncates identifiers at 63. Give the pair a shorter name in "
+            "IDENTIFIER_UNIQUE_INDEX_NAME_OVERRIDES"
+        )
 
 # =============================================================================
 # Praefiks-indekser til oprydning af XML-boern

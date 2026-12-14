@@ -237,11 +237,12 @@ def test_is_usable_kraever_eksportlog(tmp_path):
 
 
 def test_check_delivery_age():
-    archive = udredningsret.UdredningsretArchiveFile("/x/a", "U", datetime(2026, 9, 7, 19, 0))
-    assert udredningsret.check_delivery_age(archive, date(2026, 9, 15)) == 8
+    # A midweek monthly file is the newest for 12 days when the next weekly one is skipped.
+    archive = udredningsret.UdredningsretArchiveFile("/x/a", "M", datetime(2026, 11, 11, 18, 42))
+    assert udredningsret.check_delivery_age(archive, date(2026, 11, 23)) == 12
     with pytest.raises(ValueError, match="days old"):
-        udredningsret.check_delivery_age(archive, date(2026, 9, 20))
-    assert udredningsret.check_delivery_age(archive, date(2026, 9, 20), max_age_days=30) == 13
+        udredningsret.check_delivery_age(archive, date(2026, 11, 30))
+    assert udredningsret.check_delivery_age(archive, date(2026, 11, 30), max_age_days=30) == 19
 
 
 # ---------------------------------------------------------------------------

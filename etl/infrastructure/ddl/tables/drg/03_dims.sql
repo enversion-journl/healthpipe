@@ -15,16 +15,16 @@
 -- consistency is enforced by tests/unit/test_drg_dwh.py.
 -- ============================================================================
 
--- dim.DRGKontaktEgenskaber
+-- dim.DRGKontakt
 -- Transaction dimension: dw_ek_DRGKontakt is the shared PK with
 -- fct.DRGKontakt (both sourced from map.DRGKontakt via clean_code).
 -- Carries every descriptive attribute — low-frequency and free-text values
 -- included — so the fact stays free of text columns. The delivery's own
 -- demographics are authoritative for the settlement; dim.Borger's address
 -- history is deliberately NOT a substitute.
-IF NOT EXISTS (SELECT * FROM sys.objects WHERE object_id = OBJECT_ID(N'[dim].[DRGKontaktEgenskaber]') AND type = 'U')
+IF NOT EXISTS (SELECT * FROM sys.objects WHERE object_id = OBJECT_ID(N'[dim].[DRGKontakt]') AND type = 'U')
 BEGIN
-    CREATE TABLE [dim].[DRGKontaktEgenskaber](
+    CREATE TABLE [dim].[DRGKontakt](
         [dw_ek_DRGKontakt] INT NOT NULL,
         [clean_code_DRGKontakt] VARCHAR(255) NULL,
         [leverancetype] NVARCHAR(10) NULL,
@@ -63,15 +63,15 @@ BEGIN
         [betaler_region] NVARCHAR(20) NULL,
         [alder_aar] NVARCHAR(11) NULL,
         [koen] NVARCHAR(1) NULL,
-        [dw_timestamp_insert] DATETIME2 NOT NULL CONSTRAINT [DF_DRGKontaktEgenskaber_dw_timestamp_insert] DEFAULT SYSUTCDATETIME(),
-        [dw_timestamp_update] DATETIME2 NOT NULL CONSTRAINT [DF_DRGKontaktEgenskaber_dw_timestamp_update] DEFAULT SYSUTCDATETIME(),
-        CONSTRAINT [PK_Dim_DRGKontaktEgenskaber] PRIMARY KEY CLUSTERED ([dw_ek_DRGKontakt] ASC)
+        [dw_timestamp_insert] DATETIME2 NOT NULL CONSTRAINT [DF_DRGKontakt_dw_timestamp_insert] DEFAULT SYSUTCDATETIME(),
+        [dw_timestamp_update] DATETIME2 NOT NULL CONSTRAINT [DF_DRGKontakt_dw_timestamp_update] DEFAULT SYSUTCDATETIME(),
+        CONSTRAINT [PK_Dim_DRGKontakt] PRIMARY KEY CLUSTERED ([dw_ek_DRGKontakt] ASC)
     ) ON [PRIMARY];
 
-    CREATE UNIQUE NONCLUSTERED INDEX [IX_Dim_DRGKontaktEgenskaber_clean_code] ON [dim].[DRGKontaktEgenskaber]
+    CREATE UNIQUE NONCLUSTERED INDEX [IX_Dim_DRGKontakt_clean_code] ON [dim].[DRGKontakt]
     ([clean_code_DRGKontakt] ASC) WHERE [clean_code_DRGKontakt] IS NOT NULL ON [PRIMARY];
 
-    CREATE NONCLUSTERED INDEX [IX_Dim_DRGKontaktEgenskaber_Watermark] ON [dim].[DRGKontaktEgenskaber]
+    CREATE NONCLUSTERED INDEX [IX_Dim_DRGKontakt_Watermark] ON [dim].[DRGKontakt]
     ([dw_timestamp_update] ASC) ON [PRIMARY];
 END
 GO

@@ -71,6 +71,7 @@ from DSA.SQL.staging.udredningsret_kolonner import (
     MAP_MARKOER_TABLE,
 )
 from DSA.SQL.staging.udredningsret_staging_sql import ARC_TABLE
+from utils.sql.write_timestamp import WRITE_TIMESTAMP_UTC
 
 TEMP_TABLE = "#UdredningsretMarkoer_Facts"
 GRAIN_COLUMN = "clean_code_UdredningsretMarkoer"
@@ -221,7 +222,7 @@ WHEN MATCHED AND EXISTS (
 ) THEN
     UPDATE SET
         {_updates},
-        tgt.[dw_timestamp_update] = CAST(SYSDATETIME() AS datetime2(0))
+        tgt.[dw_timestamp_update] = {WRITE_TIMESTAMP_UTC}
 
 WHEN NOT MATCHED BY TARGET THEN
     INSERT (
@@ -233,8 +234,8 @@ WHEN NOT MATCHED BY TARGET THEN
     VALUES (
         src.[dw_ek_UdredningsretMarkoer],
         {_src_cols},
-        CAST(SYSDATETIME() AS datetime2(0)),
-        CAST(SYSDATETIME() AS datetime2(0))
+        {WRITE_TIMESTAMP_UTC},
+        {WRITE_TIMESTAMP_UTC}
     );
 """
 
@@ -248,8 +249,8 @@ INSERT INTO {FCT_MARKOER_DWH_TABLE} WITH (TABLOCK) (
 SELECT
     src.[dw_ek_UdredningsretMarkoer],
     {_src_cols},
-    CAST(SYSDATETIME() AS datetime2(0)),
-    CAST(SYSDATETIME() AS datetime2(0))
+    {WRITE_TIMESTAMP_UTC},
+    {WRITE_TIMESTAMP_UTC}
 FROM {TEMP_TABLE} src;
 """
 

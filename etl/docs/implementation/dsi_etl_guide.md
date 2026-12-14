@@ -85,7 +85,7 @@ Every archive table carries the source columns 1:1, plus:
 ```sql
 [dw_timestamp_insert] DATETIME2 NOT NULL,   -- when the row first reached the archive
 [dw_timestamp_update] DATETIME2 NOT NULL,   -- when it was last MERGEd
-[dw_is_deleted]       BIT NOT NULL DEFAULT 0  -- only when delete detection is on
+[dw_is_deleted]       BIT NOT NULL DEFAULT 0  -- only when delete detection or remediation sets it
 ```
 
 `ext.*` tables get no audit columns beyond what the extractor adds (`SourceSystem`).
@@ -442,14 +442,18 @@ source key must exist in `arc.*`, and archive keys that vanished from the source
 be soft-deleted rather than left stale.
 
 Create `dqa/config/arc_mysource_subjects.py` modelled on
-[`dqa/config/arc_subjects.py`](../../dqa/config/arc_subjects.py), and add its subject
-list to `ALL_SUBJECTS` in `dqa/config/__init__.py`. Setting `source="mysource"` gives
-the source its own anchor assets, its own `dqa_arc_mysource_weekly_job` and its own
-schedule automatically.
+[`dqa/config/arc_mysupply_subjects.py`](../../dqa/config/arc_mysupply_subjects.py):
+describe the source once as an `ArchiveSource` (dialect, source resource, the ETL
+jobs that settle its archive, its soft-delete column) and build one subject per
+archive table with `build_arc_subject`. Add the subject list to `ALL_SUBJECTS` and
+the source to `ARC_SOURCES` in `dqa/config/__init__.py`. That gives the source its own
+anchor assets, its own `dqa_arc_mysource_weekly_job` and a sensor that runs it on
+Saturdays after the monitored ETL jobs.
 
-Take `key_columns` from the `ArchiveMergeConfig.merge_keys` object rather than
-retyping them — that is what keeps DQA from drifting away from the archive's actual
-grain when a merge key changes.
+`build_arc_subject` takes the key from `ArchiveMergeConfig.merge_keys` and the
+delta window from the `DfmExtractConfig`, so DQA does not drift from the archive's
+grain or the extract's window when either changes. Pass `source_table=None` to
+derive the source query from the extract config as well.
 
 ### 10. Add test fixtures
 
@@ -562,7 +566,8 @@ GO
 Rules that bite if ignored:
 
 - Guard every `CREATE TABLE` with `IF NOT EXISTS` and separate blocks with `GO`.
-- Add `[dw_is_deleted] BIT NOT NULL DEFAULT 0` when delete detection is on.
+- Add `[dw_is_deleted] BIT NOT NULL DEFAULT 0` when delete detection is on, or when
+  `dqa_arc_remediation` soft-deletes the archive (with `revive_soft_deleted=True`).
 - **Changing an existing archive table needs the change in two places** — the base
   DDL here *and* a migration under `infrastructure/ddl/migrations/`. The base DDL is
   all a fresh database gets; the migration is all an existing one gets. See the
@@ -659,9 +664,25 @@ handled deliberately.
 | Situation | Config |
 |---|---|
 | Source hard-deletes rows, and the extract is a **full load** | `detect_deletes=True` + `upstream_is_full_load=True` |
-| Source has its own delete flag column | `source_delete_column="DELETED"` |
+| Source has its own delete column: a flag (0/1) or a deletion timestamp | `source_delete_column="DELETED"` |
 | Source has a separate deletion-log table (Oracle only) | `select_from_expr=` with a `LEFT JOIN` producing `dw_is_deleted` |
 | Rows are never deleted | leave the defaults |
+
+`source_delete_column` treats a row as "not deleted" when the column is NULL or converts
+to the number 0 (`0`, `0.00`, `'0.0'`, `''`). Any other value means "deleted". A flag
+(`bit`, `int`, `decimal` or text) and a timestamp (`date`/`datetime`, such as `DeletedTime`)
+both work. A text flag (`'Y'`/`'N'`), a status code (`'A'`/`'D'`) and a decimal comma
+(`'0,0'`) mark every row deleted under the default rule.
+
+For such a column, `source_delete_values` lists the values that mean "deleted" and replaces
+the default rule: `("N",)` for an `Active` column with `'Y'`/`'N'`, or `("D",)` for a status
+code. Any other value, NULL included, means "not deleted". A fixed date for "not deleted"
+(`1900-01-01`) cannot be expressed this way: leave `source_delete_column` unset, so the
+column is archived as it is, and derive the flag downstream.
+
+The two mechanisms can be combined. On a full load, `detect_deletes` marks rows that
+disappeared from the source, and `source_delete_column` sets the flag for rows that
+are still there, so a row that returns after a hard delete is un-deleted.
 
 There is a safety gate you should understand rather than fight: `detect_deletes`
 generates `WHEN NOT MATCHED BY SOURCE THEN ... dw_is_deleted = 1`, which is only

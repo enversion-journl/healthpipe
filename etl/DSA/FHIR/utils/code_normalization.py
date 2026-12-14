@@ -453,6 +453,14 @@ def split_aktivitettype_kode(kode: str | None) -> list[str | None]:
     return [parts[i] if i < len(parts) else None for i in range(8)]
 
 
+def normalize_municipality_code(code: object) -> str | None:
+    """A municipality code as in dk-core-MunicipalityCodes: four digits when numeric; None if empty."""
+    text = str(code).strip() if code is not None else ""
+    if not text:
+        return None
+    return text.zfill(4) if text.isdigit() else text
+
+
 def normalize_shak_code(code: str | None) -> str | None:
     """
     Normalize a SHAK code by stripping SKS prefixes and cleaning whitespace.

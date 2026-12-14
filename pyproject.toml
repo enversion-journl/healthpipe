@@ -10,7 +10,7 @@ build-backend = "setuptools.build_meta"
 
 [project]
 name = "healthpipe"
-version = "1.2.0"
+version = "1.3.0"
 description = "Healthpipe — an open-source healthcare data pipeline platform"
 readme = "README.md"
 requires-python = "==3.12.*"
@@ -139,6 +139,9 @@ exclude = [
 [tool.ruff.lint]
 # Keep this focused; expand later as desired
 select = ["E", "W", "F", "UP", "B", "TID", "I"]
+# DTZ: naive utcnow(), now() and today() follow the container's zone. Exempt a source clock with
+# `# noqa: DTZ005  source-clock: <source>`.
+extend-select = ["DTZ003", "DTZ005", "DTZ011"]
 # Delegate line-length to Black (no line length enforcement in Ruff)
 # Ruff (I) is the only import sorter — do not add a second one alongside it.
 # UP042/UP046/UP047 want StrEnum and PEP 695 generics — unsafe-fix-only rewrites
@@ -155,6 +158,7 @@ ban-relative-imports = "all"
 # load-bearing for re-exports and cycles — hence I001 is exempt here too.
 "**/__init__.py" = ["TID252", "I001"]
 # Tests
+"etl/tests/**" = ["DTZ003", "DTZ005", "DTZ011"]
 "etl/tests/conftest.py" = ["F405", "E402"]
 "etl/tests/fixtures/test_data.py" = ["B011"]
 "etl/tests/utils/query_helpers.py" = ["F841"]

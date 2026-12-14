@@ -5,12 +5,14 @@
 -- root for the full AGPL-3.0 license text.
 
 -- ============================================================================
--- meta.CPRLeverance — one row per (archive table, delivery)
+-- meta.CPRLeverance — one row per (archive table, production date)
 --
 -- The delivery's start record (production date, previous production date, task
 -- number) and counters. The watermark is the newest delivery with all tables
--- archived; the chain check compares the next file's previous production date with
--- it. A rerun of the same delivery updates the row. Control table, not an archive.
+-- archived, or a base extract that is loaded but not archived; the chain check
+-- compares the next file's previous production date with it. A rerun of the same delivery updates the row, and a base extract overwrites
+-- the row of the change extract with the same production date. Control table, not
+-- an archive.
 -- ============================================================================
 
 IF NOT EXISTS (

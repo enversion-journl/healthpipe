@@ -192,6 +192,36 @@ class TestIndeksnavne:
             assert navn not in navne, f"kollision: {navn} ({navne[navn]} vs {(rt, system)})"
             navne[navn] = (rt, system, "prefix")
 
+    def test_oprydning_af_gamle_praefiksnavne_rammer_ikke_et_unikt_indeks(self):
+        """Fase 1b dropper det gamle praefiks-navn; er det et navn, et unikt indeks
+        staar eller stod under, slettes det unikke indeks og bygges forfra."""
+        from infrastructure.assets.fhir_ifdb_infrastructure import (
+            _legacy_truncated_unique_index_name,
+            _superseded_prefix_index_name,
+            _unique_index_name,
+        )
+        from utils.fhir.index_config import (
+            IDENTIFIER_PREFIX_INDEX_SPECS,
+            IDENTIFIER_UNIQUE_INDEX_SPECS,
+        )
+
+        unikke = {
+            navn
+            for rt, system in IDENTIFIER_UNIQUE_INDEX_SPECS
+            for navn in (
+                _unique_index_name(rt, system)[:63],
+                _legacy_truncated_unique_index_name(rt, system),
+            )
+            if navn
+        }
+        gamle = {
+            (rt, system): _superseded_prefix_index_name(rt, system)
+            for rt, system in IDENTIFIER_PREFIX_INDEX_SPECS
+        }
+        assert any(gamle.values()), "ingen praefiks-spec har et gammelt navn at rydde op"
+        for par, navn in gamle.items():
+            assert navn not in unikke, f"{par}: oprydningen ville droppe det unikke indeks {navn}"
+
     def test_practitionerrole_uniqnavn_afkortes_ikke(self):
         """Navnet skal vaere det samme, foer og efter Postgres har set det.
 

@@ -213,7 +213,7 @@ def test_ext_laftd_ils_daily_materializes_successfully(
     if no records were created/modified on the partition date.
 
     SKIPPED: laftd migrated to arc/DFM path (#28690); partitioned extract removed.
-    Data now flows through arc_ils_laftd -> pre_stg_BridgeVare_ils / pre_stg_Vareaftaler_ils.
+    Data now flows through arc_ils_laftd.
     """
     # Skip if ANY ILS daily table is missing partition columns (multi-asset processes all)
     if not _check_all_ils_daily_tables_have_partition_columns(real_ils_mssql_resource):
@@ -263,7 +263,7 @@ def test_ext_laftd_ils_daily_has_expected_columns(
     - ETL metadata columns (SourceSystem, dw_load_timestamp, dw_partition_date)
 
     SKIPPED: laftd migrated to arc/DFM path (#28690); partitioned extract removed.
-    Data now flows through arc_ils_laftd -> pre_stg_BridgeVare_ils / pre_stg_Vareaftaler_ils.
+    Data now flows through arc_ils_laftd.
     """
     # Skip if ANY ILS daily table is missing partition columns (multi-asset processes all)
     if not _check_all_ils_daily_tables_have_partition_columns(real_ils_mssql_resource):

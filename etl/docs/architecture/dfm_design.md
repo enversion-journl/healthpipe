@@ -161,13 +161,14 @@ class ArchiveMergeConfig:
     detect_deletes: bool = False            # only effective when extract is complete (see section 5.2)
     soft_delete_column: str = "dw_is_deleted"
     source_delete_column: str | None = None  # source column indicating row is deleted (see below)
+    source_delete_values: tuple[str, ...] | None = None  # values meaning "deleted"; replace the default rule
     upstream_is_full_load: bool = False     # True if the upstream extract always pulls all rows
     enable_bulk_insert_on_first_load: bool = False  # empty-target fast path (upsert only)
 ```
 
 **`checkpoint_query`** is the SQL expression evaluated immediately after the MERGE to determine the new checkpoint value. The result is passed to `set_checkpoint()`. Example: `"SELECT CAST(MAX([dw_timestamp_update]) AS NVARCHAR(50)) FROM [arc].[spend_analysis_lines]"`. When `None`, no checkpoint is set (e.g. for insert-only tables where checkpoint tracking is handled differently).
 
-**`flow_start_key`** is an alternative to `checkpoint_query` for determining the new checkpoint value. Instead of computing it via SQL, the archive reads the checkpoint from another `DFMState` entry. This is used for the IFDB pattern where the ceiling the extract read becomes the archive checkpoint: the extract records it under `DfmExtractConfig.used_ceiling_key` (`dfm/<target_table>_flow_start`), and the archive's `flow_start_key` is that key, so a flow start in a later run cannot move the checkpoint past rows the extract never read. Resolution order: `flow_start_key` > `checkpoint_query` > `SYSDATETIME()` fallback.
+**`flow_start_key`** is an alternative to `checkpoint_query` for determining the new checkpoint value. Instead of computing it via SQL, the archive reads the checkpoint from another `DFMState` entry. This is used for the IFDB pattern where the ceiling the extract read becomes the archive checkpoint: the extract records it under `DfmExtractConfig.used_ceiling_key` (`dfm/<target_table>_flow_start`), and the archive's `flow_start_key` is that key, so a flow start in a later run cannot move the checkpoint past rows the extract never read. Resolution order: `flow_start_key` > `checkpoint_query` > `SYSUTCDATETIME()` fallback.
 
 **`update_only_on_change`** adds a NULL-safe column comparison condition to `WHEN MATCHED`, so rows are only updated when at least one non-key column has actually changed. Use for full-load tables where the source frequently re-sends unchanged rows — avoids unnecessary UPDATE writes, transaction log churn, and `dw_timestamp_update` noise. See `archive_merge_options.md` for details.
 
@@ -175,7 +176,7 @@ class ArchiveMergeConfig:
 
 **`upstream_is_full_load`** indicates that the upstream extract always pulls the complete source table, regardless of `RunModeConfig.mode`. When `True`, delete detection remains enabled even if the orchestrator passes `mode="period"` or `mode="delta"` — because the extract is complete regardless. Without this flag, a period orchestrator run would suppress delete detection even though the extract is complete. See `archive_merge_options.md` for the full safety matrix.
 
-**`source_delete_column`** enables row-level soft-delete detection from a source column (as opposed to `detect_deletes`, which works via `NOT MATCHED BY SOURCE`). When set, the MERGE reads the named column from the source (`ext`) row and evaluates `CASE WHEN src.[col] IS NOT NULL AND src.[col] NOT IN ('0', '0.0') THEN 1 ELSE 0 END` to set the `soft_delete_column` on both UPDATE and INSERT. This is used when the source system provides an explicit deletion flag rather than simply removing the row. The two delete mechanisms are independent: `source_delete_column` works per-row during upsert, while `detect_deletes` works per-row via `NOT MATCHED BY SOURCE` on full loads.
+**`source_delete_column`** enables row-level soft-delete detection from a source column (as opposed to `detect_deletes`, which works via `NOT MATCHED BY SOURCE`). When set, the MERGE reads the named column from the source (`ext`) row and evaluates `CASE WHEN src.[col] IS NULL THEN 0 WHEN TRY_CONVERT(float, CAST(src.[col] AS nvarchar(4000))) = 0 THEN 0 ELSE 1 END` to set the `soft_delete_column` on both UPDATE and INSERT. This is used when the source system provides an explicit deletion flag rather than simply removing the row. A row is not deleted when the column is NULL or converts to the number 0; any other value, such as a deletion timestamp (`date`/`datetime`), marks it deleted. **`source_delete_values`** replaces that rule with a list of values that mean "deleted", for a text flag, an active column or a status code (see `archive_merge_options.md`). The two delete mechanisms are independent: `source_delete_column` works per-row during upsert, while `detect_deletes` works per-row via `NOT MATCHED BY SOURCE` on full loads.
 
 **`enable_bulk_insert_on_first_load`** (upsert only) opts a table into an empty-target fast path: when the `arc` target has no rows, the initial load bypasses the MERGE — whose `OUTPUT $action` tracking and per-column change comparison make a cold load of a very large table extremely slow — and instead drains `ext` with a batched, self-consuming `DELETE TOP (n) ... OUTPUT deleted.* INTO arc` loop (committing per batch, O(n) over the disposable `ext` heap, restartable). Because it inserts `ext` rows directly, it relies on them being unique on `merge_keys`, so it is **opt-in** and off by default — every table without it keeps the always-safe MERGE, even on an empty target. Once `arc` has rows, all subsequent runs use the normal MERGE. Delete-detection gates are skipped on the fast path (an empty target has nothing to soft-delete). See `archive_merge_options.md` for details.
 
@@ -303,9 +304,9 @@ USING [ext].[table] AS src
     ON tgt.[key1] = src.[key1] AND tgt.[key2] = src.[key2]
 WHEN MATCHED THEN UPDATE SET
     tgt.[col1] = src.[col1], ...,
-    tgt.[dw_timestamp_update] = CAST(SYSDATETIME() AS datetime2(0))
+    tgt.[dw_timestamp_update] = CAST(SYSUTCDATETIME() AS datetime2(0))
 WHEN NOT MATCHED BY TARGET THEN INSERT (...)
-    VALUES (..., SYSDATETIME(), SYSDATETIME())
+    VALUES (..., SYSUTCDATETIME(), SYSUTCDATETIME())
 -- Optional: WHEN NOT MATCHED BY SOURCE (see 5.2)
 ;
 ```
@@ -313,7 +314,7 @@ WHEN NOT MATCHED BY TARGET THEN INSERT (...)
 **Insert-only (strategy="insert_only"):**
 ```sql
 INSERT INTO [arc].[table] (..., dw_timestamp_insert, dw_timestamp_update)
-SELECT ..., CAST(SYSDATETIME() AS datetime2(0)), CAST(SYSDATETIME() AS datetime2(0))
+SELECT ..., CAST(SYSUTCDATETIME() AS datetime2(0)), CAST(SYSUTCDATETIME() AS datetime2(0))
 FROM [ext].[table]
 ```
 
@@ -344,7 +345,7 @@ When delete detection fires, the generated SQL includes:
 WHEN NOT MATCHED BY SOURCE
 THEN UPDATE SET
     tgt.[dw_is_deleted] = 1,
-    tgt.[dw_timestamp_update] = CAST(SYSDATETIME() AS datetime2(0))
+    tgt.[dw_timestamp_update] = CAST(SYSUTCDATETIME() AS datetime2(0))
 ```
 
 **Safety matrix:**
@@ -457,23 +458,23 @@ Checkpoint is **not** advanced for `period` or `ids` runs. A single asset handle
 
 Every asset run logs `mode` to `meta.DFMRunLog`, providing full traceability for which runs were scheduled vs ad-hoc.
 
-### 6.6 Checkpoint Value Strategy: SYSDATETIME() vs. MAX(source_column)
+### 6.6 Checkpoint Value Strategy: SYSUTCDATETIME() vs. MAX(source_column)
 
 There are two valid strategies for computing the new checkpoint value after a successful run. The correct choice depends on the asset's relationship to its source data and its downstream consumers.
 
-**Strategy A — `SYSDATETIME()` (wall-clock time):**
+**Strategy A — `SYSUTCDATETIME()` (wall-clock time):**
 
 Used by dim/fct assets where the checkpoint is read by **other assets** (e.g. `pre_stg` reads the dim/fct checkpoint to filter the archive). The checkpoint means "this asset was last successfully built at this time" rather than "I've consumed source rows up to this value."
 
-Why SYSDATETIME() is correct here — **the replay scenario**:
+Why SYSUTCDATETIME() is correct here — **the replay scenario**:
 
 1. Archive has rows with `dw_timestamp_update = time1`
-2. `pre_stg` reads archive with `WHERE dw_timestamp_update > dim_checkpoint`, dim/fct processes, checkpoint → `SYSDATETIME() = time1_run`
+2. `pre_stg` reads archive with `WHERE dw_timestamp_update > dim_checkpoint`, dim/fct processes, checkpoint → `SYSUTCDATETIME() = time1_run`
 3. Operator discovers a logic bug in `pre_stg` (archive data is fine), fixes the logic, resets dim/fct checkpoint, re-runs `pre_stg` → dim/fct
-4. dim/fct MERGE updates `dw_timestamp_update = SYSDATETIME() = time2` on touched rows, checkpoint → `SYSDATETIME() = time2`
+4. dim/fct MERGE updates `dw_timestamp_update = SYSUTCDATETIME() = time2` on touched rows, checkpoint → `SYSUTCDATETIME() = time2`
 5. Downstream consumers (DSO sync, etc.) see the re-processed rows because `dw_timestamp_update = time2` > their checkpoint
 
-If `MAX(dw_timestamp_update)` from the archive were used instead, the checkpoint would return to `time1` (archive unchanged) — making the logic-fix replay **invisible** to downstream delta consumers. This is the critical failure mode that `SYSDATETIME()` prevents.
+If `MAX(dw_timestamp_update)` from the archive were used instead, the checkpoint would return to `time1` (archive unchanged) — making the logic-fix replay **invisible** to downstream delta consumers. This is the critical failure mode that `SYSUTCDATETIME()` prevents.
 
 **Strategy B — `MAX(source_column)` (source data watermark):**
 
@@ -484,17 +485,17 @@ Why MAX(source_column) is correct here:
 1. `fhir.Patient` has rows with `last_updated = time1`
 2. `ref_patient_borger` processes, checkpoint → `MAX(last_updated) = time1`
 3. Operator discovers a logic bug in `ref_patient_borger`, fixes logic, resets checkpoint, re-runs
-4. MERGE re-processes all rows → `ref.PatientToBorger.dw_timestamp_update = SYSDATETIME() = time2`
+4. MERGE re-processes all rows → `ref.PatientToBorger.dw_timestamp_update = SYSUTCDATETIME() = time2`
 5. Downstream `dim_Borger` sees changes via `ref.PatientToBorger.dw_timestamp_update = time2 > dim_checkpoint` ✓
 6. `ref_patient_borger` checkpoint → `time1` (correct — source data hasn't changed, no need to re-consume)
 
-The replay is visible downstream because the MERGE always sets `dw_timestamp_update = SYSDATETIME()` on affected rows, regardless of what the checkpoint value is. The checkpoint only controls the *next run's* source filter — and returning to the same source watermark is correct because the source data hasn't changed.
+The replay is visible downstream because the MERGE always sets `dw_timestamp_update = SYSUTCDATETIME()` on affected rows, regardless of what the checkpoint value is. The checkpoint only controls the *next run's* source filter — and returning to the same source watermark is correct because the source data hasn't changed.
 
 **Decision rule:**
 
 | Situation | Strategy | Rationale |
 |-----------|----------|-----------|
-| Asset's checkpoint is read by **other assets** to filter a shared source (e.g. dim/fct → pre_stg reads from archive) | `SYSDATETIME()` | Replays must be visible to downstream checkpoint consumers |
+| Asset's checkpoint is read by **other assets** to filter a shared source (e.g. dim/fct → pre_stg reads from archive) | `SYSUTCDATETIME()` | Replays must be visible to downstream checkpoint consumers |
 | Asset **directly queries its own source** by its checkpoint (e.g. ref reads from fhir.*) | `MAX(source_column)` | Checkpoint semantically tracks source consumption; replays are visible via `dw_timestamp_update` |
 | Archive layer (with `flow_start_key`) | The ceiling the extract used | Ensures gap-free coverage of the source system's delta window |
 
@@ -665,7 +666,7 @@ This keeps all state in a single `meta.DFMState` table with no ambiguity:
 
 DSO sync filters the **staging source** directly, so it uses Strategy B from
 section 6.6 (`MAX(source_column)` checkpoint), not dim/fct Strategy A
-(`SYSDATETIME()`), with an explicit **upper bound** sampled **before** the MERGE.
+(`SYSUTCDATETIME()`), with an explicit **upper bound** sampled **before** the MERGE.
 
 **Pinned window (before any source read):**
 
@@ -795,7 +796,7 @@ Checkpoint advancement is controlled by `RunModeConfig.should_advance_checkpoint
 | `advance_checkpoint` | mode | Resolved | Advances checkpoint? |
 |------|------|----------|----------------------|
 | `None` (default) | `delta` | `True` | Yes — to explicit value (e.g. `MAX(audit)`) |
-| `None` (default) | `full_load` | `True` | Yes — to `SYSDATETIME()` or explicit value |
+| `None` (default) | `full_load` | `True` | Yes — to `SYSUTCDATETIME()` or explicit value |
 | `None` (default) | `period` | `False` | **No** — safe-by-default for ad-hoc runs |
 | `None` (default) | `ids` | `False` | **No** — safe-by-default for ad-hoc runs |
 | `True` | `period` | `True` | Yes (explicit opt-in, e.g. period orchestrator) |
@@ -874,7 +875,7 @@ BEGIN
         UPDATE SET
             [checkpoint_value] = @new_value,
             [last_mode]        = 'reset',
-            [updated_at]       = CAST(SYSDATETIME() AS datetime2(0))
+            [updated_at]       = CAST(SYSUTCDATETIME() AS datetime2(0))
     WHEN NOT MATCHED THEN
         INSERT ([scope], [target_type], [schema_name], [table_name], [checkpoint_value], [last_mode])
         VALUES (@scope, @target_type, @schema_name, @table_name, @new_value, 'reset');
@@ -891,7 +892,7 @@ BEGIN
          'reset', 'success',
          @old_value, @new_value,
          @reason,
-         CAST(SYSDATETIME() AS datetime2(0)), CAST(SYSDATETIME() AS datetime2(0)));
+         CAST(SYSUTCDATETIME() AS datetime2(0)), CAST(SYSUTCDATETIME() AS datetime2(0)));
 
     COMMIT;
 END
@@ -1362,7 +1363,7 @@ Even when the mode is `full_load` and delete detection would normally fire, an e
                 else:
                     row_count = cursor.rowcount
 
-                # Resolve new checkpoint: flow_start_key > checkpoint_query > SYSDATETIME fallback
+                # Resolve new checkpoint: flow_start_key > checkpoint_query > SYSUTCDATETIME fallback
                 new_checkpoint = None
                 if effective.flow_start_key:
                     fs_schema, fs_table = effective.flow_start_key
@@ -1470,7 +1471,7 @@ class DfmManager:
     """Manages DFM (Data Flow Management) state and run logging.
 
     Reads and writes to [meta].[DFMState] and [meta].[DFMRunLog].
-    All timestamps are set server-side via SYSDATETIME() to avoid clock skew.
+    All timestamps are set server-side via SYSUTCDATETIME(), in UTC whatever the server time zone.
     """
 
     STATE_TABLE = "[meta].[DFMState]"
@@ -1547,9 +1548,19 @@ except Exception as exc:
 **Multi-target upstream** (pre_stg feeding both dim and fhir):
 ```python
 dfm = DfmManager(mssql, context)
-cp_dim = dfm.get_checkpoint("dim", "Encounter")
-cp_fhir = dfm.get_checkpoint("fhir_server", "Encounter")
-effective_cp = min(cp_dim, cp_fhir)  # use the oldest checkpoint
+dim_checkpoint = dfm.get_checkpoint("dim", "Encounter")
+fhir_checkpoint = dfm.get_checkpoint("fhir_server", "Encounter")
+# log each owner, so a full load caused by one owner without a checkpoint shows why
+context.log.info(
+    "DFM-checkpoints: dim.Encounter=%s, fhir_server.Encounter=%s",
+    dim_checkpoint,
+    fhir_checkpoint,
+)
+effective_cp = resolve_min_checkpoint(  # from core.dfm_manager
+    [dim_checkpoint, fhir_checkpoint]
+)
+# the oldest checkpoint — or None (full load) if ANY owner has none: a reset or
+# never-run owner must not be hidden behind the others' checkpoints
 
 run_ctx = dfm.start_dfm_run(
     "pre_stg", "encounter",
@@ -1580,7 +1591,7 @@ CHECKPOINT_OWNER_SCHEMAS = frozenset({"arc", "dim", "fct", "fhir", "fhir_server"
 ```
 
 **`set_checkpoint(schema, table, *, value, mode="delta", scope="staging") -> None`**
-Set the checkpoint to an explicit value via MERGE upsert. Only called by **checkpoint owners** after successful processing. `value` is the new checkpoint string (e.g. a MAX timestamp or audit value). When `value` is not provided, `CAST(SYSDATETIME() AS NVARCHAR(50))` is used. `mode` is written to `last_mode` on the state row for observability.
+Set the checkpoint to an explicit value via MERGE upsert. Only called by **checkpoint owners** after successful processing. `value` is the new checkpoint string (e.g. a MAX timestamp or audit value). When `value` is not provided, `CAST(SYSUTCDATETIME() AS NVARCHAR(50))` is used. `mode` is written to `last_mode` on the state row for observability.
 
 **`complete_dfm_run(log_id, *, checkpoint_after=None, rows_affected=None) -> None`**
 Mark a run log entry as `"success"` and record completion metadata. Called by **all** assets at the end of successful processing.
@@ -1694,7 +1705,7 @@ All ERP pipelines that previously used `EtlWatermarkManager` now run on DFM. The
 | **AfdelingLagerbeholdning** | ILS | ext → arc → pre_stg → stg → map → dim → fct |
 | **SpendAnalysisLines** | KMD UdData | ext → arc |
 
-These 30 assets are orchestrated by `erp_daily_dfm_job`, which selects by group name across extract, staging, map, dim, fct, and DSO sync layers.
+These 30 assets are orchestrated by `erp_daily_dfm_job`, which selects by group name across extract, staging, map, dim, fct, and DSO sync layers, and by asset name for the codesystem and Okosted assets that `organisation_cs_job` also runs.
 
 ### Borger / Patient pipeline
 

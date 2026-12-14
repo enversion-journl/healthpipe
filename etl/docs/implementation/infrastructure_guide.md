@@ -99,11 +99,19 @@ The rule for a new domain:
   loaded by the DSO asset (model: `dso_infra_conceptmap`).
 
 Most older DSO assets load the whole domain folder: `dso_infra_erp`, `dso_infra_meta`,
-`dso_infra_ref`, `dso_infra_organisation`, `dso_infra_security`, `dso_infra_codesystem`,
+`dso_infra_organisation`, `dso_infra_security`, `dso_infra_codesystem`,
 `dso_infra_etl_routing`, `dso_infra_fhir` and `dso_infra_shared_dimensions`. Some of them
 pass `skip_schemas=DSO_EXCLUDED_SCHEMAS`, so DSO skips every GO batch that names an `ext`, `arc`,
-`map` or `stg` object (`dso_infra_erp`, `dso_infra_organisation`, `dso_infra_codesystem`). Do not copy
+`map` or `stg` object (`dso_infra_erp`, `dso_infra_organisation`, `dso_infra_codesystem`,
+`dso_infra_shared_dimensions`). Do not copy
 them for a new domain. When you add a file to one of their folders, the file also reaches DSO.
+
+`dso_infra_ref` loads only `tables/ref/02_staging_and_dso.sql`; `staging_infra_ref` loads both
+files in the folder. A ref table goes in `02_staging_and_dso.sql` only when an asset fills it on
+DSO: a sync asset (`ref.RekvirentUndtagelse`, `ref.ILSAendringslog`) or an asset that writes to both
+databases (`ref.KommuneToPopulationsansvar`). Every other ref table goes in `01_tables.sql` and
+stays on staging. A ref table with an IDENTITY key on DSO would issue keys that do not match the
+dim it feeds.
 
 ## 5. Migrations
 
@@ -154,7 +162,7 @@ IF NOT EXISTS (SELECT * FROM sys.columns
 GO
 
 -- Separate batch — column now exists at parse time
-UPDATE f SET f.clean_code_Postering = 'SYDAX_' + CAST(f.ref_ledgertrans_id AS NVARCHAR(50))
+UPDATE f SET f.clean_code_Postering = 'SYDAX_' + CAST(f.bk_ref_ledgertrans_id AS NVARCHAR(50))
 FROM [fct].[Postering] f WHERE f.clean_code_Postering IS NULL;
 GO
 ```
@@ -233,7 +241,7 @@ Aidbox PostgreSQL indexes.
 
 ## 8. Add a new domain
 
-1. Add the base DDL in `ddl/tables/{domain}/` (and `ddl/views/{domain}/` for views).
+1. Add the base DDL in `ddl/tables/{domain}/` (and `ddl/views/{domain}/` for a view with a reason from section 5 of `docs/basismodel/04_DSO_sync_til_DSO.md`).
 2. Add `staging_infra_{domain}` to `assets/staging_infrastructure.py`. When DSO needs the
    domain, add `dso_infra_{domain}` with an explicit file list to
    `assets/dso_infrastructure.py`.

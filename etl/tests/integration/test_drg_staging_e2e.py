@@ -26,12 +26,10 @@ import os
 import dagster as dg
 import pytest
 from DSA.SQL.staging.drg_staging_sql import (
-    build_delta_scope_sql,
     build_forloeb_kontroltotal_sql,
-    build_pre_stg_sql,
+    build_pre_stg_batch,
     build_stg_dim_sql,
     build_stg_fct_sql,
-    build_unresolved_borger_scope_sql,
     create_borger_cpr_lookup_tables_sql,
     create_organisation_sor_lookup_table_sql,
 )
@@ -95,7 +93,7 @@ def staging_db(real_mssql_target_staging_resource):
     with res.get_connection() as conn:
         cursor = conn.cursor()
         try:
-            for t in ("pre_DRGKontakt", "fct_DRGKontakt", "dim_DRGKontaktEgenskaber"):
+            for t in ("pre_DRGKontakt", "fct_DRGKontakt", "dim_DRGKontakt"):
                 cursor.execute(f"DROP TABLE IF EXISTS [stg].[{t}]")
             for d in DATASETS:
                 cursor.execute(f"DROP VIEW IF EXISTS [ext].[v_{d.ext_table}]")
@@ -221,7 +219,9 @@ def _koer_kaeden(res):
         cursor = conn.cursor()
         try:
             cursor.execute(create_borger_cpr_lookup_tables_sql())
-            cursor.execute(build_pre_stg_sql(None))
+            cursor.execute(build_pre_stg_batch(delta=False))
+            while cursor.nextset():
+                pass
             cursor.execute(create_organisation_sor_lookup_table_sql())
             cursor.execute(build_stg_fct_sql())
             cursor.execute(build_stg_dim_sql())
@@ -232,7 +232,7 @@ def _koer_kaeden(res):
 
 def test_1_kaeden_koerer_og_grainen_holder(staging_db):
     _koer_kaeden(staging_db)
-    for t in ("pre_DRGKontakt", "fct_DRGKontakt", "dim_DRGKontaktEgenskaber"):
+    for t in ("pre_DRGKontakt", "fct_DRGKontakt", "dim_DRGKontakt"):
         total = scalar(staging_db, f"SELECT COUNT(*) FROM [stg].[{t}]")
         distinkte = scalar(
             staging_db, f"SELECT COUNT(DISTINCT [clean_code_DRGKontakt]) FROM [stg].[{t}]"
@@ -246,7 +246,7 @@ def test_2_ingen_raa_cpr_i_nogen_stg_tabel(staging_db):
         staging_db,
         "SELECT COUNT(*) FROM INFORMATION_SCHEMA.COLUMNS "
         "WHERE TABLE_SCHEMA = 'stg' "
-        "AND TABLE_NAME IN ('pre_DRGKontakt','fct_DRGKontakt','dim_DRGKontaktEgenskaber') "
+        "AND TABLE_NAME IN ('pre_DRGKontakt','fct_DRGKontakt','dim_DRGKontakt') "
         "AND COLUMN_NAME LIKE '%cpr%'",
     )
     assert n == 0
@@ -258,7 +258,7 @@ def test_2_ingen_raa_cpr_i_nogen_stg_tabel(staging_db):
             cursor.execute(
                 "SELECT TABLE_NAME, COLUMN_NAME FROM INFORMATION_SCHEMA.COLUMNS "
                 "WHERE TABLE_SCHEMA = 'stg' "
-                "AND TABLE_NAME IN ('pre_DRGKontakt','fct_DRGKontakt','dim_DRGKontaktEgenskaber') "
+                "AND TABLE_NAME IN ('pre_DRGKontakt','fct_DRGKontakt','dim_DRGKontakt') "
                 "AND DATA_TYPE IN ('nvarchar','varchar','char','nchar')"
             )
             kolonner = cursor.fetchall()
@@ -481,9 +481,9 @@ def test_9_delta_scope_stager_kun_beroerte_kontakter(staging_db):
         cursor = conn.cursor()
         try:
             cursor.execute(create_borger_cpr_lookup_tables_sql())
-            cursor.execute(build_delta_scope_sql(cp))
-            cursor.execute(build_unresolved_borger_scope_sql())
-            cursor.execute(build_pre_stg_sql(cp))
+            cursor.execute(build_pre_stg_batch(delta=True), (cp,))
+            while cursor.nextset():
+                pass
             conn.commit()
         finally:
             cursor.close()
@@ -502,9 +502,9 @@ def test_9_delta_scope_stager_kun_beroerte_kontakter(staging_db):
         cursor = conn.cursor()
         try:
             cursor.execute(create_borger_cpr_lookup_tables_sql())
-            cursor.execute(build_delta_scope_sql(cp))
-            cursor.execute(build_unresolved_borger_scope_sql())
-            cursor.execute(build_pre_stg_sql(cp))
+            cursor.execute(build_pre_stg_batch(delta=True), (cp,))
+            while cursor.nextset():
+                pass
             conn.commit()
         finally:
             cursor.close()

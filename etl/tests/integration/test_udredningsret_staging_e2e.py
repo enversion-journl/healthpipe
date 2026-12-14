@@ -13,7 +13,7 @@ run_extract/run_archive/run_gate, fixtures udred_db/delivery_dir), saa
 arkivets noegler er arkivets EGNE, og koerer de seks staging-assets direkte
 (pre_stg_Helbredsforloeb -> pre_stg_Udredningsforloeb -> stg_dim_Forloebsmarkoer
 -> stg_fct_UdredningsretMarkoer -> stg_fct_Udredningsforloeb ->
-stg_dim_UdredningsretEgenskaber) som test_drg_dwh_e2e goer for DRG.
+stg_dim_Udredningsforloeb) som test_drg_dwh_e2e goer for DRG.
 
 Verificerer (spec: docs/source_systems/udredningsret/udredningsret_model.md):
 
@@ -76,12 +76,12 @@ from DSA.SQL.common.dato_dimension import DATO_BLANK_KEY
 from DSA.SQL.staging.pre_stg_Helbredsforloeb import pre_stg_Helbredsforloeb
 from DSA.SQL.staging.pre_stg_Udredningsforloeb import pre_stg_Udredningsforloeb
 from DSA.SQL.staging.stg_dim_Forloebsmarkoer import stg_dim_Forloebsmarkoer
-from DSA.SQL.staging.stg_dim_UdredningsretEgenskaber import stg_dim_UdredningsretEgenskaber
+from DSA.SQL.staging.stg_dim_Udredningsforloeb import stg_dim_Udredningsforloeb
 from DSA.SQL.staging.stg_fct_Udredningsforloeb import stg_fct_Udredningsforloeb
 from DSA.SQL.staging.stg_fct_UdredningsretMarkoer import stg_fct_UdredningsretMarkoer
 from DSA.SQL.staging.udredningsret_kolonner import (
-    DIM_EGENSKABER_TABLE,
     DIM_FORLOEBSMARKOER_TABLE,
+    DIM_UDREDNINGSFORLOEB_TABLE,
     DOWNSTREAM_CHECKPOINT_EJERE,
     EGENSKABER_ATTRIBUTTER,
     FCT_FORLOEB_TABLE,
@@ -161,7 +161,7 @@ STG_TABELLER = (
     DIM_FORLOEBSMARKOER_TABLE,
     FCT_MARKOER_TABLE,
     FCT_FORLOEB_TABLE,
-    DIM_EGENSKABER_TABLE,
+    DIM_UDREDNINGSFORLOEB_TABLE,
 )
 NOEGLE_PR_TABEL = {
     PRE_HF_TABLE: "clean_code_Helbredsforloeb",
@@ -169,7 +169,7 @@ NOEGLE_PR_TABEL = {
     DIM_FORLOEBSMARKOER_TABLE: "clean_code_Forloebsmarkoer",
     FCT_MARKOER_TABLE: "clean_code_UdredningsretMarkoer",
     FCT_FORLOEB_TABLE: "clean_code_Udredningsforloeb",
-    DIM_EGENSKABER_TABLE: "clean_code_Udredningsforloeb",
+    DIM_UDREDNINGSFORLOEB_TABLE: "clean_code_Udredningsforloeb",
 }
 
 # Forventede kolonnelister i raekkefoelge (spec 3.2-3.6)
@@ -277,7 +277,7 @@ KOLONNER_FCT_FORLOEB = (
     "dw_is_deleted",
     "dw_timestamp_update",
 )
-KOLONNER_DIM_EGENSKABER = (
+KOLONNER_DIM_UDREDNINGSFORLOEB = (
     "clean_code_Udredningsforloeb",
     "clean_code_UdredningsretKlassifikation",
     *EGENSKABER_ATTRIBUTTER,
@@ -290,7 +290,7 @@ FORVENTEDE_KOLONNER = {
     DIM_FORLOEBSMARKOER_TABLE: KOLONNER_DIM_FORLOEBSMARKOER,
     FCT_MARKOER_TABLE: KOLONNER_FCT_MARKOER,
     FCT_FORLOEB_TABLE: KOLONNER_FCT_FORLOEB,
-    DIM_EGENSKABER_TABLE: KOLONNER_DIM_EGENSKABER,
+    DIM_UDREDNINGSFORLOEB_TABLE: KOLONNER_DIM_UDREDNINGSFORLOEB,
 }
 # (tabel, kolonne) -> (data_type, character_maximum_length) for de typebaerende kolonner
 FORVENTEDE_TYPER = {
@@ -312,7 +312,7 @@ FORVENTEDE_TYPER = {
     (FCT_FORLOEB_TABLE, "udredningstid_dage"): ("int", None),
     (FCT_FORLOEB_TABLE, "overholdt"): ("bit", None),
     (FCT_FORLOEB_TABLE, "alder_ved_henvisning"): ("smallint", None),
-    (DIM_EGENSKABER_TABLE, "clean_code_UdredningsretKlassifikation"): ("nvarchar", 100),
+    (DIM_UDREDNINGSFORLOEB_TABLE, "clean_code_UdredningsretKlassifikation"): ("nvarchar", 100),
 }
 
 # Tilstand delt paa tvaers af testene (fyldes i test_1/test_4, laeses i test_7)
@@ -405,7 +405,7 @@ def koer_kaeden(resource, mode: str) -> dict[str, dg.MaterializeResult]:
         ("stg_dim_Forloebsmarkoer", stg_dim_Forloebsmarkoer),
         ("stg_fct_UdredningsretMarkoer", stg_fct_UdredningsretMarkoer),
         ("stg_fct_Udredningsforloeb", stg_fct_Udredningsforloeb),
-        ("stg_dim_UdredningsretEgenskaber", stg_dim_UdredningsretEgenskaber),
+        ("stg_dim_Udredningsforloeb", stg_dim_Udredningsforloeb),
     ):
         resultater[navn] = fn(dg.build_asset_context(), resource, cfg)
     return resultater
@@ -606,7 +606,7 @@ def test_1_fuld_indlaesning_grain_og_kolonner(staging_db, delivery_dir):  # noqa
         "WHERE dw_is_deleted = 0 AND LTRIM(RTRIM(F_ID)) <> ''",
     )
     assert forloeb_i_arc == 6
-    for tabel in (PRE_FORLOEB_TABLE, FCT_FORLOEB_TABLE, DIM_EGENSKABER_TABLE):
+    for tabel in (PRE_FORLOEB_TABLE, FCT_FORLOEB_TABLE, DIM_UDREDNINGSFORLOEB_TABLE):
         assert scalar(staging_db, f"SELECT COUNT(*) FROM {tabel}") == forloeb_i_arc, tabel
     assert scalar(staging_db, f"SELECT COUNT(*) FROM {FCT_MARKOER_TABLE}") == 13
     md_markoer = resultater["stg_fct_UdredningsretMarkoer"].metadata
@@ -764,7 +764,7 @@ def test_3_forloebsregler_datonoegler_og_sor(staging_db):
     assert (
         scalar(
             staging_db,
-            f"SELECT COUNT(*) FROM {FCT_FORLOEB_TABLE} f JOIN {DIM_EGENSKABER_TABLE} d "
+            f"SELECT COUNT(*) FROM {FCT_FORLOEB_TABLE} f JOIN {DIM_UDREDNINGSFORLOEB_TABLE} d "
             "ON d.clean_code_Udredningsforloeb = f.clean_code_Udredningsforloeb "
             "WHERE d.clean_code_UdredningsretKlassifikation <> f.clean_code_UdredningsretKlassifikation",
         )
@@ -814,7 +814,7 @@ def test_3_forloebsregler_datonoegler_og_sor(staging_db):
     assert raekker(
         staging_db,
         "SELECT start_markoer_kode, slut_markoer_kode, forloeb_enhed_sor, kontakt_enhed_sor, "
-        f"opgoerelseskvartal, forloebslabel FROM {DIM_EGENSKABER_TABLE} "
+        f"opgoerelseskvartal, forloebslabel FROM {DIM_UDREDNINGSFORLOEB_TABLE} "
         "WHERE clean_code_Udredningsforloeb = ?",
         clean_code,
     ) == [("AFV01A1", "AFX01C", SOR_1, None, "1K26", "ALAL90")]
@@ -1181,7 +1181,7 @@ def test_8_checkpoint_i_fremtiden_stager_intet(staging_db):
         PRE_FORLOEB_TABLE,
         FCT_MARKOER_TABLE,
         FCT_FORLOEB_TABLE,
-        DIM_EGENSKABER_TABLE,
+        DIM_UDREDNINGSFORLOEB_TABLE,
     ):
         assert scalar(staging_db, f"SELECT COUNT(*) FROM {tabel}") == 0, tabel
     assert resultater["pre_stg_Helbredsforloeb"].metadata["row_count"] == 0
@@ -1237,7 +1237,7 @@ def test_9_helt_soft_slettet_helbredsforloeb_stages_som_retirering(staging_db):
     assert md_hf["borger_opslag"] == {"ukendt": 1}
 
     # kun levende markoerer danner forloeb: intet forloeb, ingen fact-/dim-raekke
-    for tabel in (PRE_FORLOEB_TABLE, FCT_FORLOEB_TABLE, DIM_EGENSKABER_TABLE):
+    for tabel in (PRE_FORLOEB_TABLE, FCT_FORLOEB_TABLE, DIM_UDREDNINGSFORLOEB_TABLE):
         assert scalar(staging_db, f"SELECT COUNT(*) FROM {tabel}") == 0, tabel
     assert resultater["pre_stg_Udredningsforloeb"].metadata["row_count"] == 0
 

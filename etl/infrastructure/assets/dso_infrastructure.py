@@ -125,13 +125,16 @@ def dso_infra_db_settings(
     compute_kind="mssql",
     deps=["dso_infra_schemas", "dso_migrations"],
     tags={"layer": "dso", "type": "infrastructure", "object": "table"},
-    description="Create metadata tables on DSO (sync watermarks, DFM state, space snapshots)",
+    description=(
+        "Create metadata tables on DSO (sync watermarks, DFM state, space snapshots, "
+        "completion markers)"
+    ),
 )
 def dso_infra_meta(
     context: dg.AssetExecutionContext,
     mssql_target_dso: MSSQLResource,
 ) -> dg.MaterializeResult:
-    """Run every ddl/tables/meta file on DSO (watermarks, DFM, space snapshots)."""
+    """Run every ddl/tables/meta file on DSO (watermarks, DFM, space snapshots, markers)."""
 
     results = execute_sql_files_from_directory(mssql_target_dso, "tables/meta", context)
 
@@ -178,7 +181,7 @@ def dso_infra_functions(
 
 
 # ============================================================================
-# SHARED DIMENSIONS (Complete copy from staging)
+# SHARED DIMENSIONS (Copy from staging without map tables)
 # ============================================================================
 
 
@@ -188,35 +191,38 @@ def dso_infra_functions(
     compute_kind="mssql",
     deps=["dso_infra_schemas", "dso_migrations", "dso_infra_ref"],
     tags={"layer": "dso", "type": "infrastructure", "domain": "shared_dimensions"},
-    description="Create shared dimension tables on DSO (complete copy from staging)",
+    description=(
+        "Create shared dimension tables on DSO (copy from staging; map tables stay on staging)"
+    ),
 )
 def dso_infra_shared_dimensions(
     context: dg.AssetExecutionContext,
     mssql_target_dso: MSSQLResource,
 ) -> dg.MaterializeResult:
-    """Create shared dimension tables on DSO (dim.Borger, dim.BorgerDemografi, dim.Dato).
+    """Create the shared dimension and bridge tables on DSO, without map.Personale.
 
+    Batches in DSO_EXCLUDED_SCHEMAS are skipped, so the map table stays on staging.
     Depends on dso_migrations so the 20260515 drop-and-rebuild migration
-    runs before the new dim.Borger DDL is applied, and on dso_infra_ref
-    so the ref.PatientToBorger / ref.Patient_Address_To_Borger tables exist
-    before downstream loaders try to reference them.
+    runs before the new dim.Borger DDL is applied.
     """
 
     results = execute_sql_files_from_directory(
-        mssql_target_dso, "tables/shared_dimensions", context
+        mssql_target_dso, "tables/shared_dimensions", context, skip_schemas=DSO_EXCLUDED_SCHEMAS
     )
 
     context.log.info("✅ Shared dimensions tables created on DSO")
     return dg.MaterializeResult(
         metadata={
             "files_executed": list(results.keys()),
-            "tables": "dim.Borger, dim.BorgerDemografi, dim.Dato",
+            "tables": (
+                "dim.Borger, dim.BorgerDemografi, dim.Dato, dim.Personale, bridge.PersonaleKonto"
+            ),
         }
     )
 
 
 # ============================================================================
-# REF (Reference tables — INT-surrogate mapping for FHIR-backed dims)
+# REF (the ref tables that an asset fills on DSO)
 # ============================================================================
 
 
@@ -226,27 +232,25 @@ def dso_infra_shared_dimensions(
     compute_kind="mssql",
     deps=["dso_infra_schemas", "dso_migrations"],
     tags={"layer": "dso", "type": "infrastructure", "domain": "ref"},
-    description="Create ref schema tables on DSO (ref.PatientToBorger, ref.Patient_Address_To_Borger, ref.Organisation)",
+    description=(
+        "Create the ref tables that an asset fills on DSO. The other ref tables stay on staging."
+    ),
 )
 def dso_infra_ref(
     context: dg.AssetExecutionContext,
     mssql_target_dso: MSSQLResource,
 ) -> dg.MaterializeResult:
-    """Create ref-schema tables on DSO.
+    """Create ref-schema tables on DSO."""
 
-    The ref schema bridges FHIR-native string IDs and the INT surrogate
-    keys used by dim.Borger and fact tables.
-    """
-
-    results = execute_sql_files_from_directory(mssql_target_dso, "tables/ref", context)
+    ref_file = "tables/ref/02_staging_and_dso.sql"
+    execute_sql_file(mssql_target_dso, ref_file, context)
 
     context.log.info("✅ Ref tables created on DSO")
     return dg.MaterializeResult(
         metadata={
-            "files_executed": list(results.keys()),
+            "files_executed": [ref_file],
             "tables": (
-                "ref.PatientToBorger, ref.Patient_Address_To_Borger, "
-                "ref.Organisation, ref.RekvirentUndtagelse, ref.ILSAendringslog"
+                "ref.RekvirentUndtagelse, ref.KommuneToPopulationsansvar, ref.ILSAendringslog"
             ),
         }
     )
@@ -311,7 +315,7 @@ def dso_infra_erp(
     return dg.MaterializeResult(
         metadata={
             "files_executed": list(results.keys()),
-            "tables": "dim.Kontoplan, dim.Kreditor, dim.Leverandoervare, dim.Aftale, dim.ILSLeverandoer, dim.Faktura, dim.Fakturalinje, dim.Postering, dim.Lager, dim.Vareudlevering, dim.Ordre, dim.Rekvirent, dim.ean, dim.LagerbeholdningEgenskaber, dim.AfdelingLagerbeholdningEgenskaber, dim.Okosted, fct.Faktura, fct.Fakturalinje, fct.Postering, fct.Vareudlevering, fct.Ordre, fct.Lagerbeholdning, fct.AfdelingLagerbeholdning, fct.AftaleVarePris",
+            "tables": "dim.Kontoplan, dim.Kreditor, dim.Leverandoervare, dim.Aftale, dim.ILSLeverandoer, dim.Faktura, dim.Fakturalinje, dim.Postering, dim.Lager, dim.Vareudlevering, dim.Ordre, dim.Varemodtagelse, dim.Rekvirent, dim.EAN, dim.LagerbeholdningEgenskaber, dim.AfdelingLagerbeholdningEgenskaber, dim.Okosted, fct.Faktura, fct.Fakturalinje, fct.Postering, fct.Vareudlevering, fct.Indkoeb, fct.Ordre, fct.Ordrelinje, fct.Varemodtagelse, fct.Lagerbeholdning, fct.AfdelingLagerbeholdning, fct.AftaleVarePris",
         }
     )
 
@@ -425,7 +429,7 @@ def dso_infra_drg(
         metadata={
             "files_executed": files,
             "tables": (
-                "dim.DRGKontaktEgenskaber, dim.DRGKontaktKlassifikation, "
+                "dim.DRGKontakt, dim.DRGKontaktKlassifikation, "
                 "dim.DRGDiagnose, dim.DRGProcedure, fct.DRGKontakt, "
                 "bridge.DRGDiagnoseGruppe, bridge.DRGProcedureGruppe"
             ),
@@ -449,7 +453,7 @@ def dso_infra_views_drg(
 
     Only the pass-through views over the CPR-free code dims and group bridges
     live here (views/drg). The DPA-secured views for the person-referable
-    fct.DRGKontakt and the demografi-carrying dim.DRGKontaktEgenskaber are
+    fct.DRGKontakt and the demografi-carrying dim.DRGKontakt are
     owned by the separate security-views repo, so this asset references only
     dso_infra_drg (the dim/fct/bridge tables) — no security infra."""
 
@@ -462,7 +466,7 @@ def dso_infra_views_drg(
             "views": (
                 "vw_dim.DRGKontaktKlassifikation, vw_dim.DRGDiagnose, vw_dim.DRGProcedure, "
                 "vw_bridge.DRGDiagnoseGruppe, vw_bridge.DRGProcedureGruppe "
-                "(DPA-secured vw_fct.DRGKontakt / vw_dim.DRGKontaktEgenskaber "
+                "(DPA-secured vw_fct.DRGKontakt / vw_dim.DRGKontakt "
                 "are owned by the separate security-views repo)"
             ),
         }
@@ -505,7 +509,7 @@ def dso_infra_udredningsret(
         metadata={
             "files_executed": files,
             "tables": (
-                "dim.UdredningsretEgenskaber, dim.UdredningsretKlassifikation, "
+                "dim.Udredningsforloeb, dim.UdredningsretKlassifikation, "
                 "dim.Forloebsmarkoer, fct.Udredningsforloeb, fct.UdredningsretMarkoer"
             ),
         }
@@ -532,10 +536,9 @@ def dso_infra_security(
     return dg.MaterializeResult(
         metadata={
             "files_executed": list(results.keys()),
-            "tables": "sec.RolleDomaene, sec.RBOrganisation",
+            "tables": "sec.RolleDomaene, sec.RBOrganisation, sec.ADGruppe, sec.ADGruppeMedlem",
             "functions": (
-                "sec.HentBrugerRolleDomaene, sec.BeskytDimLeverandoervare_v1, sec.HentDPASikkerhed, "
-                "sec.HentRBOrganisation"
+                "sec.HentBrugerRolleDomaene, sec.HentDPASikkerhed, sec.HentRBOrganisation"
             ),
         }
     )
@@ -557,13 +560,13 @@ def dso_infra_security(
         "dso_infra_conceptmap",
     ],
     tags={"layer": "dso", "type": "infrastructure", "domain": "erp", "object": "view"},
-    description="Create ERP secure views on DSO (vw_fct.*, vw_dim.*)",
+    description="Create ERP views on DSO (vw_fct.Vareudlevering_ReeltForbrug, vw_dim.Dato)",
 )
 def dso_infra_views_erp(
     context: dg.AssetExecutionContext,
     mssql_target_dso: MSSQLResource,
 ) -> dg.MaterializeResult:
-    """Create ERP secure views on DSO"""
+    """Create ERP views on DSO"""
 
     results = execute_sql_files_from_directory(mssql_target_dso, "views/erp", context)
 
@@ -571,11 +574,7 @@ def dso_infra_views_erp(
     return dg.MaterializeResult(
         metadata={
             "files_executed": list(results.keys()),
-            "views": (
-                "vw_fct.Fakturalinje, vw_fct.Postering, vw_fct.Vareudlevering, vw_fct.Ordre, "
-                "vw_fct.Vareudlevering_ReeltForbrug, vw_dim.Kontoplan, vw_dim.Kreditor "
-                "(vw_dim.Leverandoervare / vw_dim.Rekvirent live in views/security)"
-            ),
+            "views": "vw_fct.Vareudlevering_ReeltForbrug, vw_dim.Dato",
         }
     )
 
@@ -610,7 +609,7 @@ def dso_infra_views_security(
     return dg.MaterializeResult(
         metadata={
             "files_executed": list(results.keys()),
-            "views": "sec.* security views (vw_dim.Borger, vw_dim.BorgerDemografi, vw_dim.Leverandoervare, vw_dim.Fakturalinje, vw_dim.Organisation, vw_dim.Okosted)",
+            "views": "sec.* security views (vw_dim.Borger, vw_dim.BorgerDemografi, vw_dim.Organisation, sec.ADGruppeMedlemskab)",
         }
     )
 

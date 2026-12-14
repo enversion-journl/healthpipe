@@ -20,7 +20,10 @@ from .fct_Faktura import fct_Faktura
 from .fct_Fakturalinje import fct_Fakturalinje
 from .fct_Finanskladdelinje import fct_Finanskladdelinje
 from .fct_Lagerbeholdning import fct_Lagerbeholdning
+from .fct_Indkoeb import fct_Indkoeb
 from .fct_Ordre import fct_Ordre
+from .fct_Ordrelinje import fct_Ordrelinje
+from .fct_Varemodtagelse import fct_Varemodtagelse
 from .fct_Postering import fct_Postering
 from .fct_Udredningsforloeb import fct_Udredningsforloeb
 from .fct_UdredningsretMarkoer import fct_UdredningsretMarkoer
@@ -41,7 +44,10 @@ all_assets = [
     fct_Vareudlevering,
     fct_Lagerbeholdning,
     fct_AfdelingLagerbeholdning,
+    fct_Indkoeb,
     fct_Ordre,
+    fct_Ordrelinje,
+    fct_Varemodtagelse,
 ]
 
 __all__ = ["all_assets"]

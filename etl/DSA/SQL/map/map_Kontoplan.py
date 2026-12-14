@@ -13,6 +13,7 @@ Logic from: erp_dims_and_facts.yml (clean_code_Kontoplan natural key)
 
 from core.resources import MSSQLResource
 from dagster import AssetExecutionContext, AssetKey, MaterializeResult, asset
+from utils.sql.write_timestamp import WRITE_TIMESTAMP_UTC
 
 
 @asset(
@@ -41,7 +42,7 @@ def map_Kontoplan(
             )
 
             cursor.execute(
-                """
+                f"""
             INSERT INTO [map].[Kontoplan] (
                 clean_code_Kontoplan,
                 bk_finanskonto_id, bk_kontonummer,
@@ -50,7 +51,7 @@ def map_Kontoplan(
             SELECT
                 d.clean_code_Kontoplan,
                 d.finanskonto_id, d.kontonummer,
-                CAST(SYSDATETIME() AS datetime2(0))
+                {WRITE_TIMESTAMP_UTC}
             FROM [stg].[dim_Kontoplan_sydax] d
             WHERE NOT EXISTS (
                   SELECT 1

@@ -20,6 +20,14 @@ Grain: vnr (one row per item number in the delta). The hub carries the
 natural key (raw vnr) and the derived clean_code_ILSVare; enrichment LEFT
 JOINs the item master on the natural key, so lager-only vnr (absent from
 ils_vare) become shell rows with NULL attributes.
+
+The item's creator (vare.oprbruger) holds initials, and login ids in older rows. It is
+resolved from arc.ils_zz_oper, not from dim.ILSBruger, on initials, else on bruger_id,
+through the deduplicated ILSBRUGER_OPSLAG_CTES. A value that neither matches stages the
+CleanCode of a derived user (dim_ILSBruger mints it from the same value) when it is at
+most 6 characters and not a list; a longer value, a list or a blank stages no CleanCode,
+so dim_ILSVare resolves it to -1. The raw value and the user's name are not carried: the
+name lives on dim.ILSBruger, so a zz_oper change restages no ILSVare entity.
 """
 
 from core.dfm_config import RunModeConfig
@@ -32,6 +40,12 @@ from dagster import (
     RetryPolicy,
     asset,
 )
+from DSA.SQL.staging.stg_dim_ILSBruger import (
+    ILSBRUGER_OPSLAG_CTES,
+    sql_clean_code_ilsbruger,
+    sql_ilsbruger_vaerdi,
+    sql_join_ilsbruger_initialrolle,
+)
 
 
 def _build_stg_sql(checkpoint: str | None) -> str:
@@ -40,7 +54,8 @@ def _build_stg_sql(checkpoint: str | None) -> str:
     Drives from the hub's delta rows (natural key: raw vnr) and LEFT JOINs the
     item master — a delta-vnr without an ils_vare row (stock-table-only items)
     becomes a shell row with NULL attributes but keeps its vnr and cleancode
-    from the hub.
+    from the hub. The creator's CleanCode (clean_code_ILSBruger_oprettet_af) is
+    NULL for such a shell row.
     """
 
     cp_filter = ""
@@ -50,7 +65,8 @@ def _build_stg_sql(checkpoint: str | None) -> str:
     return f"""
     DROP TABLE IF EXISTS [stg].[dim_ILSVare];
 
-    ;WITH delta_vnr AS (
+    ;WITH {ILSBRUGER_OPSLAG_CTES},
+    delta_vnr AS (
         SELECT vnr, clean_code_ILSVare
         FROM [stg].[pre_Leverandoervare_ILSVare_delta_entiteter]
         WHERE vnr IS NOT NULL{cp_filter}
@@ -65,7 +81,7 @@ def _build_stg_sql(checkpoint: str | None) -> str:
         v.unspc,  u1.betegn AS unspsc_navn,
         v.unspsc2, u2.betegn AS unspsc_intern_navn,
         v.aktiv, v.faelvnr, v.ean_vnr, v.billed,
-        v.oprbruger, zz.bd_navn AS oprbruger_navn,
+        CAST({sql_clean_code_ilsbruger("opretter", "u.opretter")} AS NVARCHAR(100)) AS clean_code_ILSBruger_oprettet_af,
         v.billedli, v.ejlukkes, v.steril, v.pro2modified,
         d.clean_code_ILSVare
     INTO [stg].[dim_ILSVare]
@@ -77,7 +93,8 @@ def _build_stg_sql(checkpoint: str | None) -> str:
     LEFT JOIN [arc].[ils_moms]     mo ON mo.momskd   = v.momskd
     LEFT JOIN [arc].[ils_unspsc]   u1 ON u1.unspsc   = v.unspc
     LEFT JOIN [arc].[ils_unspsc]   u2 ON u2.unspsc   = v.unspsc2
-    LEFT JOIN [arc].[ils_zz_oper]  zz ON zz.bd_init  = v.oprbruger;
+    CROSS APPLY (SELECT {sql_ilsbruger_vaerdi("v.oprbruger")} AS opretter) u
+    {sql_join_ilsbruger_initialrolle("u.opretter", "opretter")};
 """
 
 
@@ -104,8 +121,9 @@ def _build_stg_sql(checkpoint: str | None) -> str:
     description=(
         "Dimension staging DELTA for the ILS item master, scoped to changed "
         "ILSVare entities carried by stg.pre_Leverandoervare_ILSVare_delta_entiteter (dim.ILSVare "
-        "checkpoint). Builds stg.dim_ILSVare with enriched attributes and "
-        "clean_code_ILSVare inline. Feeds map.ILSVare and dim.ILSVare."
+        "checkpoint). Builds stg.dim_ILSVare with enriched attributes, "
+        "clean_code_ILSVare and the creator's ILSBruger CleanCode inline. "
+        "Feeds map.ILSVare and dim.ILSVare."
     ),
 )
 def stg_dim_ILSVare(
@@ -117,9 +135,10 @@ def stg_dim_ILSVare(
     Dimension staging for ILS item master — delta build scoped to the hub.
 
     Drives from the hub's delta rows (natural key: raw vnr), LEFT JOINs the
-    item master and its vareart/varegrp/varetype/moms/unspsc/zz_oper lookups;
-    vnr and clean_code_ILSVare come from the hub, attributes from ils_vare
-    (NULL for lager-only vnr without an item-master row).
+    item master and its vareart/varegrp/varetype/moms/unspsc lookups; vnr and
+    clean_code_ILSVare come from the hub, attributes from ils_vare (NULL for
+    lager-only vnr without an item-master row). The creator is looked up in
+    arc.ils_zz_oper and staged as the CleanCode of an ILSBruger.
     """
 
     dfm = DfmManager(mssql_target_staging, context)

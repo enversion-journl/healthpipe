@@ -24,6 +24,7 @@ Soft-delete only (reversible); ``dry_run`` to preview; ``max_rows`` guard.
 
 import dagster as dg
 from pydantic import Field
+from utils.sql.write_timestamp import WRITE_TIMESTAMP_UTC
 
 _ARC = "[arc].[ifdb_patient]"
 _FHIR = "[fhir].[Patient]"
@@ -96,11 +97,11 @@ def dqa_patient_delete_propagation(
             )
 
         # Bump dw_timestamp_update (the DSO-sync watermark) so the next delta sync
-        # carries the soft-delete to DSO; SYSDATETIME() (local) matches the SoF
+        # carries the soft-delete to DSO; the UTC stamp matches the SoF
         # projection's convention. last_updated is left alone -- it mirrors the FHIR
         # server's meta.lastUpdated (r.ts in SoF), not a DW-managed column.
         cur.execute(
-            f"UPDATE p SET p.[{_TDEL}] = 1, p.[dw_timestamp_update] = SYSDATETIME() "
+            f"UPDATE p SET p.[{_TDEL}] = 1, p.[dw_timestamp_update] = {WRITE_TIMESTAMP_UTC} "
             f"FROM {_FHIR} p {where}"
         )
         soft_deleted = cur.rowcount if cur.rowcount and cur.rowcount > 0 else stale

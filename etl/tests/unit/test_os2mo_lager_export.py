@@ -7,10 +7,9 @@
 """The ILS Lager delivery to Magenta: cs_lager's real output through LAGER_EXPORT.
 
 The file keeps the codesystem's three levels — Example Region, sygehus,
-lager — so a lager sits at niveau 3 under its sygehus. Each sygehus and lager
-carries its own aktiv flag from ILS (dbo.sgh.aktiv / dbo.lgr.aktiv); the region
-has none, and neither has a unit whose flag ILS leaves NULL — both are delivered
-with an empty aktiv.
+lager — so a lager sits at niveau 3 under its sygehus. Every unit is
+delivered, whatever its aktiv flag in ILS (dbo.sgh.aktiv / dbo.lgr.aktiv): the
+file carries no status.
 
 The source rows are pivoted from build_lager_hierarchy's output by the property
 names the spec names, the way build_source_query pivots codesystem.Lager*. A
@@ -56,7 +55,6 @@ def _source_rows() -> list[dict]:
             "display": concept["DISPLAY"],
             "parent_code": parents.get(concept["CODE"]),
             "type": props[concept["CODE"]].get(LAGER_EXPORT.type_property),
-            "status_active": props[concept["CODE"]].get(LAGER_EXPORT.status_active_property),
         }
         for concept in concepts
     ]
@@ -78,19 +76,6 @@ def test_the_file_keeps_three_levels_region_sygehus_lager():
         "SGH_6000_LGR_0100": ("SGH_6000", "3", "lager"),
         "SGH_6000_LGR_0200": ("SGH_6000", "3", "lager"),
         "SGH_7000_LGR_0300": ("SGH_7000", "3", "lager"),
-    }
-
-
-def test_each_unit_carries_its_own_aktiv_flag_from_ils():
-    rows = _rows_by_code(_source_rows())
-    assert {kode: row["aktiv"] for kode, row in rows.items()} == {
-        "REGION_ROOT": "",
-        "SGH_6000": "true",
-        "SGH_7000": "false",
-        "SGH_8000": "",
-        "SGH_6000_LGR_0100": "true",
-        "SGH_6000_LGR_0200": "false",
-        "SGH_7000_LGR_0300": "true",
     }
 
 

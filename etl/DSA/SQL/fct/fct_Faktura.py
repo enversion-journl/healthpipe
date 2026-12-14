@@ -23,6 +23,7 @@ from core.dfm_manager import DfmManager
 from core.resources import MSSQLResource
 from dagster import AssetExecutionContext, AssetKey, MaterializeResult, asset
 from DSA.SQL.common.dato_dimension import dato_key, dato_tid
+from utils.sql.write_timestamp import WRITE_TIMESTAMP_UTC
 
 
 @asset(
@@ -162,7 +163,7 @@ def fct_Faktura(
                            AND src.clean_code_Faktura <> ''
 
                         -- dw_ek_EAN_regningsmodtager lookup via clean_code_EAN_Regningsmodtager
-                        LEFT JOIN [map].[ean] ean_map
+                        LEFT JOIN [map].[EAN] ean_map
                             ON ean_map.clean_code_EAN = src.clean_code_EAN_Regningsmodtager
                            AND src.clean_code_EAN_Regningsmodtager IS NOT NULL
                            AND src.clean_code_EAN_Regningsmodtager <> ''
@@ -183,7 +184,7 @@ def fct_Faktura(
 
                 # MERGE into fact table using dw_ek_Faktura as primary key
                 try:
-                    merge_sql = """
+                    merge_sql = f"""
                         MERGE [fct].[Faktura] AS tgt
                         USING #Faktura_Facts AS src
                         ON tgt.dw_ek_Faktura = src.dw_ek_Faktura
@@ -242,7 +243,7 @@ def fct_Faktura(
                                 tgt.valutakode_zero_rated_momsbeloeb = src.valutakode_zero_rated_momsbeloeb,
                                 tgt.gebyr_beloeb = src.gebyr_beloeb,
                                 tgt.rabatbeloeb = src.rabatbeloeb,
-                                tgt.dw_timestamp_update = CAST(SYSDATETIME() AS datetime2(0))
+                                tgt.dw_timestamp_update = {WRITE_TIMESTAMP_UTC}
 
                         WHEN NOT MATCHED BY TARGET THEN
                             INSERT (
@@ -271,11 +272,11 @@ def fct_Faktura(
                                 src.zero_rated_moms_grundlag, src.valutakode_zero_rated_moms_grundlag,
                                 src.zero_rated_momsbeloeb, src.valutakode_zero_rated_momsbeloeb,
                                 src.gebyr_beloeb, src.rabatbeloeb,
-                                CAST(SYSDATETIME() AS datetime2(0)), CAST(SYSDATETIME() AS datetime2(0))
+                                {WRITE_TIMESTAMP_UTC}, {WRITE_TIMESTAMP_UTC}
                             );
                         """
 
-                    insert_sql = """
+                    insert_sql = f"""
                         INSERT INTO [fct].[Faktura] WITH (TABLOCK) (
                             dw_ek_Faktura, dw_ek_Kreditor, dw_ek_EAN_regningsmodtager,
                             dw_ek_Dato_faktura, dato_tid_faktura,
@@ -302,7 +303,7 @@ def fct_Faktura(
                             src.zero_rated_moms_grundlag, src.valutakode_zero_rated_moms_grundlag,
                             src.zero_rated_momsbeloeb, src.valutakode_zero_rated_momsbeloeb,
                             src.gebyr_beloeb, src.rabatbeloeb,
-                            CAST(SYSDATETIME() AS datetime2(0)), CAST(SYSDATETIME() AS datetime2(0))
+                            {WRITE_TIMESTAMP_UTC}, {WRITE_TIMESTAMP_UTC}
                         FROM #Faktura_Facts src;
                         """
 
@@ -357,7 +358,7 @@ def fct_Faktura(
                     for key, label in [
                         ("missing_kreditor_fk", "Kreditor"),
                         ("missing_faktura_fk", "Faktura"),
-                        ("missing_ean_fk", "ean"),
+                        ("missing_ean_fk", "EAN"),
                     ]:
                         if diag[key] and diag[key] > 0:
                             context.log.warning(
@@ -399,7 +400,6 @@ def fct_Faktura(
                 "date_conversions": 3,
                 "clean_architecture_note": "DW_EK lookups from maps, reads from staging",
                 "primary_key": "dw_ek_Faktura (from map.Faktura, NOT IDENTITY)",
-                "organization_lookup": "vw_fct.Faktura.DW_EK_Organisation_Regningsmodtager via conceptmap.ean_to_sor",
             }
         )
 

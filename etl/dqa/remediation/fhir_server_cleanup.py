@@ -23,6 +23,7 @@ import dagster as dg
 from dqa.checks.fhir_server import not_deleted_pred, stage_fhir_server_ids
 from dqa.checks.helpers import sql_literal
 from pydantic import Field
+from utils.sql.write_timestamp import WRITE_TIMESTAMP_UTC
 
 # entity -> the Aidbox resource table + the flat tables projected from it. One
 # resource can feed several flat tables at different grains (e.g. Encounter ->
@@ -203,10 +204,10 @@ def dqa_fhir_server_cleanup(
         # concurrent SoF run before our UPDATE -- can't be mistaken for "deleted on
         # server" and retired. We only ever soft-delete rows that already existed in
         # the flat table before the snapshot (dw_timestamp_insert <= cutoff, or NULL
-        # for legacy rows that predate the column). SYSDATETIME() (local) matches the
+        # for legacy rows that predate the column). SYSUTCDATETIME() matches the
         # SoF projection's dw_timestamp_insert clock. (Still: don't run this
         # concurrently with the FHIR pipeline -- see the runbook.)
-        cur.execute("SELECT SYSDATETIME()")
+        cur.execute("SELECT SYSUTCDATETIME()")
         cutoff = cur.fetchone()[0]
         lit_cutoff = sql_literal(cutoff)
         stage, live = stage_fhir_server_ids(conn, cur, res.fhir_database, rtable)
@@ -270,13 +271,12 @@ def dqa_fhir_server_cleanup(
                 by_table[flat] = 0
                 continue
             # Bump dw_timestamp_update (the DSO-sync watermark) so the next delta
-            # sync carries the soft-delete to DSO. Use SYSDATETIME() (local) to match
-            # the SoF projection's watermark convention -- SYSUTCDATETIME() could be
-            # behind the local-time watermark (DK is UTC+1/+2) and never re-sync.
+            # sync carries the soft-delete to DSO. Stamp in UTC, like the SoF
+            # projection's watermark.
             # Do NOT touch last_updated: it mirrors the FHIR server's meta.lastUpdated
             # (projected as r.ts in SoF), not a DW-managed column.
             cur.execute(
-                f"UPDATE f SET f.[{deleted}] = 1, f.[dw_timestamp_update] = SYSDATETIME() "
+                f"UPDATE f SET f.[{deleted}] = 1, f.[dw_timestamp_update] = {WRITE_TIMESTAMP_UTC} "
                 f"FROM {flat} f {where}"
             )
             by_table[flat] = cur.rowcount if cur.rowcount and cur.rowcount > 0 else stale

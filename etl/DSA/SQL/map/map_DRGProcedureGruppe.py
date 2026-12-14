@@ -14,10 +14,11 @@ from core.dfm_config import RunModeConfig
 from core.dfm_manager import DfmManager
 from core.resources import MSSQLResource
 from dagster import AssetExecutionContext, AssetKey, MaterializeResult, asset
+from utils.sql.write_timestamp import WRITE_TIMESTAMP_UTC
 
-INSERT_SQL = """
+INSERT_SQL = f"""
 INSERT INTO [map].[DRGProcedureGruppe] ([clean_code_DRGProcedureGruppe], [dw_timestamp_insert])
-SELECT DISTINCT src.[clean_code_DRGProcedureGruppe], CAST(SYSDATETIME() AS datetime2(0))
+SELECT DISTINCT src.[clean_code_DRGProcedureGruppe], {WRITE_TIMESTAMP_UTC}
 FROM [stg].[DRGProcedureGruppeMedlem] src
 WHERE src.[clean_code_DRGProcedureGruppe] IS NOT NULL
   AND src.[clean_code_DRGProcedureGruppe] <> ''

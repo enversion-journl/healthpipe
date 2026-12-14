@@ -46,7 +46,7 @@ GO
 IF EXISTS (SELECT 1 FROM sys.objects WHERE object_id = OBJECT_ID(N'[bridge].[DRGDiagnoseGruppe]') AND type = 'U')
    AND NOT EXISTS (SELECT 1 FROM [bridge].[DRGDiagnoseGruppe] WHERE [dw_ek_DRGDiagnoseGruppe] = -1 AND [dw_ek_DRGDiagnose] = -1)
 BEGIN
-    EXEC('INSERT INTO [bridge].[DRGDiagnoseGruppe] ([dw_ek_DRGDiagnoseGruppe], [dw_ek_DRGDiagnose], [dw_is_deleted], [dw_timestamp_insert]) VALUES (-1, -1, 0, CAST(SYSDATETIME() AS DATETIME2))');
+    EXEC('INSERT INTO [bridge].[DRGDiagnoseGruppe] ([dw_ek_DRGDiagnoseGruppe], [dw_ek_DRGDiagnose], [dw_is_deleted], [dw_timestamp_insert]) VALUES (-1, -1, 0, CAST(SYSUTCDATETIME() AS DATETIME2))');
 END
 GO
 
@@ -87,6 +87,6 @@ GO
 IF EXISTS (SELECT 1 FROM sys.objects WHERE object_id = OBJECT_ID(N'[bridge].[DRGProcedureGruppe]') AND type = 'U')
    AND NOT EXISTS (SELECT 1 FROM [bridge].[DRGProcedureGruppe] WHERE [dw_ek_DRGProcedureGruppe] = -1 AND [dw_ek_DRGProcedure] = -1)
 BEGIN
-    EXEC('INSERT INTO [bridge].[DRGProcedureGruppe] ([dw_ek_DRGProcedureGruppe], [dw_ek_DRGProcedure], [dw_ek_Organisation_producerende], [dw_is_deleted], [dw_timestamp_insert]) VALUES (-1, -1, -1, 0, CAST(SYSDATETIME() AS DATETIME2))');
+    EXEC('INSERT INTO [bridge].[DRGProcedureGruppe] ([dw_ek_DRGProcedureGruppe], [dw_ek_DRGProcedure], [dw_ek_Organisation_producerende], [dw_is_deleted], [dw_timestamp_insert]) VALUES (-1, -1, -1, 0, CAST(SYSUTCDATETIME() AS DATETIME2))');
 END
 GO

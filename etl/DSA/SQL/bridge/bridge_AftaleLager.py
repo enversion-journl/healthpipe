@@ -34,6 +34,7 @@ from dagster import (
     RetryPolicy,
     asset,
 )
+from utils.sql.write_timestamp import WRITE_TIMESTAMP_UTC
 
 
 @asset(
@@ -140,13 +141,13 @@ def bridge_AftaleLager(
                 context.log.info("Full-table pre-delete-sweep + MERGE (single transaction)...")
 
                 cursor.execute(
-                    """
+                    f"""
                     -- (1) SWEEP: hele tabellen — INGEN scoping EXISTS. Staging er en
                     --     fuld rebuild af hele lafthsgh-billedet hver koersel, saa
                     --     fuldt scope er korrekt (ikke en delta-scoped sweep).
                     UPDATE tgt
                     SET tgt.dw_is_deleted = 1,
-                        tgt.dw_timestamp_update = CAST(SYSDATETIME() AS datetime2(0))
+                        tgt.dw_timestamp_update = {WRITE_TIMESTAMP_UTC}
                     FROM [bridge].[AftaleLager] tgt
                     WHERE tgt.dw_is_deleted = 0;
 
@@ -164,7 +165,7 @@ def bridge_AftaleLager(
                         tgt.maa_benyttes = src.maa_benyttes,
                         tgt.foerste_prioritet = src.foerste_prioritet,
                         tgt.dw_is_deleted = 0,
-                        tgt.dw_timestamp_update = CAST(SYSDATETIME() AS datetime2(0))
+                        tgt.dw_timestamp_update = {WRITE_TIMESTAMP_UTC}
                     WHEN NOT MATCHED BY TARGET THEN INSERT (
                         dw_ek_Aftale, dw_ek_Lager, clean_code_Aftale, sgh_raw, sygehus, lager,
                         maa_benyttes, foerste_prioritet, dw_is_deleted,
@@ -172,7 +173,7 @@ def bridge_AftaleLager(
                     ) VALUES (
                         src.dw_ek_Aftale, src.dw_ek_Lager, src.clean_code_Aftale, src.sgh_raw,
                         src.sygehus, src.lager, src.maa_benyttes, src.foerste_prioritet, 0,
-                        CAST(SYSDATETIME() AS datetime2(0)), CAST(SYSDATETIME() AS datetime2(0))
+                        {WRITE_TIMESTAMP_UTC}, {WRITE_TIMESTAMP_UTC}
                     );
                 """
                 )

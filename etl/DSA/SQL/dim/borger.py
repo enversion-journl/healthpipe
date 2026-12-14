@@ -18,22 +18,30 @@ dw_ek_Borger and dw_sk_Borger come from the ref tables — this asset just
 joins them to fhir.* projections and produces the wide dim row.
 
 MERGE pattern keyed on dw_sk_Borger (carried from ref.Patient_Address_To_Borger,
-no local IDENTITY). Sentinel rows (-1 = UNKNOWN, -2 = N/A, -99 = MASKERET) are
+no local IDENTITY). Sentinel rows (-1 = UNKNOWN, -2 = N/A, -99 = SKJULT) are
 excluded from the NOT MATCHED BY SOURCE branch via dw_sk_Borger > 0.
 
 Delta strategy: patient-scoped via DFM checkpoint on ref.PatientToBorger and
 ref.Patient_Address_To_Borger dw_timestamp_update/Insert. Only patients whose
-ref rows changed since last run are re-merged; soft-delete is scoped to the
-same patient set.
+ref rows were stamped since last run are re-merged; soft-delete is scoped to the
+same patient set. ref_patient_address_borger stamps every row of a patient with a
+newer last_updated on fhir.Patient or fhir.Patient_Address, so a change in a column
+only this asset reads reaches the dimension when it moves last_updated.
 
 populationsansvar is not part of the delta: every run sets it on all versions
-from fhir.Patient.municipality_code and ref.KommuneToPopulationsansvar, so a
-changed mapping reaches the dimension without any patient changing.
+from ref.KommuneToPopulationsansvar, so a changed mapping reaches the dimension
+without any patient changing. A version gets the populationsansvar of its own
+municipality (kommune_id), and none when it has no municipality or one outside
+the region. A citizen with name and address protection has no municipality on
+the versions; ref.Patient_Address_To_Borger gives such a citizen one version per
+change of populationsansvar and carries it. A protected citizen not yet in
+ref.BeskyttetPatientKommune gets the one of fhir.Patient.municipality_code.
 
 A citizen with name and address protection has the standard texts as name and
-address on the FHIR Patient. The versions retired when the protection arrives
-still hold the earlier name and addresses; they get the same texts in the same
-run.
+address on the FHIR Patient and no move dates on any version. The versions
+retired when the protection arrives still hold the earlier name, addresses and
+dates; they get the same texts and the empty validity 1900-01-01 to 1900-01-01
+in the same run.
 """
 
 import time
@@ -43,7 +51,16 @@ from core.dfm_config import RunModeConfig
 from core.dfm_manager import DfmManager
 from core.etl_thresholds import check_soft_delete_threshold, get_soft_delete_threshold
 from core.resources import MSSQLResource
+from DSA.FHIR.Patient.patient_protected_municipality import TABLE as PROTECTED_TABLE
+from DSA.SQL.ref.kommune_to_populationsansvar import REF_TABLE as KOMMUNE_TABLE
+from DSA.SQL.ref.kommune_to_populationsansvar import (
+    kommunekode_key_sql,
+    malformed_kommunekode_sql,
+)
+from DSA.SQL.ref.patient_address_borger import HIDDEN_DATE
 from utils.fhir.protection import ADDRESS_PROTECTED_TEXT, NAME_PROTECTED_TEXT
+from utils.sql.write_timestamp import WRITE_TIMESTAMP_UTC
+from utils.sql_safety import sql_nliteral
 
 
 def _global_temp_table(base: str, run_id: str) -> str:
@@ -67,27 +84,87 @@ def _timed(context: dg.AssetExecutionContext, timings: dict[str, float], label: 
     return _cm()
 
 
+_PROTECTED = "COALESCE(p.address_protection, 0) = 1"
+
+# A protected citizen's versions have no municipality: the version's populationsansvar is on
+# ref.Patient_Address_To_Borger, and until the citizen is in ref.BeskyttetPatientKommune it is
+# the one of the Patient's municipality of residence.
+_POPULATIONSANSVAR_SQL = f"""
+    SELECT
+        b.dw_sk_Borger,
+        CASE
+            WHEN {_PROTECTED}
+             AND EXISTS (SELECT 1 FROM {PROTECTED_TABLE} AS k WHERE k.patient_id = p.patient_id)
+                THEN rpab.populationsansvar
+            WHEN {_PROTECTED} THEN rp.populationsansvar
+            ELSE rk.populationsansvar
+        END AS populationsansvar
+    FROM [dim].[Borger] AS b
+    LEFT JOIN [fhir].[Patient] AS p
+        ON p.patient_id = b.fhir_Patient_id
+    LEFT JOIN [ref].[Patient_Address_To_Borger] AS rpab
+        ON rpab.dw_sk_Borger = b.dw_sk_Borger
+    LEFT JOIN {KOMMUNE_TABLE} AS rp
+        ON rp.kommunekode = {kommunekode_key_sql("p.municipality_code")}
+    LEFT JOIN {KOMMUNE_TABLE} AS rk
+        ON rk.kommunekode = {kommunekode_key_sql("b.kommune_id")}
+    WHERE b.dw_sk_Borger > 0
+"""
+
+
 def _refresh_populationsansvar(cursor) -> int:
-    """Set populationsansvar on every version from the current municipality; returns rows changed."""
+    """Set each version's populationsansvar from its own municipality; returns rows changed."""
     cursor.execute(
-        """
+        f"""
         UPDATE b
-        SET b.populationsansvar = r.populationsansvar,
-            b.dw_timestamp_update = CAST(SYSDATETIME() AS datetime2(0))
+        SET b.populationsansvar = k.populationsansvar,
+            b.dw_timestamp_update = {WRITE_TIMESTAMP_UTC}
         FROM [dim].[Borger] AS b
-        LEFT JOIN [fhir].[Patient] AS p
-            ON p.patient_id = b.fhir_Patient_id
-        LEFT JOIN [ref].[KommuneToPopulationsansvar] AS r
-            ON r.kommunekode = p.municipality_code
-        WHERE b.dw_sk_Borger > 0
-          AND ISNULL(b.populationsansvar, N'') <> ISNULL(r.populationsansvar, N'')
+        INNER JOIN ({_POPULATIONSANSVAR_SQL}) AS k
+            ON k.dw_sk_Borger = b.dw_sk_Borger
+        WHERE ISNULL(b.populationsansvar, N'') <> ISNULL(k.populationsansvar, N'')
         """
     )
     return cursor.rowcount
 
 
+def _count_malformed_kommunekoder(cursor) -> int:
+    """Versions whose municipality code is not one to four digits."""
+    cursor.execute(
+        f"""
+        SELECT COUNT(*)
+        FROM [dim].[Borger] AS b
+        LEFT JOIN [fhir].[Patient] AS p
+            ON p.patient_id = b.fhir_Patient_id
+        CROSS APPLY (
+            SELECT CASE WHEN {_PROTECTED} THEN p.municipality_code ELSE b.kommune_id END
+                AS kommunekode
+        ) AS k
+        WHERE b.dw_sk_Borger > 0
+          AND {malformed_kommunekode_sql("k.kommunekode")}
+        """
+    )
+    return cursor.fetchone()[0]
+
+
+def _apply_populationsansvar(context: dg.AssetExecutionContext, cursor) -> tuple[int, int]:
+    """Refresh populationsansvar; returns rows changed and versions with a malformed code."""
+    updated = _refresh_populationsansvar(cursor)
+    malformed = _count_malformed_kommunekoder(cursor)
+    if malformed:
+        context.log.warning(
+            f"dim.Borger: {malformed} version(s) have a municipality code that is not one to "
+            f"four digits and get no populationsansvar."
+        )
+    return updated, malformed
+
+
 def _mask_retired_versions_of_protected(cursor, src_rows_table: str) -> int:
-    """Give retired versions of protected citizens the standard texts; returns rows changed."""
+    """Give retired versions of protected citizens the standard texts and no dates.
+
+    The validity becomes the empty interval 1900-01-01 to 1900-01-01, which no lookup hits.
+    Returns rows changed.
+    """
     cursor.execute(
         f"""
         UPDATE tgt
@@ -98,16 +175,20 @@ def _mask_retired_versions_of_protected(cursor, src_rows_table: str) -> int:
             gade_nuv = txt.address_text, postnr_nuv = NULL, postdistrikt_nuv = NULL,
             kommune_id_nuv = NULL, kommunenavn_nuv = NULL,
             region_id_nuv = NULL, regionnavn_nuv = NULL,
-            dw_timestamp_update = CAST(SYSDATETIME() AS datetime2(0))
+            dato_tid_tilflytning = NULL, dato_tid_fraflytning = NULL,
+            dw_valid_from = txt.hidden_date, dw_valid_to = txt.hidden_date,
+            dw_timestamp_update = {WRITE_TIMESTAMP_UTC}
         FROM [dim].[Borger] AS tgt
         CROSS JOIN (
-            SELECT CAST(? AS NVARCHAR(50)) AS name_text, CAST(? AS NVARCHAR(50)) AS address_text
+            SELECT CAST(? AS NVARCHAR(50)) AS name_text, CAST(? AS NVARCHAR(50)) AS address_text,
+                   {HIDDEN_DATE} AS hidden_date
         ) AS txt
         WHERE tgt.dw_sk_Borger > 0
           AND tgt.dw_is_deleted = 1
           AND tgt.dw_ek_Borger IN (
               SELECT dw_ek_Borger FROM {src_rows_table} WHERE adressebeskyttelse = 1
           )
+          AND tgt.dw_sk_Borger NOT IN (SELECT dw_sk_Borger FROM {src_rows_table})
           AND (
               ISNULL(tgt.efternavn, N'') <> txt.name_text
               OR ISNULL(tgt.adresseringsnavn, N'') <> txt.name_text
@@ -118,6 +199,10 @@ def _mask_retired_versions_of_protected(cursor, src_rows_table: str) -> int:
                      tgt.land, tgt.kvhx, tgt.postnr_nuv, tgt.postdistrikt_nuv,
                      tgt.kommune_id_nuv, tgt.region_id_nuv
                  ) IS NOT NULL
+              OR tgt.dato_tid_tilflytning IS NOT NULL
+              OR tgt.dato_tid_fraflytning IS NOT NULL
+              OR tgt.dw_valid_from <> txt.hidden_date
+              OR tgt.dw_valid_to <> txt.hidden_date
           )
         """,
         [NAME_PROTECTED_TEXT, ADDRESS_PROTECTED_TEXT],
@@ -139,8 +224,9 @@ def _mask_retired_versions_of_protected(cursor, src_rows_table: str) -> int:
         "dim.Borger — Type 2 SCD joining fhir.Patient (Type 1 attributes) "
         "with ref.Patient_Address_To_Borger (T2 versioning) and fhir.Patient_Address "
         "(period-specific address detail). Patient-scoped delta MERGE keyed on "
-        "dw_sk_Borger with DFM checkpoint on ref table timestamps. populationsansvar "
-        "is set on all versions from ref.KommuneToPopulationsansvar in every run."
+        "dw_sk_Borger with DFM checkpoint on ref table timestamps. Every run sets each "
+        "version's populationsansvar from its own municipality via "
+        "ref.KommuneToPopulationsansvar."
     ),
 )
 def dim_Borger(
@@ -219,7 +305,9 @@ def dim_Borger(
 
                     if changed_count == 0:
                         with _timed(context, timings, "populationsansvar_refresh"):
-                            populationsansvar_updated = _refresh_populationsansvar(cursor)
+                            populationsansvar_updated, malformed_kommunekoder = (
+                                _apply_populationsansvar(context, cursor)
+                            )
                         conn.commit()
                         cursor.execute("SELECT COUNT(*) FROM [dim].[Borger]")
                         total = cursor.fetchone()[0]
@@ -235,6 +323,7 @@ def dim_Borger(
                                 "merge_affected": 0,
                                 "soft_deleted_this_run": 0,
                                 "populationsansvar_updated": populationsansvar_updated,
+                                "malformed_kommunekoder": malformed_kommunekoder,
                                 "threshold": get_soft_delete_threshold(
                                     "dim.Borger", config.soft_delete_threshold
                                 ),
@@ -274,7 +363,7 @@ def dim_Borger(
                             f"""
                         UPDATE tgt
                         SET tgt.dw_is_current = 0,
-                            tgt.dw_timestamp_update = CAST(SYSDATETIME() AS datetime2(0))
+                            tgt.dw_timestamp_update = {WRITE_TIMESTAMP_UTC}
                         FROM [dim].[Borger] AS tgt
                         WHERE tgt.dw_is_current = 1
                           AND tgt.dw_sk_Borger > 0
@@ -329,9 +418,15 @@ def dim_Borger(
                                 p.marital_status_display AS civil_status,
                                 p.citizenship_code    AS statsborgerskab_kode,
                                 p.citizenship_display AS statsborgerskab,
-                                rpab.address_period_start AS dato_tid_tilflytning,
-                                rpab.address_period_end   AS dato_tid_fraflytning,
-                                pa.address_line           AS gade,
+                                CASE WHEN NOT ({_PROTECTED})
+                                    THEN rpab.address_period_start
+                                END AS dato_tid_tilflytning,
+                                CASE WHEN NOT ({_PROTECTED})
+                                    THEN rpab.address_period_end
+                                END AS dato_tid_fraflytning,
+                                CASE WHEN {_PROTECTED} THEN {sql_nliteral(ADDRESS_PROTECTED_TEXT)}
+                                    ELSE pa.address_line
+                                END AS gade,
                                 pa.address_postal_code    AS postnr,
                                 pa.address_city           AS postdistrikt,
                                 pa.municipality_code      AS kommune_id,
@@ -340,7 +435,9 @@ def dim_Borger(
                                 CAST(NULL AS NVARCHAR(255)) AS regionnavn,
                                 pa.address_country        AS land,
                                 pa.kvhx                   AS kvhx,
-                                ca.address_line           AS gade_nuv,
+                                CASE WHEN {_PROTECTED} THEN {sql_nliteral(ADDRESS_PROTECTED_TEXT)}
+                                    ELSE ca.address_line
+                                END AS gade_nuv,
                                 ca.address_postal_code    AS postnr_nuv,
                                 ca.address_city           AS postdistrikt_nuv,
                                 ca.municipality_code      AS kommune_id_nuv,
@@ -471,7 +568,7 @@ def dim_Borger(
                                 src.adressebeskyttelse, src.onsker_diskretion, src.medcom_testperson,
                                 src.opdateret_fra_cpr,
                                 src.dw_valid_from, src.dw_valid_to, src.dw_is_current, src.dw_is_deleted,
-                                CAST(SYSDATETIME() AS datetime2(0))
+                                {WRITE_TIMESTAMP_UTC}
                             )
 
                         WHEN MATCHED THEN
@@ -528,7 +625,7 @@ def dim_Borger(
                                 dw_valid_to = src.dw_valid_to,
                                 dw_is_current = src.dw_is_current,
                                 dw_is_deleted = src.dw_is_deleted,
-                                dw_timestamp_update = CAST(SYSDATETIME() AS datetime2(0))
+                                dw_timestamp_update = {WRITE_TIMESTAMP_UTC}
 
                         WHEN NOT MATCHED BY SOURCE
                             AND tgt.dw_sk_Borger > 0
@@ -540,7 +637,7 @@ def dim_Borger(
                             UPDATE SET
                                 dw_is_deleted = 1,
                                 dw_is_current = 0,
-                                dw_timestamp_update = CAST(SYSDATETIME() AS datetime2(0))
+                                dw_timestamp_update = {WRITE_TIMESTAMP_UTC}
 
                         OUTPUT $action, deleted.dw_is_deleted, inserted.dw_is_deleted,
                                src.dw_sk_Borger
@@ -593,7 +690,9 @@ def dim_Borger(
                             cursor, src_rows_table
                         )
                     with _timed(context, timings, "populationsansvar_refresh"):
-                        populationsansvar_updated = _refresh_populationsansvar(cursor)
+                        populationsansvar_updated, malformed_kommunekoder = (
+                            _apply_populationsansvar(context, cursor)
+                        )
 
                     new_checkpoint = checkpoint
                     with _timed(context, timings, "checkpoint_max_select"):
@@ -661,6 +760,7 @@ def dim_Borger(
             "soft_deleted_this_run": soft_deleted,
             "deleted_flag_from_fhir_patient": deleted_from_source,
             "populationsansvar_updated": populationsansvar_updated,
+            "malformed_kommunekoder": malformed_kommunekoder,
             "protected_versions_masked": protected_versions_masked,
             "threshold": get_soft_delete_threshold("dim.Borger", config.soft_delete_threshold),
             "current_versions": current,

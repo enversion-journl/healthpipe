@@ -110,9 +110,9 @@ Hver ViewDefinition skal registreres i `SOF_RESOURCE_CONFIGS` i `sof_utils.py`:
 },
 ```
 
-Valgfri felter: `null_sentinel_columns` (se reglerne ovenfor),
-`deduplicate_by_pk`, `dedup_tiebreak_columns` og `validation_trigger_column` til
-komplekse flerrækkede views. Se de eksisterende indgange (fx
+Valgfri felter: `null_sentinel_columns` (se reglerne ovenfor) samt
+`deduplicate_by_pk` og `dedup_tiebreak_columns` til deduplikering i komplekse
+flerrækkede views. Se de eksisterende indgange (fx
 `patient_address_view`, `encounter_location_view`) for brugen.
 
 ## Sådan tilføjer du et nyt view
@@ -158,12 +158,51 @@ flowchart TD
 Skabelon: kopiér et eksisterende par — ViewDefinition + asset — fra en ressource med
 samme form (fladt view uden `forEach`, eller flerrækket view med `forEach`).
 
+## dw-nøgler på tabellen
+
+Flere `fhir.*`-tabeller bærer **dw-nøgler**: `dw_ek_Borger`, `dw_sk_Borger`,
+`populationsansvar` og `dw_ek_Organisation`, så en aftager kan koble rækken direkte på
+`dim.Borger` og `dim.Organisation`. Et **dw-nøgleasset** pr. tabel sætter dem efter
+SoF-assettet og før DSO-synken. Hvordan det virker i detaljer, står i
+[fhir_dw_keys.md](../architecture/fhir_dw_keys.md).
+
+Det vigtigste at vide:
+
+- **Opslaget:** `dw_ek_Borger` slås op på `fhir_Patient_id`, også når borgeren kun findes som
+  slettet. `dw_sk_Borger` er den levende version, der gjaldt på rækkens tidspunkt, og
+  `populationsansvar` kommer fra samme version. Har rækken intet tidspunkt, eller findes der
+  ingen levende version, er `dw_sk_Borger` -1 og `populationsansvar` NULL.
+  `dw_ek_Organisation` slås op på `fhir_Organization_id` eller arves fra en anden tabel med
+  dw-nøgler. -1 betyder "ingen nøgle".
+- **Kun ændringer skrives:** en række skrives kun, når en af værdierne ændres, og kun da
+  flyttes `dw_timestamp_update`, så DSO-synken forbliver et delta.
+- **Tre checkpoints pr. tabel** i `meta.DFMState` under `fhir`: `<Tabel>_DWKeys` (ændrede
+  fhir-rækker), `<Tabel>_DWKeys_Borger` (ændrede borgere) og `<Tabel>_DWKeys_Organisation`
+  (ændrede organisationer og refererede rækker). Mangler ét, gennemgås hele tabellen.
+- **Lås:** SoF-assettet og dw-nøgleassettet for samme tabel deler en applikationslås, så de
+  ikke skriver i tabellen samtidig. SoF-assets fra `create_sof_dfm_asset()` tager den.
+
+Sådan giver du en ny tabel dw-nøgler:
+
+1. **En indgang** i `DW_KEYS_CONFIG` i `DSA/FHIR/SqlOnFhir/DWKeys_dfm.py`: patientkolonnen,
+   tidskolonnen og organisationskolonnen (eller arven).
+2. **Asset** med `create_dw_keys_asset(...)` i samme fil, registreret i
+   `DSA/FHIR/SqlOnFhir/__init__.py`. DSO-synkens afhængighed og indeksvedligeholdelsen
+   følger af konfigurationen.
+3. **Kolonnerne** i en migration og i `infrastructure/ddl/tables/fhir/01_tables.sql`
+   (`INT NOT NULL DEFAULT -1` pr. nøgle, `populationsansvar NVARCHAR(50) NULL`), og
+   `sp_refreshview` på `vw_fhir.<Tabel>`.
+4. **Lineage** for kolonnerne og en række i tabellen i
+   [fhir_dw_keys.md](../architecture/fhir_dw_keys.md#tabellerne).
+
 ## Navngivning
 
 | Element | Mønster | Eksempel |
 |---|---|---|
 | Asset | `sof_{view_kortnavn}_dfm` | `sof_patient_dfm` |
 | Group | `fhir_sof_dfm` | |
+| dw-nøgleasset | `fhir_dw_keys_{navn}` | `fhir_dw_keys_encounter` |
+| Group for dw-nøgleassets | `fhir_dw_keys` | |
 | Måltabel | `[fhir].<Ressource>` | `[fhir].[Encounter]` |
 
 ## Verificér

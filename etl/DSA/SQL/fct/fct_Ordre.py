@@ -9,17 +9,28 @@ Fact Update: Ordre
 
 Header-grain fact for the ILS order headers (dbo.ordh): one row per order
 (sgh, lgr, ordre), carrying the amounts that belong to the order as a whole —
-freight and fee. On the order lines they would be counted once per line.
+freight and fee. On the order lines they would be counted once per line. The
+creator and the last-updating user, with the date of the update, are roles of the
+order event and sit here, not on dim.Ordre.
 
 Transaction dimension: dw_ek_Ordre is the shared PK with dim.Ordre, resolved from
-map.Ordre. Reads stg.fct_Ordre_ils, which holds the precomputed date key and
+map.Ordre. Reads stg.fct_Ordre_ils, which holds the precomputed date keys and
 typed measures; this asset only resolves CleanCodes to DW_EKs and MERGEs.
+
+A user is -1 only when staging gave it no CleanCode (blank, over 6 characters or a
+list); any other unmatched value points at a derived user. A user CleanCode that
+map.ILSBruger does not hold raises (check_ilsbruger_mapped): the map is
+insert-only, so a full_load can stage a user that map_ILSBruger has not minted
+yet. A delta run resolves only the orders it restages, so an order whose user
+appears in ILS later is resolved on its next change or by a full_load.
 """
 
 from core.dfm_config import RunModeConfig
 from core.dfm_manager import DfmManager
 from core.resources import MSSQLResource
 from dagster import AssetExecutionContext, AssetKey, MaterializeResult, asset
+from DSA.SQL.common.ilsbruger_map_guard import check_ilsbruger_mapped
+from utils.sql.write_timestamp import WRITE_TIMESTAMP_UTC
 
 # Everything the MERGE writes apart from the key.
 FACT_COLUMNS: tuple[str, ...] = (
@@ -27,8 +38,12 @@ FACT_COLUMNS: tuple[str, ...] = (
     "bk_prrowid",
     "dw_ek_Lager",
     "dw_ek_ILSLeverandoer",
+    "dw_ek_ILSBruger_oprettet_af",
+    "dw_ek_ILSBruger_ajourfoert_af",
     "dw_ek_Dato_ordre",
     "dato_tid_ordre",
+    "dw_ek_Dato_ajourfoert",
+    "dato_tid_ajourfoert",
     "fragt_beloeb",
     "gebyr_beloeb",
     "dw_haendelsestidspunkt",
@@ -43,8 +58,12 @@ RESOLVE_SQL = """
         src.bk_prrowid,
         COALESCE(lager_map.dw_ek_Lager, -1) AS dw_ek_Lager,
         COALESCE(lev_map.dw_ek_ILSLeverandoer, -1) AS dw_ek_ILSLeverandoer,
+        COALESCE(oprettet_map.dw_ek_ILSBruger, -1) AS dw_ek_ILSBruger_oprettet_af,
+        COALESCE(ajourfoert_map.dw_ek_ILSBruger, -1) AS dw_ek_ILSBruger_ajourfoert_af,
         src.dw_ek_Dato_ordre,
         src.dato_tid_ordre,
+        src.dw_ek_Dato_ajourfoert,
+        src.dato_tid_ajourfoert,
         src.fragt_beloeb,
         src.gebyr_beloeb,
         src.dw_haendelsestidspunkt
@@ -58,7 +77,13 @@ RESOLVE_SQL = """
         ON lager_map.clean_code_Lager = src.clean_code_Lager
     -- ILSLEV_{lnr}
     LEFT JOIN [map].[ILSLeverandoer] lev_map
-        ON lev_map.clean_code_ILSLeverandoer = src.clean_code_ILSLeverandoer;
+        ON lev_map.clean_code_ILSLeverandoer = src.clean_code_ILSLeverandoer
+    -- ILSBRUGER_{initials}: the user ordh.bd_oprid names, or a derived user
+    LEFT JOIN [map].[ILSBruger] oprettet_map
+        ON oprettet_map.clean_code_ILSBruger = src.clean_code_ILSBruger_oprettet_af
+    -- ILSBRUGER_{initials}: the user ordh.bruger names, or a derived user
+    LEFT JOIN [map].[ILSBruger] ajourfoert_map
+        ON ajourfoert_map.clean_code_ILSBruger = src.clean_code_ILSBruger_ajourfoert_af;
 
     CREATE UNIQUE CLUSTERED INDEX IX_Ordre_Facts_EK
     ON #Ordre_Facts(dw_ek_Ordre);
@@ -88,13 +113,13 @@ def _merge_sql() -> str:
         EXCEPT
         SELECT {tgt_cols}
     ) THEN UPDATE SET
-{update_set}        tgt.dw_timestamp_update = CAST(SYSDATETIME() AS datetime2(0))
+{update_set}        tgt.dw_timestamp_update = {WRITE_TIMESTAMP_UTC}
     WHEN NOT MATCHED THEN INSERT (
         dw_ek_Ordre, {insert_cols},
         dw_timestamp_insert, dw_timestamp_update
     ) VALUES (
         src.dw_ek_Ordre, {src_cols},
-        CAST(SYSDATETIME() AS datetime2(0)), CAST(SYSDATETIME() AS datetime2(0))
+        {WRITE_TIMESTAMP_UTC}, {WRITE_TIMESTAMP_UTC}
     );
 """
 
@@ -109,7 +134,7 @@ def _insert_sql() -> str:
     )
     SELECT
         src.dw_ek_Ordre, {src_cols},
-        CAST(SYSDATETIME() AS datetime2(0)), CAST(SYSDATETIME() AS datetime2(0))
+        {WRITE_TIMESTAMP_UTC}, {WRITE_TIMESTAMP_UTC}
     FROM #Ordre_Facts src;
 """
 
@@ -122,6 +147,8 @@ FK_STATS_SQL = """
         COUNT(*),
         SUM(CASE WHEN dw_ek_Lager = -1 THEN 1 ELSE 0 END),
         SUM(CASE WHEN dw_ek_ILSLeverandoer = -1 THEN 1 ELSE 0 END),
+        SUM(CASE WHEN dw_ek_ILSBruger_oprettet_af = -1 THEN 1 ELSE 0 END),
+        SUM(CASE WHEN dw_ek_ILSBruger_ajourfoert_af = -1 THEN 1 ELSE 0 END),
         SUM(CASE WHEN dw_ek_Dato_ordre = -1 THEN 1 ELSE 0 END)
     FROM [fct].[Ordre];
 """
@@ -136,6 +163,7 @@ FK_STATS_SQL = """
         "map_Ordre",
         "map_Lager",
         "map_ILSLeverandoer",
+        "map_ILSBruger",
     ],
     tags={
         "domain": "erp",
@@ -144,8 +172,8 @@ FK_STATS_SQL = """
         "grain": "order_header",
     },
     description=(
-        "Header-grain fact for ILS orders (freight, fee) - reads precomputed "
-        "staging columns and looks up DW_EK from maps via CleanCodes"
+        "Header-grain fact for ILS orders (freight, fee, creator, updating user) - "
+        "reads precomputed staging columns and looks up DW_EK from maps via CleanCodes"
     ),
 )
 def fct_Ordre(
@@ -159,7 +187,7 @@ def fct_Ordre(
     run_ctx = dfm.start_dfm_run("fct", "Ordre", dagster_run_id=context.run_id, mode=config.mode)
 
     rows_affected = 0
-    diag: tuple[int, ...] = (0, 0, 0, 0)
+    diag: tuple[int, ...] = (0,) * 6
 
     try:
         with mssql_target_staging.get_connection() as conn:
@@ -172,6 +200,13 @@ def fct_Ordre(
                         f"fct_Ordre: {unmapped_rows} staging rows have no match in map.Ordre. "
                         "Ensure map_Ordre runs before fct_Ordre."
                     )
+
+                check_ilsbruger_mapped(
+                    cursor,
+                    "fct_Ordre",
+                    "[stg].[fct_Ordre_ils]",
+                    ("clean_code_ILSBruger_oprettet_af", "clean_code_ILSBruger_ajourfoert_af"),
+                )
 
                 cursor.execute(RESOLVE_SQL)
 
@@ -199,7 +234,9 @@ def fct_Ordre(
 
         context.log.info(
             f"fct.Ordre: {rows_affected} merged, {diag[0]} total "
-            f"(-1 keys: Lager={diag[1]}, ILSLeverandoer={diag[2]}, Dato_ordre={diag[3]})"
+            f"(-1 keys: Lager={diag[1]}, ILSLeverandoer={diag[2]}, "
+            f"ILSBruger_oprettet_af={diag[3]}, ILSBruger_ajourfoert_af={diag[4]}, "
+            f"Dato_ordre={diag[5]})"
         )
 
         logged_checkpoint = None
@@ -220,7 +257,9 @@ def fct_Ordre(
             "total_rows": diag[0],
             "missing_lager_fk": diag[1],
             "missing_ilsleverandoer_fk": diag[2],
-            "missing_dato_ordre_fk": diag[3],
+            "missing_ilsbruger_oprettet_af_fk": diag[3],
+            "missing_ilsbruger_ajourfoert_af_fk": diag[4],
+            "missing_dato_ordre_fk": diag[5],
             "grain": "clean_code_Ordre (sgh, lgr, ordre)",
             "staging_source": "stg.fct_Ordre_ils (Layer 1)",
             "mode": config.mode,

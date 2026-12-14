@@ -18,6 +18,7 @@ from core.dfm_config import RunModeConfig
 from core.dfm_manager import DfmManager
 from core.resources import MSSQLResource
 from DSA.SQL.common.dato_dimension import dato_key
+from utils.sql.write_timestamp import WRITE_TIMESTAMP_UTC
 
 
 def build_matchkeys_merge_sql() -> str:
@@ -79,7 +80,7 @@ WHEN MATCHED AND NOT EXISTS (
         tgt.[antal_enheder_faktureret]   = s.[antal_enheder_faktureret],
         tgt.[faktura_total]              = s.[faktura_total],
         tgt.[dw_ek_Dato_faktura]         = s.[dw_ek_Dato_faktura],
-        tgt.[dw_timestamp_update]        = CAST(SYSDATETIME() AS datetime2(0))
+        tgt.[dw_timestamp_update]        = {WRITE_TIMESTAMP_UTC}
 
 WHEN NOT MATCHED BY TARGET THEN
     INSERT (
@@ -94,7 +95,7 @@ WHEN NOT MATCHED BY TARGET THEN
         s.[clean_code_Kreditor], s.[clean_code_Kreditor_header], s.[clean_code_Faktura],
         s.[linje_beloeb], s.[enheds_pris], s.[antal_enheder_faktureret], s.[faktura_total],
         s.[dw_ek_Dato_faktura],
-        CAST(SYSDATETIME() AS datetime2(0)), CAST(SYSDATETIME() AS datetime2(0))
+        {WRITE_TIMESTAMP_UTC}, {WRITE_TIMESTAMP_UTC}
     );
 """
 

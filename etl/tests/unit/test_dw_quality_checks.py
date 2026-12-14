@@ -84,7 +84,7 @@ class TestDqFactDimReferentialCheck:
             },
         ]
         mock_tables.return_value = {"Kreditor", "Leverandoervare"}
-        mock_pk.return_value = {"ref_ledgertrans_id"}  # dw_ek_Kreditor is not PK
+        mock_pk.return_value = {"dw_ek_Postering"}  # dw_ek_Kreditor is not PK
         cursor = MagicMock()
         cursor.fetchone.return_value = (0,)  # 0 orphans
         resource = _make_mssql_resource(cursor)
@@ -107,7 +107,7 @@ class TestDqFactDimReferentialCheck:
             },
         ]
         mock_tables.return_value = {"Kreditor"}
-        mock_pk.return_value = {"ref_ledgertrans_id"}
+        mock_pk.return_value = {"dw_ek_Postering"}
         cursor = MagicMock()
         cursor.fetchone.return_value = (12,)  # 12 orphans
         resource = _make_mssql_resource(cursor)
@@ -153,7 +153,7 @@ class TestDqFactDimReferentialCheck:
             },
         ]
         mock_tables.return_value = set()  # No dim.Date
-        mock_pk.return_value = {"ref_ledgertrans_id"}  # Not a PK
+        mock_pk.return_value = {"dw_ek_Postering"}  # Not a PK
         cursor = MagicMock()
         resource = _make_mssql_resource(cursor)
 

@@ -20,18 +20,35 @@ arc.ils_lev upserts on prrowid, so several archive rows can sit on the same lnr
 (Progress recreates a record under a new rowid and the old row stays,
 detect_deletes=False). The newest archive row wins; sysdato and prrowid DESC
 are deterministic tiebreakers.
+
+The supplier's creator (lev.oprbruger) and last-updating user (lev.bruger) hold
+initials, and login ids in older rows. Each is resolved from arc.ils_zz_oper, not
+from dim.ILSBruger, on initials, else on bruger_id, through the deduplicated
+ILSBRUGER_OPSLAG_CTES. A value that neither matches stages the CleanCode of a derived
+user (dim_ILSBruger mints it from the same value) when it is at most 6 characters and
+not a list; a longer value, a list or a blank stages no CleanCode, so dim_ILSLeverandoer
+resolves it to -1. The raw values and the users' names are not carried: the name lives
+on dim.ILSBruger. The lookups sit in the inner select, so the outer select stays one
+bare column per line.
 """
 
 from core.dfm_config import RunModeConfig
 from core.dfm_manager import DfmManager
 from core.resources import MSSQLResource
 from dagster import AssetExecutionContext, AssetKey, MaterializeResult, asset
+from DSA.SQL.common.dato_dimension import dato_tid_med_sekunder
 from DSA.SQL.common.ils_leverandoer_clean_code import (
     sql_clean_code_ils_leverandoer,
     sql_kreditor_clean_code_from_lnr,
 )
+from DSA.SQL.staging.stg_dim_ILSBruger import (
+    ILSBRUGER_OPSLAG_CTES,
+    sql_clean_code_ilsbruger,
+    sql_ilsbruger_vaerdi,
+    sql_join_ilsbruger_initialrolle,
+)
 from utils.sql.tax_id_sql import (
-    sql_cvr_cleancode_from_se_nr,
+    sql_cvr_cleancode_from_column,
     sql_ils_kreditor_cleancode,
     sql_unless_ils_person,
 )
@@ -44,18 +61,8 @@ def _text(column: str) -> str:
     return f"NULLIF(LTRIM(RTRIM({column})), '')"
 
 
-def _dato_tid(dato: str, klk: str) -> str:
-    """ILS date + seconds-after-midnight as one DATETIME2 (date only when no time)."""
-    return f"""CASE
-                WHEN {dato} IS NOT NULL AND {klk} IS NOT NULL
-                THEN DATEADD(SECOND, {klk}, CAST({dato} AS DATETIME2))
-                WHEN {dato} IS NOT NULL
-                THEN CAST({dato} AS DATETIME2)
-                ELSE NULL
-            END"""
-
-
 STG_SQL = f"""
+    ;WITH {ILSBRUGER_OPSLAG_CTES}
     SELECT
         CAST(clean_code_ILSLeverandoer AS NVARCHAR(255)) AS clean_code_ILSLeverandoer,
         leverandoernummer,
@@ -71,9 +78,9 @@ STG_SQL = f"""
         aktiv,
         standard_leveringsdage,
         dato_tid_oprettet,
-        opr_bruger,
+        clean_code_ILSBruger_oprettet_af,
         dato_tid_ajourfoert,
-        ajourfoert_bruger
+        clean_code_ILSBruger_ajourfoert_af
     INTO [stg].[dim_ILSLeverandoer]
     FROM (
         SELECT
@@ -81,7 +88,7 @@ STG_SQL = f"""
             CAST(UPPER(LTRIM(RTRIM(lev.lnr))) AS NVARCHAR(100)) AS leverandoernummer,
             {sql_ils_kreditor_cleancode("lev.se_nr")}
                 AS clean_code_Kreditor_se_nr,
-            {sql_unless_ils_person(sql_cvr_cleancode_from_se_nr("lev.cvr_nr"))}
+            {sql_unless_ils_person(sql_cvr_cleancode_from_column("lev.cvr_nr"))}
                 AS clean_code_Kreditor_cvr_nr,
             {sql_unless_ils_person(sql_kreditor_clean_code_from_lnr("lev.lnr", "lev.land"))}
                 AS clean_code_Kreditor_lnr,
@@ -97,15 +104,24 @@ STG_SQL = f"""
             -- The supplier's default delivery time; not lafth.deflevdage (the
             -- agreement's) nor lgr.deflevdage (dim.Lager.standard_leveringsdage).
             lev.deflevdage AS standard_leveringsdage,
-            {_dato_tid("lev.oprdto", "lev.oprtid")} AS dato_tid_oprettet,
-            UPPER({_text("lev.oprbruger")}) AS opr_bruger,
-            {_dato_tid("lev.sysdato", "lev.sysklk")} AS dato_tid_ajourfoert,
-            UPPER({_text("lev.bruger")}) AS ajourfoert_bruger,
+            {dato_tid_med_sekunder("lev.oprdto", "lev.oprtid")} AS dato_tid_oprettet,
+            CAST({sql_clean_code_ilsbruger("oprettet", "u.opretter")} AS NVARCHAR(100))
+                AS clean_code_ILSBruger_oprettet_af,
+            {dato_tid_med_sekunder("lev.sysdato", "lev.sysklk")} AS dato_tid_ajourfoert,
+            CAST({sql_clean_code_ilsbruger("ajourfoert", "u.ajourfoerer")} AS NVARCHAR(100))
+                AS clean_code_ILSBruger_ajourfoert_af,
             ROW_NUMBER() OVER (
                 PARTITION BY {CLEAN_CODE_SQL}
                 ORDER BY lev.dw_timestamp_update DESC, lev.sysdato DESC, lev.prrowid DESC
             ) AS rn
         FROM [arc].[ils_lev] lev
+        CROSS APPLY (
+            SELECT
+                {sql_ilsbruger_vaerdi("lev.oprbruger")} AS opretter,
+                {sql_ilsbruger_vaerdi("lev.bruger")} AS ajourfoerer
+        ) u
+        {sql_join_ilsbruger_initialrolle("u.opretter", "oprettet")}
+        {sql_join_ilsbruger_initialrolle("u.ajourfoerer", "ajourfoert")}
     ) ranked
     WHERE rn = 1
       AND clean_code_ILSLeverandoer IS NOT NULL;
@@ -116,14 +132,17 @@ STG_SQL = f"""
     key=AssetKey(["erp", "stg_dim_ILSLeverandoer"]),
     group_name="erp_staging",
     compute_kind="mssql",
-    deps=[AssetKey(["arc_ils_lev"])],
+    deps=[AssetKey(["arc_ils_lev"]), AssetKey(["arc_ils_zz_oper"])],
     tags={
         "domain": "erp",
         "layer": "dim",
         "source": "ils",
         "entity": "ilsleverandoer",
     },
-    description="Stage ILS suppliers at lnr grain from arc.ils_lev (newest archive row per lnr)",
+    description=(
+        "Stage ILS suppliers at lnr grain from arc.ils_lev (newest archive row per lnr), "
+        "with the ILSBruger CleanCodes of the creator and the last-updating user"
+    ),
 )
 def stg_dim_ILSLeverandoer(
     context: AssetExecutionContext,

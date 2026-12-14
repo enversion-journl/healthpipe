@@ -8,11 +8,11 @@
 Fact Assets for ERP: Postering
 
 Fact table for financial postings with DW_EK lookups from maps.
-Grain: ref_ledgertrans_id (unique BIGINT from SydAX ledger)
+Grain: dw_ek_Postering (shared PK with dim.Postering, resolved from map.Postering)
 
 Reads from stg.fct_Postering_sydax (Layer 1 staging) which contains
 precomputed date keys, typed measures, and the grain contract
-(one row per ref_ledgertrans_id).
+(one row per ref_ledgertrans_id, stored as bk_ref_ledgertrans_id).
 
 This asset is responsible only for map lookups + MERGE + diagnostics.
 Includes dw_ek_Postering lookup via map.Postering (clean_code_Postering),
@@ -25,6 +25,7 @@ from core.dfm_config import RunModeConfig
 from core.dfm_manager import DfmManager
 from core.resources import MSSQLResource
 from dagster import AssetKey
+from utils.sql.write_timestamp import WRITE_TIMESTAMP_UTC
 
 
 @dg.asset(
@@ -50,7 +51,7 @@ from dagster import AssetKey
     description=(
         "Fact table for financial postings - reads precomputed staging columns "
         "and looks up dw_ek_Postering, dw_ek_Kreditor, dw_ek_Kontoplan, dw_ek_Faktura, "
-        "dw_ek_Okosted, dw_ek_Finanskladdelinje from maps. Grain: ref_ledgertrans_id."
+        "dw_ek_Okosted, dw_ek_Finanskladdelinje from maps. MERGE on dw_ek_Postering."
     ),
 )
 def fct_Postering(
@@ -78,9 +79,9 @@ def fct_Postering(
                 DROP TABLE IF EXISTS #Postering_Facts;
 
                 SELECT
-                    src.ref_ledgertrans_id,
-                    src.clean_code_Postering,
                     COALESCE(post_map.dw_ek_Postering, -1) AS dw_ek_Postering,
+                    src.ref_ledgertrans_id AS bk_ref_ledgertrans_id,
+                    src.clean_code_Postering,
 
                     COALESCE(kred_map.dw_ek_Kreditor, -1) AS dw_ek_Kreditor,
                     COALESCE(konto_map.dw_ek_Kontoplan, -1) AS dw_ek_Kontoplan,
@@ -141,7 +142,20 @@ def fct_Postering(
                 )
 
                 cursor.execute(
-                    "SELECT COUNT(*) AS total, COUNT(DISTINCT ref_ledgertrans_id) AS distinct_ids "
+                    """
+                IF EXISTS (
+                    SELECT 1
+                    FROM #Postering_Facts
+                    WHERE dw_ek_Postering = -1 OR dw_ek_Postering IS NULL
+                )
+                    THROW 50002,
+                        'fct_Postering: unresolved dw_ek_Postering (-1 or NULL) after map join',
+                        1;
+                """
+                )
+
+                cursor.execute(
+                    "SELECT COUNT(*) AS total, COUNT(DISTINCT dw_ek_Postering) AS distinct_ids "
                     "FROM #Postering_Facts"
                 )
                 total_rows, distinct_ids = cursor.fetchone()
@@ -150,7 +164,7 @@ def fct_Postering(
                     message = (
                         "Duplicate grain violation in fct_Postering: "
                         f"{duplicate_source_rows} duplicate source rows in #Postering_Facts. "
-                        "Expected one row per ref_ledgertrans_id."
+                        "Expected one row per dw_ek_Postering."
                     )
                     context.log.error(message)
                     raise ValueError(message)
@@ -158,18 +172,18 @@ def fct_Postering(
                 cursor.execute(
                     """
                 CREATE UNIQUE CLUSTERED INDEX IX_tmp_Postering_Facts
-                ON #Postering_Facts (ref_ledgertrans_id)
+                ON #Postering_Facts (dw_ek_Postering)
                 """
                 )
 
-                merge_sql = """
+                merge_sql = f"""
                 MERGE [fct].[Postering] AS tgt
                 USING #Postering_Facts AS src
-                ON tgt.ref_ledgertrans_id = src.ref_ledgertrans_id
+                ON tgt.dw_ek_Postering = src.dw_ek_Postering
 
                 WHEN MATCHED AND EXISTS (
                     SELECT
-                        src.dw_ek_Postering, src.clean_code_Postering,
+                        src.bk_ref_ledgertrans_id, src.clean_code_Postering,
                         src.dw_ek_Kreditor, src.dw_ek_Kontoplan,
                         src.dw_ek_Okosted, src.dw_ek_Finanskladdelinje,
                         src.dw_ek_Dato_godkendelse, src.dato_tid_godkendelse,
@@ -186,7 +200,7 @@ def fct_Postering(
                         src.posteringsbeloeb, src.faktura_nr, src.dw_haendelsestidspunkt
                     EXCEPT
                     SELECT
-                        tgt.dw_ek_Postering, tgt.clean_code_Postering,
+                        tgt.bk_ref_ledgertrans_id, tgt.clean_code_Postering,
                         tgt.dw_ek_Kreditor, tgt.dw_ek_Kontoplan,
                         tgt.dw_ek_Okosted, tgt.dw_ek_Finanskladdelinje,
                         tgt.dw_ek_Dato_godkendelse, tgt.dato_tid_godkendelse,
@@ -203,7 +217,7 @@ def fct_Postering(
                         tgt.posteringsbeloeb, tgt.faktura_nr, tgt.dw_haendelsestidspunkt
                 ) THEN
                     UPDATE SET
-                        tgt.dw_ek_Postering = src.dw_ek_Postering,
+                        tgt.bk_ref_ledgertrans_id = src.bk_ref_ledgertrans_id,
                         tgt.clean_code_Postering = src.clean_code_Postering,
                         tgt.dw_ek_Kreditor = src.dw_ek_Kreditor,
                         tgt.dw_ek_Kontoplan = src.dw_ek_Kontoplan,
@@ -234,11 +248,11 @@ def fct_Postering(
                         tgt.posteringsbeloeb = src.posteringsbeloeb,
                         tgt.faktura_nr = src.faktura_nr,
                         tgt.dw_haendelsestidspunkt = src.dw_haendelsestidspunkt,
-                        tgt.dw_timestamp_update = CAST(SYSDATETIME() AS datetime2(0))
+                        tgt.dw_timestamp_update = {WRITE_TIMESTAMP_UTC}
 
                 WHEN NOT MATCHED BY TARGET THEN
                     INSERT (
-                        ref_ledgertrans_id, dw_ek_Postering, clean_code_Postering,
+                        dw_ek_Postering, bk_ref_ledgertrans_id, clean_code_Postering,
                         dw_ek_Kreditor, dw_ek_Kontoplan, dw_ek_Faktura, dw_ek_Okosted,
                         dw_ek_Finanskladdelinje,
                         dw_ek_Dato_godkendelse, dato_tid_godkendelse,
@@ -255,7 +269,7 @@ def fct_Postering(
                         dw_timestamp_insert, dw_timestamp_update
                     )
                     VALUES (
-                        src.ref_ledgertrans_id, src.dw_ek_Postering, src.clean_code_Postering,
+                        src.dw_ek_Postering, src.bk_ref_ledgertrans_id, src.clean_code_Postering,
                         src.dw_ek_Kreditor, src.dw_ek_Kontoplan, src.dw_ek_Faktura, src.dw_ek_Okosted,
                         src.dw_ek_Finanskladdelinje,
                         src.dw_ek_Dato_godkendelse, src.dato_tid_godkendelse,
@@ -269,13 +283,13 @@ def fct_Postering(
                         src.dw_ek_Dato_post_oprettet, src.dato_tid_post_oprettet,
                         src.transaktionsbeloeb_valuta, src.transaktionsbeloeb, src.udlignet_beloeb_valuta, src.udlignet_beloeb,
                         src.posteringsbeloeb, src.faktura_nr, src.dw_haendelsestidspunkt,
-                        CAST(SYSDATETIME() AS datetime2(0)), CAST(SYSDATETIME() AS datetime2(0))
+                        {WRITE_TIMESTAMP_UTC}, {WRITE_TIMESTAMP_UTC}
                     );
                 """
 
-                insert_sql = """
+                insert_sql = f"""
                 INSERT INTO [fct].[Postering] WITH (TABLOCK) (
-                    ref_ledgertrans_id, dw_ek_Postering, clean_code_Postering,
+                    dw_ek_Postering, bk_ref_ledgertrans_id, clean_code_Postering,
                     dw_ek_Kreditor, dw_ek_Kontoplan, dw_ek_Faktura, dw_ek_Okosted,
                     dw_ek_Finanskladdelinje,
                     dw_ek_Dato_godkendelse, dato_tid_godkendelse,
@@ -292,7 +306,7 @@ def fct_Postering(
                     dw_timestamp_insert, dw_timestamp_update
                 )
                 SELECT
-                    src.ref_ledgertrans_id, src.dw_ek_Postering, src.clean_code_Postering,
+                    src.dw_ek_Postering, src.bk_ref_ledgertrans_id, src.clean_code_Postering,
                     src.dw_ek_Kreditor, src.dw_ek_Kontoplan, src.dw_ek_Faktura, src.dw_ek_Okosted,
                     src.dw_ek_Finanskladdelinje,
                     src.dw_ek_Dato_godkendelse, src.dato_tid_godkendelse,
@@ -306,7 +320,7 @@ def fct_Postering(
                     src.dw_ek_Dato_post_oprettet, src.dato_tid_post_oprettet,
                     src.transaktionsbeloeb_valuta, src.transaktionsbeloeb, src.udlignet_beloeb_valuta, src.udlignet_beloeb,
                     src.posteringsbeloeb, src.faktura_nr, src.dw_haendelsestidspunkt,
-                    CAST(SYSDATETIME() AS datetime2(0)), CAST(SYSDATETIME() AS datetime2(0))
+                    {WRITE_TIMESTAMP_UTC}, {WRITE_TIMESTAMP_UTC}
                 FROM #Postering_Facts src;
                 """
 
@@ -330,7 +344,6 @@ def fct_Postering(
                     """
                 SELECT
                     COUNT(*) AS total_facts,
-                    SUM(CASE WHEN dw_ek_Postering = -1 THEN 1 ELSE 0 END) AS missing_postering_fk,
                     SUM(CASE WHEN dw_ek_Kreditor = -1 THEN 1 ELSE 0 END) AS missing_kreditor_fk,
                     SUM(CASE WHEN dw_ek_Kontoplan = -1 THEN 1 ELSE 0 END) AS missing_kontoplan_fk,
                     SUM(CASE WHEN dw_ek_Faktura = -1 THEN 1 ELSE 0 END) AS missing_faktura_fk,
@@ -342,10 +355,10 @@ def fct_Postering(
                 diag = cursor.fetchone()
 
                 context.log.info(
-                    f"FK Matching: Total={diag[0]}, Missing Postering={diag[1]}, "
-                    f"Missing Kreditor={diag[2]}, Missing Kontoplan={diag[3]}, "
-                    f"Missing Faktura={diag[4]}, Missing Okosted={diag[5]}, "
-                    f"Missing Finanskladdelinje={diag[6]}"
+                    f"FK Matching: Total={diag[0]}, "
+                    f"Missing Kreditor={diag[1]}, Missing Kontoplan={diag[2]}, "
+                    f"Missing Faktura={diag[3]}, Missing Okosted={diag[4]}, "
+                    f"Missing Finanskladdelinje={diag[5]}"
                 )
 
                 cursor.execute("DROP TABLE IF EXISTS #Postering_Facts")
@@ -370,7 +383,7 @@ def fct_Postering(
         metadata={
             "rows_affected": rows_affected,
             "table": "fct.Postering",
-            "grain": "ref_ledgertrans_id",
+            "grain": "dw_ek_Postering",
             "staging_source": "stg.fct_Postering_sydax (Layer 1)",
             "dw_ek_lookups": "Postering, Kreditor, Kontoplan, Faktura, Okosted, Finanskladdelinje",
             "duplicate_source_rows": duplicate_source_rows,

@@ -314,8 +314,8 @@ BEGIN
     CREATE TABLE [map].[Ordre](
         [dw_ek_Ordre] INT IDENTITY(1,1) NOT NULL,
         [clean_code_Ordre] NVARCHAR(100) NOT NULL,
-        [dw_timestamp_insert] DATETIME2 NOT NULL CONSTRAINT [DF_Ordre_dw_timestamp_insert] DEFAULT SYSDATETIME(),
-        [dw_timestamp_update] DATETIME2 NOT NULL CONSTRAINT [DF_Ordre_dw_timestamp_update] DEFAULT SYSDATETIME(),
+        [dw_timestamp_insert] DATETIME2 NOT NULL CONSTRAINT [DF_Ordre_dw_timestamp_insert] DEFAULT SYSUTCDATETIME(),
+        [dw_timestamp_update] DATETIME2 NOT NULL CONSTRAINT [DF_Ordre_dw_timestamp_update] DEFAULT SYSUTCDATETIME(),
         CONSTRAINT [PK_Map_Ordre] PRIMARY KEY CLUSTERED ([clean_code_Ordre] ASC)
     ) ON [PRIMARY];
 END
@@ -328,6 +328,83 @@ BEGIN
     EXEC('
         CREATE UNIQUE NONCLUSTERED INDEX [IX_Map_Ordre_DW_EK] ON [map].[Ordre]
         ([dw_ek_Ordre] ASC) INCLUDE ([clean_code_Ordre]) ON [PRIMARY]
+    ');
+END
+GO
+
+-- map.Ordrelinje
+-- CleanCode -> DW_EK for the ILS order lines (dbo.ordvare). dw_ek_Ordrelinje is
+-- the PK of fct.Ordrelinje (no dim.Ordrelinje).
+IF NOT EXISTS (SELECT * FROM sys.objects WHERE object_id = OBJECT_ID(N'[map].[Ordrelinje]') AND type = 'U')
+BEGIN
+    CREATE TABLE [map].[Ordrelinje](
+        [dw_ek_Ordrelinje] INT IDENTITY(1,1) NOT NULL,
+        [clean_code_Ordrelinje] NVARCHAR(150) NOT NULL,
+        [dw_timestamp_insert] DATETIME2 NOT NULL CONSTRAINT [DF_Ordrelinje_dw_timestamp_insert] DEFAULT SYSUTCDATETIME(),
+        [dw_timestamp_update] DATETIME2 NOT NULL CONSTRAINT [DF_Ordrelinje_dw_timestamp_update] DEFAULT SYSUTCDATETIME(),
+        CONSTRAINT [PK_Map_Ordrelinje] PRIMARY KEY CLUSTERED ([clean_code_Ordrelinje] ASC)
+    ) ON [PRIMARY];
+END
+GO
+
+-- Serves the dw_ek_Ordrelinje -> clean_code_Ordrelinje direction.
+IF NOT EXISTS (SELECT 1 FROM sys.indexes WHERE object_id = OBJECT_ID(N'[map].[Ordrelinje]') AND name = 'IX_Map_Ordrelinje_DW_EK')
+   AND EXISTS (SELECT 1 FROM sys.objects WHERE object_id = OBJECT_ID(N'[map].[Ordrelinje]') AND type = 'U')
+BEGIN
+    EXEC('
+        CREATE UNIQUE NONCLUSTERED INDEX [IX_Map_Ordrelinje_DW_EK] ON [map].[Ordrelinje]
+        ([dw_ek_Ordrelinje] ASC) INCLUDE ([clean_code_Ordrelinje]) ON [PRIMARY]
+    ');
+END
+GO
+
+-- map.Indkoeb
+-- CleanCode -> DW_EK for the posted ILS invoice lines (dbo.indkob), INDKOB_{prrowid}.
+IF NOT EXISTS (SELECT * FROM sys.objects WHERE object_id = OBJECT_ID(N'[map].[Indkoeb]') AND type = 'U')
+BEGIN
+    CREATE TABLE [map].[Indkoeb](
+        [dw_ek_Indkoeb] INT IDENTITY(1,1) NOT NULL,
+        [clean_code_Indkoeb] NVARCHAR(100) NOT NULL,
+        [dw_timestamp_insert] DATETIME2 NOT NULL CONSTRAINT [DF_Indkoeb_dw_timestamp_insert] DEFAULT SYSUTCDATETIME(),
+        [dw_timestamp_update] DATETIME2 NOT NULL CONSTRAINT [DF_Indkoeb_dw_timestamp_update] DEFAULT SYSUTCDATETIME(),
+        CONSTRAINT [PK_Map_Indkoeb] PRIMARY KEY CLUSTERED ([clean_code_Indkoeb] ASC)
+    ) ON [PRIMARY];
+END
+GO
+
+-- Serves the dw_ek_Indkoeb -> clean_code_Indkoeb direction.
+IF NOT EXISTS (SELECT 1 FROM sys.indexes WHERE object_id = OBJECT_ID(N'[map].[Indkoeb]') AND name = 'IX_Map_Indkoeb_DW_EK')
+   AND EXISTS (SELECT 1 FROM sys.objects WHERE object_id = OBJECT_ID(N'[map].[Indkoeb]') AND type = 'U')
+BEGIN
+    EXEC('
+        CREATE UNIQUE NONCLUSTERED INDEX [IX_Map_Indkoeb_DW_EK] ON [map].[Indkoeb]
+        ([dw_ek_Indkoeb] ASC) INCLUDE ([clean_code_Indkoeb]) ON [PRIMARY]
+    ');
+END
+GO
+
+-- map.Varemodtagelse
+-- CleanCode -> DW_EK for the ILS goods-receipt lines (dbo.ordvlev), ORDVLEV_{prrowid}.
+-- dw_ek_Varemodtagelse is the shared PK of dim.Varemodtagelse and fct.Varemodtagelse.
+IF NOT EXISTS (SELECT * FROM sys.objects WHERE object_id = OBJECT_ID(N'[map].[Varemodtagelse]') AND type = 'U')
+BEGIN
+    CREATE TABLE [map].[Varemodtagelse](
+        [dw_ek_Varemodtagelse] INT IDENTITY(1,1) NOT NULL,
+        [clean_code_Varemodtagelse] NVARCHAR(100) NOT NULL,
+        [dw_timestamp_insert] DATETIME2 NOT NULL CONSTRAINT [DF_Varemodtagelse_dw_timestamp_insert] DEFAULT SYSUTCDATETIME(),
+        [dw_timestamp_update] DATETIME2 NOT NULL CONSTRAINT [DF_Varemodtagelse_dw_timestamp_update] DEFAULT SYSUTCDATETIME(),
+        CONSTRAINT [PK_Map_Varemodtagelse] PRIMARY KEY CLUSTERED ([clean_code_Varemodtagelse] ASC)
+    ) ON [PRIMARY];
+END
+GO
+
+-- Serves the dw_ek_Varemodtagelse -> clean_code_Varemodtagelse direction.
+IF NOT EXISTS (SELECT 1 FROM sys.indexes WHERE object_id = OBJECT_ID(N'[map].[Varemodtagelse]') AND name = 'IX_Map_Varemodtagelse_DW_EK')
+   AND EXISTS (SELECT 1 FROM sys.objects WHERE object_id = OBJECT_ID(N'[map].[Varemodtagelse]') AND type = 'U')
+BEGIN
+    EXEC('
+        CREATE UNIQUE NONCLUSTERED INDEX [IX_Map_Varemodtagelse_DW_EK] ON [map].[Varemodtagelse]
+        ([dw_ek_Varemodtagelse] ASC) INCLUDE ([clean_code_Varemodtagelse]) ON [PRIMARY]
     ');
 END
 GO
@@ -484,29 +561,29 @@ BEGIN
 END
 GO
 
--- map.ean
--- CleanCode -> DW_EK resolution for ean dimension
--- Flat structure (no hierarchy) - maps ean codes from MySupply invoice data
+-- map.EAN
+-- CleanCode -> DW_EK resolution for EAN dimension
+-- Flat structure (no hierarchy) - maps EAN codes from MySupply invoice data
 IF NOT EXISTS (
     SELECT * FROM sys.objects
-    WHERE object_id = OBJECT_ID(N'[map].[ean]') AND type = 'U'
+    WHERE object_id = OBJECT_ID(N'[map].[EAN]') AND type = 'U'
 )
 BEGIN
-    CREATE TABLE [map].[ean](
+    CREATE TABLE [map].[EAN](
         [dw_ek_EAN] [int] IDENTITY(1,1) NOT NULL,
         [clean_code_EAN] [nvarchar](50) UNIQUE NOT NULL,
-        [dw_timestamp_insert] [datetime2](7) NOT NULL CONSTRAINT [DF_ean_dw_timestamp_insert] DEFAULT GETUTCDATE(),
-        [dw_timestamp_update] [datetime2](7) NOT NULL CONSTRAINT [DF_ean_dw_timestamp_update] DEFAULT GETUTCDATE(),
-        CONSTRAINT [PK_Map_ean] PRIMARY KEY CLUSTERED
+        [dw_timestamp_insert] [datetime2](7) NOT NULL CONSTRAINT [DF_EAN_dw_timestamp_insert] DEFAULT GETUTCDATE(),
+        [dw_timestamp_update] [datetime2](7) NOT NULL CONSTRAINT [DF_EAN_dw_timestamp_update] DEFAULT GETUTCDATE(),
+        CONSTRAINT [PK_Map_EAN] PRIMARY KEY CLUSTERED
             ([dw_ek_EAN] ASC)
     ) ON [PRIMARY];
 END
 GO
 
-IF NOT EXISTS (SELECT 1 FROM sys.indexes WHERE object_id = OBJECT_ID(N'[map].[ean]') AND name = 'IX_map_ean_clean_code')
-   AND EXISTS (SELECT 1 FROM sys.objects WHERE object_id = OBJECT_ID(N'[map].[ean]') AND type = 'U')
+IF NOT EXISTS (SELECT 1 FROM sys.indexes WHERE object_id = OBJECT_ID(N'[map].[EAN]') AND name = 'IX_map_EAN_clean_code')
+   AND EXISTS (SELECT 1 FROM sys.objects WHERE object_id = OBJECT_ID(N'[map].[EAN]') AND type = 'U')
 BEGIN
-    CREATE INDEX IX_map_ean_clean_code ON [map].[ean]([clean_code_EAN]);
+    CREATE INDEX IX_map_EAN_clean_code ON [map].[EAN]([clean_code_EAN]);
 END
 GO
 

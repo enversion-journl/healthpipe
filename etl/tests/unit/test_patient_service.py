@@ -11,7 +11,9 @@ from unittest.mock import MagicMock
 
 import dagster as dg
 import pytest
+from core.fhir.direct_upsert import UpsertResult
 from DSA.FHIR.Patient import patient_service as modul
+from DSA.FHIR.Patient.patient_builder import MunicipalityPeriod
 from DSA.FHIR.Patient.patient_contributions import (
     USE_OLD,
     USE_SECONDARY,
@@ -23,6 +25,7 @@ from DSA.FHIR.Patient.patient_contributions import (
 from DSA.FHIR.Patient.patient_identity import IdentityResolution, Person
 from DSA.FHIR.Patient.patient_ownership import SOURCE_CPR, SOURCE_HAIBA, SOURCE_IFDB
 from DSA.FHIR.utils.field_ownership import NotOwner
+from DSA.FHIR.utils.sql_on_fhir.period_keys import PERIOD_START_SENTINEL
 from fhir.resources.R4B.identifier import Identifier
 from utils.fhir.identifier_systems import (
     SOURCE_PATIENT_BUILDER,
@@ -41,6 +44,16 @@ _stub_sources_on_resources = modul.stub_sources_on_resources
 def _ingen_stub_kilder(monkeypatch):
     """The fake FHIR databases have no connection; the stub sources are given per test."""
     monkeypatch.setattr(modul, "stub_sources_on_resources", lambda fhir_database, persons: {})
+
+
+@pytest.fixture(autouse=True)
+def gemte_perioder(monkeypatch):
+    """The staging table has no connection either; what the write point stores is captured."""
+    gemt: list = []
+    monkeypatch.setattr(
+        modul, "store_protected_periods", lambda mssql, written: gemt.extend(written) or 0
+    )
+    return gemt
 
 
 PNR_A = "0000000001"
@@ -78,7 +91,12 @@ class _FalskFhir:
             if not r.id:
                 r.id = f"ny-{n}"
         self.skrevet.extend(resources)
-        return len(resources) - self._fejl, self._fejl, ["x"] * self._fejl
+        return UpsertResult(
+            len(resources) - self._fejl,
+            self._fejl,
+            ["x"] * self._fejl,
+            written_ids=frozenset(r.id for r in resources),
+        )
 
 
 class _IntetRegister:
@@ -195,6 +213,60 @@ def test_missing_epj_patient_is_built_with_all_its_ids_and_builder_provenance(mo
     assert res.by_cpr == {PNR_A: "ny-0"}
 
 
+def test_written_persons_municipality_periods_are_stored_after_the_write(
+    monkeypatch, gemte_perioder
+):
+    beskyttet = {
+        **_row("P1", PNR_A),
+        "address_protection": "1",
+        "address_street": "Testvej 1",
+        "address_municipality": "461",
+    }
+    personer = [
+        Person(key=PNR_A, cprs=(PNR_A,), epj_ids=("P1",), rows=(beskyttet,), fhir_id=None),
+        Person(key=PNR_B, cprs=(PNR_B,), epj_ids=("P2",), rows=(_row("P2", PNR_B),), fhir_id=None),
+    ]
+    _opsaet(monkeypatch, personer)
+    fhir = _FalskFhir()
+
+    modul.write_rows(MagicMock(), object(), fhir, [beskyttet], source_name="test")
+
+    assert [(s.id, "0461" in s.json()) for s in fhir.skrevet] == [("ny-0", False), ("ny-1", False)]
+    assert gemte_perioder == [
+        ("ny-0", (MunicipalityPeriod(PERIOD_START_SENTINEL, "0461"),)),
+        ("ny-1", None),
+    ]
+    with pytest.raises(ValueError, match="without its municipality periods"):
+        modul.write_patients(MagicMock(), fhir, fhir.skrevet[:1], source_name="test")
+
+
+def test_only_the_written_resources_periods_are_stored(monkeypatch, gemte_perioder):
+    """A create-only resource that matched another writer's person at write time is skipped."""
+    monkeypatch.setattr(modul, "prepare_resources_for_upsert", lambda **kw: kw["resources"])
+
+    class MatchedOnWrite:
+        mark_stale = MagicMock()
+        safe_clear_identifier_caches_for_resources = MagicMock()
+
+        def batch_upsert_resources(self, resources, resource_type, **_):
+            resources[0].id = "existing"
+            resources[1].id = "created"
+            return UpsertResult(1, 0, [], skipped=1, written_ids=frozenset({"created"}))
+
+    periods = (MunicipalityPeriod(PERIOD_START_SENTINEL, "0461"),)
+    modul.write_patients(
+        MagicMock(),
+        MatchedOnWrite(),
+        [MagicMock(id=None), MagicMock(id=None)],
+        source_name="test",
+        create_only=[True, True],
+        mssql=object(),
+        protected_periods=[periods, periods],
+    )
+
+    assert gemte_perioder == [("created", periods)]
+
+
 def test_existing_person_is_untouched_but_gets_its_id_back(monkeypatch):
     person = Person(
         key=PNR_A,
@@ -296,7 +368,7 @@ def test_known_id_from_the_resolution_is_set_on_the_resource_before_writing(monk
     person = Person(
         key=PNR_A, cprs=(PNR_A,), epj_ids=("P1",), rows=(_row("P1", PNR_A),), fhir_id="f-9"
     )
-    patient = modul.build_person(person, MagicMock())
+    patient = modul.build_person(person, MagicMock()).patient
     assert patient.id == "f-9"
 
 
@@ -319,7 +391,7 @@ def test_epj_alone_without_duplicates_gives_exactly_the_transforms_resource(monk
 
     row = _row("P1", PNR_A)
     person = Person(key=PNR_A, cprs=(PNR_A,), epj_ids=("P1",), rows=(row,), fhir_id=None)
-    bygget = modul.build_person(person, MagicMock())
+    bygget = modul.build_person(person, MagicMock()).patient
     direkte = _transform_patient_rows_to_fhir([row], MagicMock())[0]
     uden_meta = bygget.__class__(**{**bygget.dict(exclude_none=True), "meta": None})
     assert uden_meta.json(exclude_none=True) == direkte.json(exclude_none=True)
@@ -400,8 +472,6 @@ def test_create_only_must_match_in_count():
 
 
 def test_stub_policy_reaches_transaction_and_skipped_write_is_counted_correctly(monkeypatch):
-    from core.fhir.direct_upsert import UpsertResult
-
     _opsaet(monkeypatch, [], unknown_cprs=[PNR_B])
 
     class RacedDatabase:
@@ -412,7 +482,7 @@ def test_stub_policy_reaches_transaction_and_skipped_write_is_counted_correctly(
             assert resource_type == "Patient" and identity_safe is True
             assert create_only == [True]
             resources[0].id = "created-after-preflight"
-            return UpsertResult(0, 0, [], skipped=1)
+            return UpsertResult(0, 0, [], skipped=1, written_ids=frozenset())
 
     result = modul.ensure_patients(
         MagicMock(), object(), RacedDatabase(), cprs=[PNR_B], stub_source=SOURCE_HAIBA

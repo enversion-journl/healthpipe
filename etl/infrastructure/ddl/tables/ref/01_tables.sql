@@ -5,24 +5,27 @@
 -- root for the full AGPL-3.0 license text.
 
 -- ============================================================================
--- Reference Tables: ref.PatientToBorger, ref.Patient_Address_To_Borger
+-- Reference tables: staging only
 --
 -- The `ref` schema bridges between FHIR-native string IDs (patient_id) and
 -- the INT surrogate keys used by dim.Borger and downstream fact tables.
 --
---   * ref.PatientToBorger        — entity-mapping (dw_ek_Borger ↔ patient_id)
---   * ref.Patient_Address_To_Borger — version-mapping (dw_sk_Borger ↔ address period),
---                                  with non-overlapping dw_valid_from/dw_valid_to
---                                  derived from LEAD(address_period_start).
---   * ref.FakturaToPostering   — fct.Faktura ↔ fct.Postering bridge.
---   * ref.Organisation           — entity-mapping (dw_ek_Organisation ↔
---                                  organization_id), replaces map.Organisation.
---   * ref.RekvirentUndtagelse    — ILS rekvUndtagne exclusion list for reelt
---                                  forbrug (rå CleanCode PK).
---   * ref.ILSAendringslog        — ILS dbo.changelog as-is (one row per
---                                  change event, raw key without FK).
+--   * ref.PatientToBorger            — entity-mapping (dw_ek_Borger ↔ patient_id)
+--   * ref.Patient_Address_To_Borger  — version-mapping (dw_sk_Borger ↔ address
+--                                      period), with non-overlapping dw_valid_from/
+--                                      dw_valid_to derived from LEAD(address_period_start).
+--   * ref.FakturaToPostering         — fct.Faktura ↔ fct.Postering bridge.
+--   * ref.KMDFakturalinjeUNSPSCMatch — KMD → MySupply UNSPSC match keys.
+--   * ref.FakturalinjeMatchKeys      — match keys per fakturalinje.
+--   * ref.Organisation               — entity-mapping (dw_ek_Organisation ↔
+--                                      organization_id), replaces map.Organisation.
+--   * ref.PatientIdentity            — which identities belong to the same citizen.
+--   * ref.BeskyttetPatientKommune    — municipality per address period for a
+--                                      citizen with name and address protection.
 --
--- See data_lineage/dim/dim_borger.yml notes for the full architecture.
+-- dso_infra_ref does not load this file; the ref tables DSO serves are in
+-- 02_staging_and_dso.sql. See data_lineage/dim/dim_borger.yml notes for the
+-- full architecture.
 -- ============================================================================
 
 -- ============================================================================
@@ -83,6 +86,10 @@ GO
 -- IFDB-only patients (no recorded address.period.start) get a row with
 -- address_period_start = '1900-01-01' as a default; this row is replaced
 -- by real periods when Datafordeleren delivers historik.
+--
+-- A citizen with name and address protection who has rows in
+-- ref.BeskyttetPatientKommune gets one row per change of populationsansvar from
+-- them instead, and the row carries that populationsansvar.
 -- ============================================================================
 IF NOT EXISTS (SELECT * FROM sys.objects WHERE object_id = OBJECT_ID(N'[ref].[Patient_Address_To_Borger]') AND type = 'U')
 BEGIN
@@ -98,6 +105,8 @@ BEGIN
         [dw_valid_to] DATETIME2(0) NOT NULL,
         [dw_is_current] BIT NOT NULL CONSTRAINT [DF_Patient_Address_To_Borger_dw_is_current] DEFAULT 1,
         [dw_is_deleted] BIT NOT NULL CONSTRAINT [DF_Patient_Address_To_Borger_dw_is_deleted] DEFAULT 0,
+        -- Set only on the versions of a protected citizen, which carry no municipality.
+        [populationsansvar] NVARCHAR(50) NULL,
         [dw_timestamp_insert] DATETIME2(0) NOT NULL CONSTRAINT [DF_Patient_Address_To_Borger_dw_timestamp_insert] DEFAULT CAST(SYSUTCDATETIME() AS datetime2(0)),
         [dw_timestamp_update] DATETIME2(0) NOT NULL CONSTRAINT [DF_Patient_Address_To_Borger_dw_timestamp_update] DEFAULT CAST(SYSUTCDATETIME() AS datetime2(0)),
         CONSTRAINT [PK_Ref_Patient_Address_To_Borger] PRIMARY KEY CLUSTERED ([dw_sk_Borger], [patient_id]),
@@ -435,58 +444,6 @@ END
 GO
 
 -- ============================================================================
--- ref.RekvirentUndtagelse — ILS exclusion list for "reelt forbrug"
---
--- Source: arc.ils_rekvundtagne LEFT JOIN arc.ils_rekv (navn) + map.Rekvirent
--- (dw_ek when present). Orphans stay on the list with dw_ek_Rekvirent NULL.
---
--- PK is clean_code_Rekvirent (SGH_{sgh}_RNR_{rnr} with a raw rnr), matching
--- stg_dim_Rekvirent / DSA/SQL/common/ils_clean_code_shared — never padded,
--- never RIGHT(...,4)-truncated.
--- ============================================================================
-IF NOT EXISTS (
-    SELECT * FROM sys.objects
-    WHERE object_id = OBJECT_ID(N'[ref].[RekvirentUndtagelse]') AND type = 'U'
-)
-BEGIN
-    CREATE TABLE [ref].[RekvirentUndtagelse] (
-        [clean_code_Rekvirent] VARCHAR(100)  NOT NULL,
-        [sgh]                  VARCHAR(8)    NOT NULL,
-        [rnr]                  VARCHAR(16)   NOT NULL,
-        [navn]                 VARCHAR(80)   NULL,
-        [navn_manuelt]         VARCHAR(80)   NULL,
-        [dw_ek_Rekvirent]      INT           NULL,
-        [dw_timestamp_insert]  DATETIME2(0)  NOT NULL
-            CONSTRAINT [DF_RekvirentUndtagelse_dw_timestamp_insert]
-            DEFAULT CAST(SYSUTCDATETIME() AS datetime2(0)),
-        [dw_timestamp_update]  DATETIME2(0)  NOT NULL
-            CONSTRAINT [DF_RekvirentUndtagelse_dw_timestamp_update]
-            DEFAULT CAST(SYSUTCDATETIME() AS datetime2(0)),
-        CONSTRAINT [PK_Ref_RekvirentUndtagelse]
-            PRIMARY KEY CLUSTERED ([clean_code_Rekvirent] ASC),
-        CONSTRAINT [UQ_Ref_RekvirentUndtagelse_SghRnr]
-            UNIQUE ([sgh], [rnr])
-    ) ON [PRIMARY];
-END
-GO
-
-IF NOT EXISTS (
-    SELECT 1 FROM sys.indexes
-    WHERE object_id = OBJECT_ID(N'[ref].[RekvirentUndtagelse]')
-      AND name = 'IX_Ref_RekvirentUndtagelse_DW_EK'
-)
-   AND EXISTS (
-    SELECT 1 FROM sys.objects
-    WHERE object_id = OBJECT_ID(N'[ref].[RekvirentUndtagelse]') AND type = 'U'
-)
-BEGIN
-    CREATE NONCLUSTERED INDEX [IX_Ref_RekvirentUndtagelse_DW_EK]
-        ON [ref].[RekvirentUndtagelse] ([dw_ek_Rekvirent] ASC)
-        WHERE [dw_ek_Rekvirent] IS NOT NULL;
-END
-GO
-
--- ============================================================================
 -- ref.PatientIdentity — which identities belong to the same citizen
 --
 -- One row per identity (a CPR or an EPJ patient id) and the person it belongs
@@ -521,98 +478,25 @@ END
 GO
 
 -- ============================================================================
--- ref.KommuneToPopulationsansvar — the hospital with population responsibility
--- per municipality
+-- ref.BeskyttetPatientKommune — municipality per address period, protected only
 --
--- A hospital is responsible for the citizens living in the municipalities that
--- belong to it. kommunekode is the four-digit municipality code. The rows are a
--- full snapshot of the mapping in ref_KommuneToPopulationsansvar; dim_Borger
--- joins the citizen's current municipality to this table.
+-- One row per address period of a citizen with name and address protection,
+-- with the period's municipality code. The Patient write point fills it from
+-- the addresses the Patient builder replaces with the standard text, so the
+-- municipality is on neither the FHIR server nor fhir.*. A written citizen
+-- without protection has no rows. ref_patient_address_borger reads it to give
+-- a protected citizen one version per change of populationsansvar.
+-- Staging only; never synced.
 -- ============================================================================
-
-IF NOT EXISTS (
-    SELECT * FROM sys.objects
-    WHERE object_id = OBJECT_ID(N'[ref].[KommuneToPopulationsansvar]') AND type = 'U'
-)
+IF NOT EXISTS (SELECT * FROM sys.objects WHERE object_id = OBJECT_ID(N'[ref].[BeskyttetPatientKommune]') AND type = 'U')
 BEGIN
-    CREATE TABLE [ref].[KommuneToPopulationsansvar] (
-        [kommunekode]          VARCHAR(4)    NOT NULL,
-        [populationsansvar]    NVARCHAR(50)  NOT NULL,
-        [dw_timestamp_insert]  DATETIME2(0)  NOT NULL CONSTRAINT [DF_KommuneToPopulationsansvar_dw_timestamp_insert] DEFAULT CAST(SYSUTCDATETIME() AS datetime2(0)),
-        [dw_timestamp_update]  DATETIME2(0)  NOT NULL CONSTRAINT [DF_KommuneToPopulationsansvar_dw_timestamp_update] DEFAULT CAST(SYSUTCDATETIME() AS datetime2(0)),
-        CONSTRAINT [PK_Ref_KommuneToPopulationsansvar] PRIMARY KEY CLUSTERED ([kommunekode] ASC)
+    CREATE TABLE [ref].[BeskyttetPatientKommune] (
+        [patient_id]           NVARCHAR(255) NOT NULL,
+        [periode_start]        DATETIME2(0)  NOT NULL,
+        [kommunekode]          NVARCHAR(8)   NULL,
+        [dw_timestamp_insert]  DATETIME2(0)  NOT NULL CONSTRAINT [DF_BeskyttetPatientKommune_dw_timestamp_insert] DEFAULT CAST(SYSUTCDATETIME() AS datetime2(0)),
+        [dw_timestamp_update]  DATETIME2(0)  NOT NULL CONSTRAINT [DF_BeskyttetPatientKommune_dw_timestamp_update] DEFAULT CAST(SYSUTCDATETIME() AS datetime2(0)),
+        CONSTRAINT [PK_Ref_BeskyttetPatientKommune] PRIMARY KEY CLUSTERED ([patient_id], [periode_start])
     ) ON [PRIMARY];
-END
-GO
-
--- ============================================================================
--- ref.ILSAendringslog — ILS change log (dbo.changelog) as-is
---
--- Source: arc.ils_changelog. One table for every tabelnavn, not split per
--- tabelnavn, so tables added to the source log flow through on their own.
--- noegle is the raw primaernoegle without FK resolution: its meaning depends
--- on tabelnavn (some combine it with feltnavn/feltlabel). Resolution against
--- dimensions (e.g. vare -> dim.ILSVare) belongs in views on top.
---
--- tidspunkt is the source klok (seconds after midnight) as 'hh:mm:ss'.
--- ============================================================================
-IF NOT EXISTS (
-    SELECT * FROM sys.objects
-    WHERE object_id = OBJECT_ID(N'[ref].[ILSAendringslog]') AND type = 'U'
-)
-BEGIN
-    CREATE TABLE [ref].[ILSAendringslog] (
-        [prrowid]              VARCHAR(36)   NOT NULL,
-        [tabelnavn]            VARCHAR(40)   NULL,
-        [noegle]               VARCHAR(30)   NULL,
-        [feltnavn]             VARCHAR(30)   NULL,
-        [feltlabel]            VARCHAR(60)   NULL,
-        [fra]                  VARCHAR(40)   NULL,
-        [til]                  VARCHAR(30)   NULL,
-        [opret]                BIT           NULL,
-        [ajourfoert_af]        VARCHAR(6)    NULL,
-        [dato]                 DATE          NULL,
-        [tidspunkt]            CHAR(8)       NULL,
-        [dw_timestamp_insert]  DATETIME2(0)  NOT NULL
-            CONSTRAINT [DF_ILSAendringslog_dw_timestamp_insert]
-            DEFAULT CAST(SYSUTCDATETIME() AS datetime2(0)),
-        [dw_timestamp_update]  DATETIME2(0)  NOT NULL
-            CONSTRAINT [DF_ILSAendringslog_dw_timestamp_update]
-            DEFAULT CAST(SYSUTCDATETIME() AS datetime2(0)),
-        CONSTRAINT [PK_Ref_ILSAendringslog]
-            PRIMARY KEY CLUSTERED ([prrowid] ASC)
-    ) ON [PRIMARY];
-END
-GO
-
--- Watermark for the DSO sync (mode='watermark' on dw_timestamp_update).
-IF NOT EXISTS (
-    SELECT 1 FROM sys.indexes
-    WHERE object_id = OBJECT_ID(N'[ref].[ILSAendringslog]')
-      AND name = 'IX_Ref_ILSAendringslog_DW_Timestamp_Update'
-)
-   AND EXISTS (
-    SELECT 1 FROM sys.objects
-    WHERE object_id = OBJECT_ID(N'[ref].[ILSAendringslog]') AND type = 'U'
-)
-BEGIN
-    CREATE NONCLUSTERED INDEX [IX_Ref_ILSAendringslog_DW_Timestamp_Update]
-        ON [ref].[ILSAendringslog] ([dw_timestamp_update] DESC);
-END
-GO
-
--- Point-in-time lookups filter on tabelnavn + noegle (e.g. a vare's basisenhed).
-IF NOT EXISTS (
-    SELECT 1 FROM sys.indexes
-    WHERE object_id = OBJECT_ID(N'[ref].[ILSAendringslog]')
-      AND name = 'IX_Ref_ILSAendringslog_tabelnavn_noegle'
-)
-   AND EXISTS (
-    SELECT 1 FROM sys.objects
-    WHERE object_id = OBJECT_ID(N'[ref].[ILSAendringslog]') AND type = 'U'
-)
-BEGIN
-    CREATE NONCLUSTERED INDEX [IX_Ref_ILSAendringslog_tabelnavn_noegle]
-        ON [ref].[ILSAendringslog] ([tabelnavn] ASC, [noegle] ASC, [dato] ASC, [tidspunkt] ASC);
 END
 GO

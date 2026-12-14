@@ -25,7 +25,7 @@ import sys
 import threading
 from contextlib import contextmanager
 from dataclasses import dataclass, replace
-from datetime import date, datetime
+from datetime import UTC, date, datetime
 from typing import Any
 
 from core.parallel import ParallelPolicy, ParallelStage, run_parallel_stage
@@ -934,7 +934,7 @@ def parallel_stream_extract_and_insert(
     if config.bcp_max_chunk_size is not None and chunk_size > config.bcp_max_chunk_size:
         chunk_size = config.bcp_max_chunk_size
     bcp_limits = build_bcp_truncation_limits(columns_info)
-    load_timestamp = datetime.utcnow().replace(microsecond=0)
+    load_timestamp = datetime.now(UTC).replace(microsecond=0, tzinfo=None)
     select_sqls = [
         build_keyset_select(
             column_names,

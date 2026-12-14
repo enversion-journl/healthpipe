@@ -201,7 +201,9 @@ def test_extract_window_refreshes_connection_every_100_chunks():
 
 
 @pytest.mark.unit
-def test_resource_to_conn_str_builds_string_and_resolves_secret():
+def test_resource_to_conn_str_builds_string_and_resolves_secret(monkeypatch):
+    monkeypatch.delenv("MSSQL_TRUST_SERVER_CERTIFICATE", raising=False)
+
     class _Secret:
         def get_value(self):
             return "s3cret"

@@ -32,11 +32,11 @@ from DSA.FHIR.DocumentReference.document_reference_common import (
     build_metadata_only_content,
     build_recipients_extension,
     build_source_table_meta,
-    fetch_child_rows_for_batch,
     map_document_reference_status,
 )
 from DSA.FHIR.utils.dfm_query import build_fhir_archive_query
 from DSA.FHIR.utils.fhir_checkpoint import advance_fhir_checkpoint
+from DSA.FHIR.utils.ifdb.arc_lookup import chunked_in_fetch_grouped
 from DSA.FHIR.utils.ifdb.fhir_posting import post_resources_direct, prepare_resources_for_upsert
 from DSA.FHIR.utils.ifdb.patient_cpr_fallback import build_patient_cpr_fallback
 from DSA.FHIR.utils.ifdb.posting_config import TAG_CHUNK_SIZE, TAG_MAX_WORKERS
@@ -338,12 +338,13 @@ def fhir_server_documentreference_care_discharge_report_dfm(
                     )
 
                     report_ids = [str(r["OBJECT_ID"]) for r in batch if r.get("OBJECT_ID")]
-                    receivers_by_report = fetch_child_rows_for_batch(
-                        mssql_target_staging,
-                        "arc.ifdb_care_discharge_report_receiver",
-                        "OBJECT_ID",
+                    receivers_by_report = chunked_in_fetch_grouped(
                         report_ids,
-                        _RECEIVER_COLUMNS,
+                        table="arc.ifdb_care_discharge_report_receiver",
+                        columns=_RECEIVER_COLUMNS,
+                        where_column="OBJECT_ID",
+                        mssql=mssql_target_staging,
+                        key_fn=lambda row: str(row["OBJECT_ID"]),
                     )
 
                     documents = _transform_care_discharge_reports_to_fhir(

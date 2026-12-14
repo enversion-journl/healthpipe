@@ -7,14 +7,53 @@
 """Connection construction in core.resources."""
 
 import pytest
-from core.resources import build_mssql_conn_str
+from core.resources import build_ldap_tls, build_mssql_conn_str
 
 
 @pytest.mark.unit
-def test_build_mssql_conn_str_canonical_format():
+@pytest.mark.parametrize(("env_value", "trust"), [(None, "yes"), ("no", "no")])
+def test_build_mssql_conn_str_canonical_format(monkeypatch, env_value, trust):
+    if env_value is None:
+        monkeypatch.delenv("MSSQL_TRUST_SERVER_CERTIFICATE", raising=False)
+    else:
+        monkeypatch.setenv("MSSQL_TRUST_SERVER_CERTIFICATE", env_value)
     assert build_mssql_conn_str("h", 1433, "db", "u", "pw") == (
-        "SERVER=h,1433;DATABASE=db;UID=u;PWD=pw;" "Encrypt=yes;TrustServerCertificate=yes;"
+        "SERVER=h,1433;DATABASE=db;UID=u;PWD=pw;" f"Encrypt=yes;TrustServerCertificate={trust};"
     )
+
+
+@pytest.mark.unit
+def test_build_ldap_tls_validates_only_when_enabled(monkeypatch, tmp_path):
+    import ssl
+
+    ca_file = tmp_path / "ca.pem"
+    ca_file.write_text("")
+    monkeypatch.setenv("LDAP_TLS_CA_FILE", str(ca_file))
+    monkeypatch.delenv("LDAP_TLS_VALIDATE", raising=False)
+    assert build_ldap_tls(use_ssl=False).validate == ssl.CERT_NONE
+
+    monkeypatch.setenv("LDAP_TLS_VALIDATE", "true")
+    tls = build_ldap_tls(use_ssl=True)
+    assert (tls.validate, tls.ca_certs_file) == (ssl.CERT_REQUIRED, str(ca_file))
+    with pytest.raises(ValueError, match="LDAP_USE_SSL"):
+        build_ldap_tls(use_ssl=False)
+
+
+@pytest.mark.unit
+@pytest.mark.parametrize(
+    ("variable", "build"),
+    [
+        (
+            "MSSQL_TRUST_SERVER_CERTIFICATE",
+            lambda: build_mssql_conn_str("h", 1433, "db", "u", "pw"),
+        ),
+        ("LDAP_TLS_VALIDATE", lambda: build_ldap_tls(use_ssl=True)),
+    ],
+)
+def test_tls_settings_reject_unknown_value(monkeypatch, variable, build):
+    monkeypatch.setenv(variable, "nej")
+    with pytest.raises(ValueError, match=variable):
+        build()
 
 
 @pytest.mark.unit

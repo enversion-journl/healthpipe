@@ -15,20 +15,15 @@ Type 1 SCD — overwrite on change. The MERGE has no WHEN NOT MATCHED BY SOURCE
 clause: in delta mode staging holds only the restaged orders, so a delete would
 remove every other order, and the archive does not detect deletes anyway.
 
-dim.ILSBruger is an outrigger: stg_dim_Ordre_ils resolves the creator to a
-clean_code_ILSBruger from the archive, and dw_ek_ILSBruger_oprettet_af is its key
-in map.ILSBruger, -1 when the creator names no ILS user. Initials are reused over
-time and dim.ILSBruger only knows today's holder, so a match on the initials is
-less certain; ilsbruger_match_kilde says which match was used. A delta run
-resolves only the orders it restages, so an order whose user appears in ILS later
-is resolved on its next change or by a full_load.
+The users that created and last updated the order, and the update date, are roles
+of the order event and sit on fct.Ordre, not here.
 """
 
 from core.dfm_config import RunModeConfig
 from core.dfm_manager import DfmManager
 from core.resources import MSSQLResource
 from dagster import AssetExecutionContext, AssetKey, MaterializeResult, asset
-from DSA.SQL.common.dato_dimension import dato_key
+from utils.sql.write_timestamp import WRITE_TIMESTAMP_UTC
 
 # Everything the MERGE writes apart from the key.
 ATTRIBUTE_COLUMNS: tuple[str, ...] = (
@@ -40,15 +35,9 @@ ATTRIBUTE_COLUMNS: tuple[str, ...] = (
     "leverandoernummer",
     "ordredato",
     "ordrestatus",
-    "ordre_oprettet_af",
-    "dw_ek_ILSBruger_oprettet_af",
-    "ilsbruger_match_kilde",
-    "dw_ek_Dato_ajourfoert",
-    "dato_tid_ajourfoert",
-    "ajourfoert_bruger",
 )
 
-RESOLVE_SQL = f"""
+RESOLVE_SQL = """
     DROP TABLE IF EXISTS #Ordre_Resolved;
 
     SELECT
@@ -60,19 +49,11 @@ RESOLVE_SQL = f"""
         s.lager,
         s.leverandoernummer,
         s.ordredato,
-        s.ordrestatus,
-        s.ordre_oprettet_af,
-        COALESCE(mb.dw_ek_ILSBruger, -1) AS dw_ek_ILSBruger_oprettet_af,
-        CASE WHEN mb.dw_ek_ILSBruger IS NOT NULL THEN s.ilsbruger_match_kilde END AS ilsbruger_match_kilde,
-        {dato_key("s.dato_tid_ajourfoert")} AS dw_ek_Dato_ajourfoert,
-        s.dato_tid_ajourfoert,
-        s.ajourfoert_bruger
+        s.ordrestatus
     INTO #Ordre_Resolved
     FROM [stg].[dim_Ordre_ils] s
     INNER JOIN [map].[Ordre] m
-        ON m.clean_code_Ordre = s.clean_code_Ordre
-    LEFT JOIN [map].[ILSBruger] mb
-        ON mb.clean_code_ILSBruger = s.clean_code_ILSBruger_oprettet_af;
+        ON m.clean_code_Ordre = s.clean_code_Ordre;
 
     CREATE UNIQUE CLUSTERED INDEX IX_Ordre_Resolved_EK
     ON #Ordre_Resolved(dw_ek_Ordre);
@@ -102,13 +83,13 @@ def _merge_sql() -> str:
         EXCEPT
         SELECT {tgt_cols}
     ) THEN UPDATE SET
-{update_set}        tgt.dw_timestamp_update = CAST(SYSDATETIME() AS datetime2(0))
+{update_set}        tgt.dw_timestamp_update = {WRITE_TIMESTAMP_UTC}
     WHEN NOT MATCHED THEN INSERT (
         dw_ek_Ordre, {insert_cols},
         dw_timestamp_insert, dw_timestamp_update
     ) VALUES (
         src.dw_ek_Ordre, {src_cols},
-        CAST(SYSDATETIME() AS datetime2(0)), CAST(SYSDATETIME() AS datetime2(0))
+        {WRITE_TIMESTAMP_UTC}, {WRITE_TIMESTAMP_UTC}
     );
 """
 
@@ -123,7 +104,7 @@ def _insert_sql() -> str:
     )
     SELECT
         src.dw_ek_Ordre, {src_cols},
-        CAST(SYSDATETIME() AS datetime2(0)), CAST(SYSDATETIME() AS datetime2(0))
+        {WRITE_TIMESTAMP_UTC}, {WRITE_TIMESTAMP_UTC}
     FROM #Ordre_Resolved src;
 """
 
@@ -132,11 +113,7 @@ MERGE_SQL = _merge_sql()
 INSERT_SQL = _insert_sql()
 
 STATS_SQL = """
-    SELECT
-        COUNT(*),
-        SUM(CASE WHEN ordre_oprettet_af IS NOT NULL AND dw_ek_ILSBruger_oprettet_af = -1
-                 THEN 1 ELSE 0 END),
-        SUM(CASE WHEN ilsbruger_match_kilde = 'initialer' THEN 1 ELSE 0 END)
+    SELECT COUNT(*)
     FROM [dim].[Ordre]
     WHERE dw_ek_Ordre <> -1;
 """
@@ -149,7 +126,6 @@ STATS_SQL = """
         AssetKey(["staging_infra_erp"]),
         AssetKey(["erp", "stg_dim_Ordre_ils"]),
         AssetKey(["map_Ordre"]),
-        AssetKey(["map_ILSBruger"]),
     ],
     tags={
         "domain": "erp",
@@ -171,8 +147,6 @@ def dim_Ordre(
 
     rows_affected = 0
     total = 0
-    opretter_unresolved = 0
-    opretter_via_initialer = 0
 
     try:
         with mssql_target_staging.get_connection() as conn:
@@ -210,18 +184,11 @@ def dim_Ordre(
                 conn.commit()
 
                 cursor.execute(STATS_SQL)
-                stats = cursor.fetchone()
-                total = stats[0] or 0
-                opretter_unresolved = stats[1] or 0
-                opretter_via_initialer = stats[2] or 0
+                total = cursor.fetchone()[0] or 0
             finally:
                 cursor.close()
 
-        context.log.info(
-            f"dim.Ordre: {rows_affected} merged, {total} total "
-            f"({opretter_via_initialer} creators matched on initials, "
-            f"{opretter_unresolved} with ordre_oprettet_af but no ILS user)"
-        )
+        context.log.info(f"dim.Ordre: {rows_affected} merged, {total} total")
 
         logged_checkpoint = None
         if config.should_advance_checkpoint:
@@ -239,9 +206,7 @@ def dim_Ordre(
             "table": "dim.Ordre",
             "rows_affected": rows_affected,
             "total_rows": total,
-            "ordre_oprettet_af_unresolved": opretter_unresolved,
-            "ordre_oprettet_af_via_initialer": opretter_via_initialer,
-            "source_tables": "stg.dim_Ordre_ils + map.Ordre + map.ILSBruger",
+            "source_tables": "stg.dim_Ordre_ils + map.Ordre",
             "pattern": "MERGE (Type 1 SCD)",
             "mode": config.mode,
         }
