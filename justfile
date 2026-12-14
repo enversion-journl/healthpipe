@@ -6,6 +6,7 @@
 
 uv_run := "uv run --locked --extra dev"
 etl_path := justfile_directory() / "etl"
+examples_path := justfile_directory() / "examples"
 
 [private]
 default:
@@ -47,9 +48,13 @@ validate:
 dev:
     cd etl && PYTHONPATH="{{ etl_path }}" {{ uv_run }} dagster dev -m definitions
 
-# Load the example source and run the ILS user dimension from DSI to DSO (devcontainer only).
+# Load the Demo Weather example source and run it from DSI to DSO (devcontainer only).
 example:
-    {{ uv_run }} python examples/example_source/load_example_source.py
-    sed -i "s/^ILS_PROD_MSSQL_DATABASE=.*/ILS_PROD_MSSQL_DATABASE=example_source/; s/^MSSQL_LINKED_SERVER_DB=.*/MSSQL_LINKED_SERVER_DB=staging/" .env
-    PYTHONPATH="{{ etl_path }}" {{ uv_run }} dagster asset materialize -m definitions --select "*staging_infra_erp,staging_infra_dfm,*dso_infra_erp,dso_infra_linked_server"
-    PYTHONPATH="{{ etl_path }}" {{ uv_run }} dagster asset materialize -m definitions --select "ext_ils_zz_oper,ext_ils_sgh,arc_ils_zz_oper,arc_ils_sgh,erp/stg_dim_ILSBruger,map_ILSBruger,dim_ILSBruger,dso_sync_dim_ilsbruger"
+    {{ uv_run }} python examples/demo_weather/source/load_source.py
+    sed -i "s/^MSSQL_LINKED_SERVER_DB=.*/MSSQL_LINKED_SERVER_DB=staging/" .env
+    PYTHONPATH="{{ etl_path }}:{{ examples_path }}" {{ uv_run }} dagster asset materialize -m demo_weather.definitions --select "*dso_sync_fct_DemoReading"
+    {{ uv_run }} python examples/demo_weather/show_result.py
+
+# Start the Dagster web UI with the Demo Weather example on http://localhost:3000.
+example-ui:
+    PYTHONPATH="{{ etl_path }}:{{ examples_path }}" {{ uv_run }} dagster dev -m demo_weather.definitions

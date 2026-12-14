@@ -1,0 +1,71 @@
+# SPDX-FileCopyrightText: 2026 Enversion Journl ApS
+# SPDX-License-Identifier: AGPL-3.0-or-later
+#
+# This file is part of Healthpipe. See the LICENSE file in the project
+# root for the full AGPL-3.0 license text.
+
+# Runs the Demo Weather example end to end on a clean x86 Linux runner, with the
+# commands of the README: start the devcontainer stack, then `just example`.
+# Then it compares the row counts with examples/demo_weather/expected_result.txt, after
+# the first run and after a second run.
+
+name: example
+
+on:
+  pull_request:
+  push:
+    branches: [main]
+  workflow_dispatch:
+
+concurrency:
+  group: example-${{ github.ref }}
+  cancel-in-progress: true
+
+permissions:
+  contents: read
+
+jobs:
+  example:
+    name: example (devcontainer, x86)
+    runs-on: ubuntu-latest
+    timeout-minutes: 90
+    steps:
+      - name: Checkout
+        uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+
+      - name: Free disk space for the devcontainer images
+        run: |
+          sudo rm -rf /usr/share/dotnet /usr/local/lib/android /opt/ghc /opt/hostedtoolcache/CodeQL
+          df -h /
+
+      - name: Prepare the files that the README asks for
+        run: |
+          mkdir -p ~/.ssh
+          cp .env.template .env
+
+      - name: Install the devcontainer CLI
+        run: npm install -g @devcontainers/cli@0.92.0
+
+      - name: Start the devcontainer stack
+        run: devcontainer up --workspace-folder .
+
+      - name: Run the example
+        run: devcontainer exec --workspace-folder . bash -lc 'uvx --from rust-just just example'
+
+      - name: Compare the result
+        run: |
+          devcontainer exec --workspace-folder . bash -lc 'uv run --locked --extra dev python examples/demo_weather/show_result.py' > result.txt
+          cat result.txt
+          diff examples/demo_weather/expected_result.txt result.txt
+
+      - name: Run the example again and compare the result
+        run: |
+          devcontainer exec --workspace-folder . bash -lc 'uvx --from rust-just just example'
+          devcontainer exec --workspace-folder . bash -lc 'uv run --locked --extra dev python examples/demo_weather/show_result.py' > result.txt
+          diff examples/demo_weather/expected_result.txt result.txt
+
+      - name: Container logs on failure
+        if: failure()
+        run: |
+          docker ps -a
+          for c in $(docker ps -aq); do docker logs --tail 100 "$c"; done

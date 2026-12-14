@@ -67,13 +67,13 @@ Before `just install`, set the connection details of your servers in `.env`. The
 
 ## Run your first pipeline
 
-The [example source](examples/example_source/README.md) loads made-up data into the devcontainer SQL Server. Then it runs the user dimension `dim.ILSBruger` of ILS, the logistics source system, through the layers DSI, DSA and DSO. Run this command in a devcontainer terminal, from the repository root:
+The [Demo Weather example](examples/demo_weather/README.md) loads a small made-up source into the devcontainer SQL Server: 3 weather stations and 8 readings. Then it runs the source through the layers DSI, DSA and DSO, to the dimension `dim.DemoStation` and the fact `fct.DemoReading`. Run this command in a devcontainer terminal, from the repository root:
 
 ```bash
 uvx --from rust-just just example
 ```
 
-The target loads the data, sets two values in `.env` and runs two `dagster asset materialize` commands. Each command ends with `RUN_SUCCESS`. Then the DSO table `dim.ILSBruger` contains five users and the unknown member `-1`. The [example README](examples/example_source/README.md) explains each step, gives the query of the result and shows the recorded output.
+The target loads the data, sets one value in `.env`, runs one `dagster asset materialize` command and prints the row count of each table. The command ends with `RUN_SUCCESS`. Then the DSO table `dim.DemoStation` contains 3 stations and the unknown member `-1`, and `fct.DemoReading` contains 8 readings. One reading names a station that the source does not have, so its station key is `-1`. The [example README](examples/demo_weather/README.md) explains each layer and shows the recorded output.
 
 ## Services
 
@@ -122,7 +122,7 @@ The FHIR server runs in the docker-compose stack. The Dagster code reads:
 ├── etl/                   # Dagster application code (assets, jobs, resources)
 │   ├── infrastructure/    # DW schema (ddl/) and setup assets
 │   └── docs/              # Documentation
-├── examples/              # Example source data for a first pipeline run
+├── examples/              # The Demo Weather example: a first pipeline run
 ├── .devcontainer/         # Devcontainer configuration (compose, Dockerfile, startup scripts)
 └── infrastructure/        # Code-server Dockerfiles and build scripts
 ```
@@ -168,7 +168,7 @@ While the major number is 1, a release with a **Breaking:** entry increases the 
 
 Contributions are welcome. Read [CONTRIBUTING.md](CONTRIBUTING.md) before you open a pull request against `main`. Every commit needs a DCO sign-off (`git commit -s`). The maintainers carry a merged pull request into the next release, as [How a Release Replaces the Tree](CONTRIBUTING.md#how-a-release-replaces-the-tree) describes.
 
-The `justfile` has the targets `install`, `lint`, `format`, `test`, `test-integration`, `typecheck`, `validate`, `dev` and `example`. Run `just` to list them. [Development Setup](CONTRIBUTING.md#development-setup) describes each target.
+The `justfile` has the targets `install`, `lint`, `format`, `test`, `test-integration`, `typecheck`, `validate`, `dev`, `example` and `example-ui`. Run `just` to list them. [Development Setup](CONTRIBUTING.md#development-setup) describes each target.
 
 Do not report a vulnerability in a public issue. Report it privately, as [SECURITY.md](SECURITY.md) describes.
 

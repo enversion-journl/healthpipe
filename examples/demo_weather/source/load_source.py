@@ -4,7 +4,7 @@
 # This file is part of Healthpipe. See the LICENSE file in the project
 # root for the full AGPL-3.0 license text.
 
-"""Load example_source.sql into the devcontainer SQL Server.
+"""Load demo_weather_source.sql into the devcontainer SQL Server.
 
 Connects as ``sa`` with the same variables as
 ``.devcontainer/startup_scripts/create_databases.py`` and runs each ``GO`` batch.
@@ -20,7 +20,7 @@ import pymssql
 HOST = os.getenv("MSSQL_BOOTSTRAP_HOST", "mssql")
 PORT = os.getenv("MSSQL_BOOTSTRAP_PORT", "1433")
 SA_PASSWORD = os.getenv("MSSQL_SA_PASSWORD", "tempPassword1!")
-SQL_FILE = Path(__file__).with_name("example_source.sql")
+SQL_FILE = Path(__file__).with_name("demo_weather_source.sql")
 
 
 def main() -> int:
@@ -30,10 +30,9 @@ def main() -> int:
     for batch in batches:
         if batch.strip():
             cursor.execute(batch)
-    cursor.execute("SELECT (SELECT COUNT(*) FROM dbo.sgh), (SELECT COUNT(*) FROM dbo.zz_oper)")
-    sgh_rows, zz_oper_rows = cursor.fetchone()
-    print(f"example_source.dbo.sgh: {sgh_rows} rows")
-    print(f"example_source.dbo.zz_oper: {zz_oper_rows} rows")
+    for table in ("station", "reading"):
+        cursor.execute(f"SELECT COUNT(*) FROM [demo_weather].[dbo].[{table}]")
+        print(f"demo_weather.dbo.{table}: {cursor.fetchone()[0]} rows")
     conn.close()
     return 0
 
