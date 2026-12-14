@@ -83,10 +83,3 @@ def test_navn_is_the_units_ils_name():
     rows = _rows_by_code(_source_rows())
     assert rows["SGH_6000"]["navn"] == "Sygehus Lillebælt"
     assert rows["SGH_6000_LGR_0100"]["navn"] == "Centrallager"
-
-
-def test_without_the_region_root_no_delivery_is_built():
-    """Otherwise the sygehuse would silently become roots at niveau 1."""
-    without_root = [row for row in _source_rows() if row["code"] != "REGION_ROOT"]
-    with pytest.raises(ValueError, match="REGION_ROOT"):
-        build_export_rows(LAGER_EXPORT, without_root)

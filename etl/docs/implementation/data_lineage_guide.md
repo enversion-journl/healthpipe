@@ -214,9 +214,8 @@ patient_ssn: { FhirPath: "identifier.where(system='urn:dk:cpr').value" }
 # patient_ssn: { FhirPath: "identifier.where(system=%cpr).value" }
 ```
 
-A CI test (`tests/unit/test_lineage_identifier_systems_consistency.py`) enforces:
-1. No `%[a-z]` patterns remain in any `data_lineage/**/*.yml` file.
-2. Every `system='...'` URI in lineage YAML exists as a constant value in `identifier_systems.py`.
+A CI test (`tests/unit/test_lineage_identifier_systems_consistency.py`) enforces that every
+`system='...'` URI in lineage YAML exists as a constant value in `identifier_systems.py`.
 
 ## Kildereferenceformat
 

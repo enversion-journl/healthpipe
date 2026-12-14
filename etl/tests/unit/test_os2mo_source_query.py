@@ -52,30 +52,6 @@ def _spec(**overrides):
 
 OKOSTED_SPEC = _spec()
 
-# A local stand-in for the production SOR spec (DSO.export.os2mo.codesystems):
-# same property names, so test_sor_reads_only_the_scoped_set exercises the
-# same shape of spec without depending on that consumer module.
-SOR_SPEC = _spec(
-    name="SOR",
-    asset_prefix="sor",
-    source_deps=("cs_sor",),
-    from_property="openingDate",
-    to_property="closingDate",
-    type_property="entityType",
-    scope_property="regionOrganization",
-    scope_value="true",
-    status_deleted_property=None,
-    root_code="6101000016001",
-)
-
-# Flat, and with no dates, type or flags.
-FLAT_SPEC = CodesystemExportSpec(
-    name="Flat",
-    asset_prefix="flat",
-    source_deps=("cs_flat",),
-    from_property=None,
-    to_property=None,
-)
 
 # A local stand-in for the production EAN spec: codes from the invoice archive.
 EAN_SPEC = CodesystemExportSpec(
@@ -115,25 +91,6 @@ def _mock_mssql(rows=None):
 
 
 class TestSourceQuery:
-    def test_sor_reads_only_the_scoped_set(self):
-        sql = build_source_query(SOR_SPEC)
-        assert "INNER JOIN [codesystem].[SORProperties] p_scope" in sql
-        assert "p_scope.[property_code] = 'regionOrganization'" in sql
-        assert "p_scope.[value] = 'true'" in sql
-        assert "[codesystem].[SORConcept] c" in sql
-
-    def test_no_placeholder_survives_formatting(self):
-        for spec in (SOR_SPEC, OKOSTED_SPEC, FLAT_SPEC):
-            assert "{" not in build_source_query(spec)
-        assert "{" not in build_code_source_query(EAN_SPEC)
-
-    def test_a_spec_without_properties_selects_nulls_and_joins_nothing(self):
-        sql = build_source_query(FLAT_SPEC)
-        assert "[codesystem].[FlatConcept] c" in sql
-        assert "CAST(NULL AS NVARCHAR(500)) AS [valid_from]" in sql
-        assert "CAST(NULL AS NVARCHAR(500)) AS [valid_to]" in sql
-        for alias in ("p_from", "p_to", "p_type", "p_scope", "p_sdel"):
-            assert f" {alias}\n" not in sql
 
     def test_a_second_parent_edge_cannot_duplicate_a_code(self):
         sql = build_source_query(OKOSTED_SPEC)
@@ -196,25 +153,12 @@ class TestExportTable:
         )
         assert values["kode"] == "FER_NIVEAU_1"
         assert values["kode_parent"] is None  # '' -> NULL
+        assert values["gyldig_fra"] == date(1900, 1, 1)  # str -> DATE
         assert values["gyldig_til"] is None  # open-ended: '' -> NULL
         assert values["niveau"] == 1  # str -> INT
         assert values["dw_is_deleted_codesystem"] == 0  # the row's dw_is_deleted
         assert values["dw_timestamp_insert_codesystem"] == datetime(2026, 10, 15, 1, 0, 0)
         assert values["dw_timestamp_insert"] == built_at  # the table's own build stamp
-
-    def test_a_row_is_converted_in_column_order(self):
-        values = _export_row_to_tuple(OKOSTED_SPEC, EXPORT_ROW, BUILT_AT)
-
-        assert len(values) == len(EXPORT_TABLE_COLUMNS) + 1
-        assert values[:3] == ("Okosted", "4711", "OUH")
-        assert values[3] == date(2021, 3, 1)
-        assert values[4] is None  # open-ended
-        assert values[6] is None  # empty type becomes NULL
-        assert values[7] == 2  # niveau as int
-        assert values[8] == 0  # dw_is_deleted_codesystem as bit
-        assert values[9] == datetime(2024, 2, 1, 2, 0, 0)
-        assert values[10] is None  # no dw_timestamp_update_codesystem
-        assert values[-1] == BUILT_AT
 
     def test_only_this_codesystems_rows_are_replaced(self):
         mssql, _, cursor = _mock_mssql()

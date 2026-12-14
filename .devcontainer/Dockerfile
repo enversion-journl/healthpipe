@@ -7,7 +7,7 @@
 # Public Healthpipe development image. Built locally by `docker compose`
 # (referenced from .devcontainer/docker-compose.yml). Toolchain only —
 # project dependencies are installed by the devcontainer postCreateCommand.
-ARG DEV_BASE_IMAGE=mcr.microsoft.com/devcontainers/base:ubuntu-24.04
+ARG DEV_BASE_IMAGE=mcr.microsoft.com/devcontainers/base:ubuntu-24.04@sha256:d94c97dd9cacf183d0a6fd12a8e87b526e9e928307674ae9c94139139c0c6eae
 FROM ${DEV_BASE_IMAGE}
 
 # Python 3.12 + OpenSSH

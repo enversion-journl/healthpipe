@@ -11,28 +11,22 @@ from DSI.connectors.mssql.extractor import _should_log_chunk
 
 
 @pytest.mark.unit
-def test_first_chunk_always_logs():
-    assert _should_log_chunk(1, 0.1, 0.1, interval=100, slow_seconds=5.0) is True
-
-
-@pytest.mark.unit
-def test_periodic_heartbeat():
-    assert _should_log_chunk(100, 0.1, 0.1, interval=100, slow_seconds=5.0) is True
-    assert _should_log_chunk(50, 0.1, 0.1, interval=100, slow_seconds=5.0) is False
-
-
-@pytest.mark.unit
-def test_slow_fetch_or_insert_always_logs():
-    assert _should_log_chunk(50, 6.0, 0.1, interval=100, slow_seconds=5.0) is True
-    assert _should_log_chunk(50, 0.1, 7.0, interval=100, slow_seconds=5.0) is True
-
-
-@pytest.mark.unit
-def test_normal_fast_chunk_is_suppressed():
-    assert _should_log_chunk(1242, 2.2, 0.5, interval=100, slow_seconds=5.0) is False
-
-
-@pytest.mark.unit
-def test_interval_one_logs_every_chunk():
-    # escape hatch: EXT_LOG_CHUNK_INTERVAL=1 => every chunk logs
-    assert _should_log_chunk(7, 0.1, 0.1, interval=1, slow_seconds=5.0) is True
+@pytest.mark.parametrize(
+    ("chunk", "fetch_seconds", "insert_seconds", "interval", "expected"),
+    [
+        (1, 0.1, 0.1, 100, True),
+        (100, 0.1, 0.1, 100, True),
+        (50, 0.1, 0.1, 100, False),
+        (50, 6.0, 0.1, 100, True),
+        (50, 0.1, 7.0, 100, True),
+        (1242, 2.2, 0.5, 100, False),
+        (7, 0.1, 0.1, 1, True),
+    ],
+)
+def test_logs_first_periodic_and_slow_chunks(
+    chunk, fetch_seconds, insert_seconds, interval, expected
+):
+    assert (
+        _should_log_chunk(chunk, fetch_seconds, insert_seconds, interval=interval, slow_seconds=5.0)
+        is expected
+    )

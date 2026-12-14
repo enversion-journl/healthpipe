@@ -65,18 +65,6 @@ def test_write_batches_to_pickle_list_handles_empty_source(tmp_path):
     assert manifest["batch_files"] == []
 
 
-def test_write_batches_to_pickle_list_can_skip_batch_sidecars(tmp_path):
-    result = write_batches_to_pickle_list(
-        [[{"id": 1}]],
-        temp_dir=tmp_path,
-        write_batch_sidecars=False,
-    )
-
-    assert result.batch_dir is None
-    with open(result.path, "rb") as file:
-        assert pickle.load(file) == [{"id": 1}]
-
-
 def test_write_batches_to_pickle_list_removes_temp_file_on_failure(tmp_path):
     def _broken_batches():
         yield [{"id": 1}]

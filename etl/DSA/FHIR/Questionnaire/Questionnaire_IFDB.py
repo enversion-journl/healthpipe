@@ -14,7 +14,7 @@ emit one versioned Questionnaire whose items carry the SFI code on
 
 The SFI extraction and ``urn:dk:ifdb:sfi`` system constant come from the shared
 SFI helper layer. The XML parser comes from
-``DSA/FHIR/utils/ifdb/xml_aktivitetsresultat.py``. Routing decisions
+``DSI/oracle/ifdb_xml/aktivitetsresultat_parser.py``. Routing decisions
 (Observation vs QR) come from ``DSA/FHIR/utils/ifdb/routing.py``; this module
 is invoked only for QR-routed aktivitetstyper.
 
@@ -35,9 +35,8 @@ Design choices:
 from __future__ import annotations
 
 import re
-import uuid
 from collections.abc import Iterable
-from typing import Any
+from typing import TYPE_CHECKING, Any
 
 from DSA.FHIR.Questionnaire._item_key import stable_sfi_item_id
 from DSA.FHIR.Questionnaire._sfi import (
@@ -48,11 +47,15 @@ from DSA.FHIR.Questionnaire._value_mapping import (
     map_sfi_datatype_to_question_type,
 )
 from DSA.FHIR.utils.ifdb.sfi_contract import infer_sfi_datatype
-from DSA.FHIR.utils.ifdb.xml_aktivitetsresultat import (
+from DSI.oracle.ifdb_xml.aktivitetsresultat_parser import (
     AktivitetsresultatRow,
     parse_aktivitetsresultat_xml,
 )
 from utils.fhir.identifier_systems import SYSTEM_IFDB_QUESTIONNAIRE_MODEL
+from utils.fhir.resource_ids import new_resource_id
+
+if TYPE_CHECKING:
+    from DSI.oracle.ifdb_xml.aktivitetsresultat_codec import RowDerivations
 
 QUESTIONNAIRE_CANONICAL_PREFIX = "urn:dk:ifdb:questionnaire"
 QUESTIONNAIRE_IDENTIFIER_SYSTEM = SYSTEM_IFDB_QUESTIONNAIRE_MODEL
@@ -137,8 +140,13 @@ def _make_questionnaire_item_dict(
     row: AktivitetsresultatRow,
     sfi_code: str,
     sfi_status: str,
+    element_datatype: str | None = None,
 ) -> dict:
-    """Build one flat answerable Q.item dict for an Element or Selektion row."""
+    """Build one flat answerable Q.item dict for an Element or Selektion row.
+
+    ``element_datatype`` is the row's stored SFI datatype; without it the
+    datatype of an Element row is inferred here.
+    """
     if row.raekke_type == "Selektion":
         datatype = "coding"
         display = row.klynge_ledetekst or row.klynge_navn or sfi_code
@@ -147,7 +155,9 @@ def _make_questionnaire_item_dict(
         primary_occurrence_id = row.klynge_id
         item_id_prefix = "g"
     else:
-        datatype = _infer_datatype_from_row(row)
+        datatype = (
+            element_datatype if element_datatype is not None else _infer_datatype_from_row(row)
+        )
         display = row.element_ledetekst or row.element_navn or sfi_code
         raw_value = row.element_vaerdi or ""
         element_kode = row.element_kode
@@ -187,21 +197,32 @@ def _make_questionnaire_item_dict(
 def build_questionnaire_items_dict(
     parsed_rows: Iterable[AktivitetsresultatRow],
     model_name: str | None,
+    derived: RowDerivations | None = None,
 ) -> list[dict]:
     """Build a flat ``Questionnaire.item`` list as plain dicts.
 
     Each answerable source row becomes one item. The SFI code remains on
     ``linkId`` and ``code`` for concept lookup, while native ``item.id`` carries
     the occurrence key used to distinguish repeated rows with the same SFI code.
+
+    ``derived`` carries the archive's stored values for the rows (value flag,
+    SFI code/status and datatype, computed at unpack time under the same
+    ``model_name``); without it they are computed here.
     """
     items: list[dict] = []
 
     for row in parsed_rows:
-        if not _is_value_carrying_row(row):
-            continue
-
-        sfi_code, sfi_status = _row_sfi_code(row, model_name)
-        item = _make_questionnaire_item_dict(row, sfi_code, sfi_status)
+        if derived is not None:
+            stored = derived[row]
+            if not stored.is_value_carrying:
+                continue
+            sfi_code, sfi_status = stored.sfi()
+            item = _make_questionnaire_item_dict(row, sfi_code, sfi_status, stored.sfi_datatype)
+        else:
+            if not _is_value_carrying_row(row):
+                continue
+            sfi_code, sfi_status = _row_sfi_code(row, model_name)
+            item = _make_questionnaire_item_dict(row, sfi_code, sfi_status)
 
         # Strip private review flag from the persisted resource — the flag is
         # only useful inside the build pass.
@@ -220,6 +241,7 @@ def build_questionnaire_dict(
     aktivitettype_kode: str | None = None,
     aktivitettype_text: str | None = None,
     overskrift: str | None = None,
+    derived: RowDerivations | None = None,
 ) -> dict:
     """Build a FHIR Questionnaire resource dict for one IFDB model.
 
@@ -240,11 +262,11 @@ def build_questionnaire_dict(
     version = str(model_version).strip()
     title = overskrift or aktivitettype_text or model_name or canonical
 
-    items = build_questionnaire_items_dict(parsed_rows, model_name)
+    items = build_questionnaire_items_dict(parsed_rows, model_name, derived)
 
     resource: dict[str, Any] = {
         "resourceType": "Questionnaire",
-        "id": resource_id or str(uuid.uuid4()),
+        "id": resource_id or new_resource_id(),
         "url": canonical,
         "version": version,
         "name": _safe_token(model_name),

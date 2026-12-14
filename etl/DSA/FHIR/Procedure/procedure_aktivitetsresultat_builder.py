@@ -7,15 +7,12 @@
 """Procedure builders for AKTIVITETSRESULTAT rows with SKS procedure codes."""
 
 import copy
-import uuid
 from dataclasses import dataclass, field
-from datetime import datetime
 from typing import Any
 
 from DSA.FHIR.Aktivitetsresultat.references import ResolvedRefLookup
 from DSA.FHIR.Aktivitetsresultat.routing_glue import _audit_text
 from DSA.FHIR.utils.code_normalization import normalize_sks_coding_code
-from DSA.FHIR.utils.fhir_utils import fhir_datetime
 from DSA.FHIR.utils.ifdb.routing import TargetResource
 from DSA.FHIR.utils.ifdb.routing_fallback import RoutingDecision
 from DSA.FHIR.utils.ifdb.sks_vaerdi_tillaegskoder import (
@@ -24,14 +21,15 @@ from DSA.FHIR.utils.ifdb.sks_vaerdi_tillaegskoder import (
 )
 from DSA.FHIR.utils.ifdb.transforms import (
     build_performer_dict,
+    ifdb_datetime_to_fhir,
     is_true_flag,
-    parse_clob_datetime,
+    parse_ifdb_datetime,
 )
 from DSA.FHIR.utils.ifdb.transforms import normalize_oracle_id as _normalize_oracle_id
 from DSA.FHIR.utils.ifdb.transforms import source_deleted_to_int as _slettet_to_int
-from DSA.FHIR.utils.ifdb.xml_aktivitetsresultat import AktivitetsresultatRow
 from DSA.FHIR.utils.ifdb.xml_child_reconcile import FAMILY_DELOP
-from utils.business_time import DW_TIMEZONE
+from DSI.oracle.ifdb_xml.aktivitetsresultat_codec import RowDerivations
+from DSI.oracle.ifdb_xml.aktivitetsresultat_parser import AktivitetsresultatRow
 from utils.fhir.fhir_extensions import (
     EXTENSION_AKTIVITETSRESULTAT_PROCEDURE_SOURCE_META,
     EXTENSION_EPISODE_OF_CARE,
@@ -49,6 +47,7 @@ from utils.fhir.identifier_systems import (
 )
 from utils.fhir.is_deleted_extension import build_is_deleted_extension_dict
 from utils.fhir.resource_flags import FLAG_LPR3_IGNORED, add_flag_tags_dict
+from utils.fhir.resource_ids import new_resource_id
 
 
 def _build_aktivitetsresultat_procedure_dict(
@@ -92,32 +91,10 @@ def _build_aktivitetsresultat_procedure_dict(
     else:
         status = "completed"
 
-    start_str: str | None = None
-    end_str: str | None = None
-    if period_start:
-        try:
-            if isinstance(period_start, str):
-                parsed = parse_clob_datetime(period_start)
-                start_str = (
-                    str(fhir_datetime(parsed)) if parsed else str(fhir_datetime(period_start))
-                )
-            else:
-                start_str = str(fhir_datetime(period_start))
-        except Exception:
-            pass
-    if period_end:
-        try:
-            if isinstance(period_end, str):
-                parsed_end = parse_clob_datetime(period_end)
-                end_str = (
-                    str(fhir_datetime(parsed_end)) if parsed_end else str(fhir_datetime(period_end))
-                )
-            else:
-                end_str = str(fhir_datetime(period_end))
-        except Exception:
-            pass
+    start_str = ifdb_datetime_to_fhir(period_start)
+    end_str = ifdb_datetime_to_fhir(period_end)
 
-    resource_id = resolved.procedure_id(objekt_id_norm) if resolved else str(uuid.uuid4())
+    resource_id = resolved.procedure_id(objekt_id_norm) if resolved else new_resource_id()
 
     proc: dict[str, Any] = {"resourceType": "Procedure", "id": resource_id}
 
@@ -236,8 +213,8 @@ def _build_aktivitetsresultat_procedure_dict(
     _add("udfoertAdmenhedNavn", row_dict.get("UDFOERT_ADMENHED_NAVN"))
     _add("udfoertAdmenhedOrgkode", row_dict.get("UDFOERT_ADMENHED_ORGKODE"))
     _add("udfoertAdmenhedSorcode", row_dict.get("UDFOERT_ADMENHED_SORCODE"))
-    _add("modtidspunkt", row_dict.get("MODTIDSPUNKT"))
-    _add("udfoertTidspunkt", row_dict.get("UDFOERT_TIDSPUNKT"))
+    _add("modtidspunkt", ifdb_datetime_to_fhir(row_dict.get("MODTIDSPUNKT")))
+    _add("udfoertTidspunkt", ifdb_datetime_to_fhir(row_dict.get("UDFOERT_TIDSPUNKT")))
 
     lpr3 = row_dict.get("LPR3_IGNORED")
     if lpr3 is not None:
@@ -388,6 +365,7 @@ def _supplement_codings(
 
 def _extract_xml_procedure_payload(
     parsed_rows: list | None,
+    derived: RowDerivations | None = None,
 ) -> _XmlProcedurePayload | None:
     """Udtræk tillægskoder, deloperationer, knivtid og personale af XML-rækkerne.
 
@@ -396,6 +374,9 @@ def _extract_xml_procedure_payload(
     tillægskode hører KUN til den operation, den deler klynge med.
     Elementer med ElementNavn == 'Operation' uden for DelOperationer-klynger
     er registreringens primære kode og springes over (typekoden er kilden).
+
+    ``derived`` bærer arkivets lagrede talværdi-tillægskode pr. række; uden den
+    beregnes koden her.
     """
     if not parsed_rows or not isinstance(parsed_rows[0], AktivitetsresultatRow):
         return None
@@ -420,7 +401,11 @@ def _extract_xml_procedure_payload(
             )
 
         if is_value_tillaegskode_element(navn):
-            value_code = convert_value_tillaegskode(navn, r.element_vaerdi)
+            value_code = (
+                derived[r].value_tillaegskode
+                if derived is not None
+                else convert_value_tillaegskode(navn, r.element_vaerdi)
+            )
             if value_code:
                 entry = (value_code, r.element_vaerdi)
                 if in_delop:
@@ -457,7 +442,7 @@ def _extract_xml_procedure_payload(
                 pers["navn"] = pers["navn"] or r.element_vaerdi
                 # Parseren emitterer ikke PersonaleRolle som egen række — den
                 # folder rollens værdi ind i Personale-rækkens ledetekst
-                # (xml_aktivitetsresultat.py: pers_rolle -> el_ldt).
+                # (aktivitetsresultat_parser.py: pers_rolle -> el_ldt).
                 ledetekst = r.element_ledetekst
                 if not pers["rolle"] and ledetekst and ledetekst != "Personale":
                     pers["rolle"] = ledetekst
@@ -513,47 +498,15 @@ def _append_source_meta_parts(proc: dict, parts: list[dict]) -> None:
     )
 
 
-def _knivtid_tidspunkt(value: str | None) -> datetime | None:
-    """Kildens knivtid som et tidspunkt med dansk zoneangivelse.
-
-    Kilden skriver vægur-tid uden zone. Uden en eksplicit zone læser
-    indlæsningen af de flade tabeller værdien som UTC og flytter den 1-2 timer,
-    når den normaliseres til dansk tid — knivtid skal kunne bruges til
-    planlægning og statistik, så tidspunktet skal være det, der blev
-    registreret. Værdier, der ikke kan læses, falder væk: en streng, der ikke
-    kan regnes på, er værre end ingen værdi, og et gæt ville være fabrikeret.
-    """
-    if not value:
-        return None
-    text = str(value).strip()
-    if not text:
-        return None
-
-    parsed: datetime | None = None
-    try:
-        parsed = parse_clob_datetime(text)
-    except Exception:
-        parsed = None
-    if parsed is None:
-        try:
-            parsed = datetime.fromisoformat(text)
-        except (TypeError, ValueError):
-            return None
-
-    if parsed.tzinfo is None:
-        parsed = parsed.replace(tzinfo=DW_TIMEZONE)
-    return parsed
-
-
 def _apply_operationsinformation(proc: dict, payload: _XmlProcedurePayload) -> None:
     """Læg knivtid og operationspersonale på hovedproceduren."""
     parts: list[dict] = []
-    start_dt = _knivtid_tidspunkt(payload.knivtid_start)
-    slut_dt = _knivtid_tidspunkt(payload.knivtid_slut)
+    start_dt = parse_ifdb_datetime(payload.knivtid_start)
+    slut_dt = parse_ifdb_datetime(payload.knivtid_slut)
     if start_dt:
-        parts.append({"url": _KNIVTID_START_PART, "valueDateTime": str(fhir_datetime(start_dt))})
+        parts.append({"url": _KNIVTID_START_PART, "valueDateTime": ifdb_datetime_to_fhir(start_dt)})
     if slut_dt:
-        parts.append({"url": _KNIVTID_SLUT_PART, "valueDateTime": str(fhir_datetime(slut_dt))})
+        parts.append({"url": _KNIVTID_SLUT_PART, "valueDateTime": ifdb_datetime_to_fhir(slut_dt)})
     if start_dt and slut_dt:
         # Varigheden beregnes her, hvor begge tidspunkter er parset, så
         # aftagerne kan opgøre knivtid uden at parse strenge i SQL. Et negativt
@@ -596,7 +549,7 @@ def _build_delop_procedure_dict(
         FAMILY_DELOP.child_value(objekt_id_norm, seq) if objekt_id_norm is not None else None
     )
     resource_id = (
-        resolved.procedure_id(ident_value) if (resolved and ident_value) else str(uuid.uuid4())
+        resolved.procedure_id(ident_value) if (resolved and ident_value) else new_resource_id()
     )
 
     proc: dict[str, Any] = {"resourceType": "Procedure", "id": resource_id}
@@ -663,6 +616,7 @@ def build_aktivitetsresultat_procedure_dicts(
     row_dict: dict[str, Any],
     parsed_rows: list | None = None,
     resolved: ResolvedRefLookup | None = None,
+    derived: RowDerivations | None = None,
 ) -> list[tuple[str, dict]]:
     """Byg alle Procedure dicts for en AKTIVITETSRESULTAT-række.
 
@@ -671,8 +625,10 @@ def build_aktivitetsresultat_procedure_dicts(
     knivtid og operationspersonale. Hver DelOperationer-klynge bliver sin
     egen Procedure med partOf-reference til hovedproceduren — nødvendigt
     fordi samme kode kan optræde i begge roller med hver sin sideangivelse.
+
+    ``derived`` bærer arkivets lagrede værdier for ``parsed_rows``.
     """
-    payload = _extract_xml_procedure_payload(parsed_rows)
+    payload = _extract_xml_procedure_payload(parsed_rows, derived)
     rid, proc = _build_aktivitetsresultat_procedure_dict(
         row_dict,
         resolved,

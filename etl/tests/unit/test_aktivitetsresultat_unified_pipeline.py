@@ -9,15 +9,11 @@
 from __future__ import annotations
 
 import dataclasses
-from unittest.mock import MagicMock, patch
+from unittest.mock import MagicMock
 
 import dagster as dg
 import pytest
 from DSA.FHIR.Aktivitetsresultat import orchestrator as akt_orchestrator
-from DSA.FHIR.Aktivitetsresultat.assets import (
-    _AKTIVITETSRESULTAT_OUT,
-    _yield_multi_asset_output,
-)
 from DSA.FHIR.Aktivitetsresultat.questionnaire_outputs import (
     _merge_existing_questionnaire_items,
     _merge_questionnaire_into_store,
@@ -31,10 +27,9 @@ from DSA.FHIR.Observation.observation_sfi_builder import (
     _build_sfi_unified_dicts_for_rows,
 )
 from DSA.FHIR.Questionnaire.Questionnaire_IFDB import QUESTIONNAIRE_IDENTIFIER_SYSTEM
-from DSA.FHIR.utils.ifdb.aktivitetsresultat_config import _AKTIVITETSRESULTAT_CHUNK_SIZE
 from DSA.FHIR.utils.ifdb.routing import TargetResource
 from DSA.FHIR.utils.ifdb.routing_fallback import RoutingDecision
-from DSA.FHIR.utils.ifdb.xml_aktivitetsresultat import AktivitetsresultatRow
+from DSI.oracle.ifdb_xml.aktivitetsresultat_parser import AktivitetsresultatRow
 from utils.fhir.identifier_systems import (
     SYSTEM_IFDB_AKTIVITETSRESULTAT,
     SYSTEM_IFDB_AKTIVITETSRESULTAT_CONDITION,
@@ -972,78 +967,51 @@ def _spec_med_faste_identifiers(spec, identifiers):
     return dataclasses.replace(spec, collect=lambda _rows, _parsed: list(identifiers))
 
 
-def test_pre_resolve_chunk_ids_uses_cached_lookup_and_targets_missing_only():
-    class FakeFhirDatabase:
-        def __init__(self):
-            self.calls: list[tuple[str, str, tuple[str, ...]]] = []
-
-        def resolve_identifier_values(self, *, resource_type, identifier_system, values, **_kwargs):
-            self.calls.append((resource_type, identifier_system, tuple(values)))
-            return {value: f"obs-{value}" for value in values}
-
-    fhir_database = FakeFhirDatabase()
-    logger = MagicMock()
-    resolved = ResolvedRefLookup(
-        patient={},
-        encounter={},
-        episode={},
-        observation={
-            (SYSTEM_IFDB_AKTIVITETSRESULTAT_SFI, "100#sfi#1"): "obs-cached",
-        },
-    )
-
-    akt_orchestrator._pre_resolve_chunk_ids(
-        _spec_med_faste_identifiers(
-            akt_orchestrator._SFI_OBS_ID_SPEC,
-            ["100#sfi#1", "100#sfi#2", "100#sfi#3", "100#sfi#1"],
-        ),
-        fhir_database=fhir_database,
-        resolved=resolved,
-        rows=[],
-        parsed_rows=[],
-        logger=logger,
-    )
-
-    assert resolved.lookups_by_resource_type()["Observation"] == {
-        (SYSTEM_IFDB_AKTIVITETSRESULTAT_SFI, "100#sfi#1"): "obs-cached",
-        (SYSTEM_IFDB_AKTIVITETSRESULTAT_SFI, "100#sfi#2"): "obs-100#sfi#2",
-        (SYSTEM_IFDB_AKTIVITETSRESULTAT_SFI, "100#sfi#3"): "obs-100#sfi#3",
-    }
-    assert fhir_database.calls == [
+@pytest.mark.parametrize(
+    ("spec_name", "resource_type", "system", "lookup_field", "prefix", "keys", "reads"),
+    [
         (
+            "_SFI_OBS_ID_SPEC",
             "Observation",
             SYSTEM_IFDB_AKTIVITETSRESULTAT_SFI,
-            ("100#sfi#2", "100#sfi#3"),
-        )
-    ]
-
-
-def test_pre_resolve_chunk_ids_delop_spec_targets_procedure_lookup():
+            "observation",
+            "obs",
+            ["100#sfi#1", "100#sfi#2", "100#sfi#3"],
+            [],
+        ),
+        (
+            "_DELOP_ID_SPEC",
+            "Procedure",
+            SYSTEM_IFDB_AKTIVITETSRESULTAT_PROCEDURE,
+            "procedure",
+            "proc",
+            ["100-delop-1", "100-delop-2", "100-delop-3"],
+            [
+                ("procedure_id", ("100-delop-1",), "proc-cached"),
+                ("procedure_id", ("100-delop-2",), "proc-100-delop-2"),
+            ],
+        ),
+    ],
+)
+def test_pre_resolve_chunk_ids_uses_cached_lookup_and_targets_missing_only(
+    spec_name, resource_type, system, lookup_field, prefix, keys, reads
+):
     class FakeFhirDatabase:
         def __init__(self):
             self.calls: list[tuple[str, str, tuple[str, ...]]] = []
 
         def resolve_identifier_values(self, *, resource_type, identifier_system, values, **_kwargs):
             self.calls.append((resource_type, identifier_system, tuple(values)))
-            return {value: f"proc-{value}" for value in values}
+            return {value: f"{prefix}-{value}" for value in values}
 
     fhir_database = FakeFhirDatabase()
     logger = MagicMock()
-    resolved = ResolvedRefLookup(
-        patient={},
-        encounter={},
-        episode={},
-        observation={},
-        procedure={
-            (SYSTEM_IFDB_AKTIVITETSRESULTAT_PROCEDURE, "100-delop-1"): "proc-cached",
-        },
-    )
+    cached, *missing = keys
+    lookups = {"observation": {}, lookup_field: {(system, cached): f"{prefix}-cached"}}
+    resolved = ResolvedRefLookup(patient={}, encounter={}, episode={}, **lookups)
 
     akt_orchestrator._pre_resolve_chunk_ids(
-        _spec_med_faste_identifiers(
-            akt_orchestrator._DELOP_ID_SPEC,
-            ["100-delop-1", "100-delop-2", "100-delop-3", "100-delop-1"],
-        ),
+        _spec_med_faste_identifiers(getattr(akt_orchestrator, spec_name), [*keys, cached]),
         fhir_database=fhir_database,
         resolved=resolved,
         rows=[],
@@ -1051,35 +1019,13 @@ def test_pre_resolve_chunk_ids_delop_spec_targets_procedure_lookup():
         logger=logger,
     )
 
-    assert resolved.lookups_by_resource_type()["Procedure"] == {
-        (SYSTEM_IFDB_AKTIVITETSRESULTAT_PROCEDURE, "100-delop-1"): "proc-cached",
-        (SYSTEM_IFDB_AKTIVITETSRESULTAT_PROCEDURE, "100-delop-2"): "proc-100-delop-2",
-        (SYSTEM_IFDB_AKTIVITETSRESULTAT_PROCEDURE, "100-delop-3"): "proc-100-delop-3",
+    assert resolved.lookups_by_resource_type()[resource_type] == {
+        (system, cached): f"{prefix}-cached",
+        **{(system, key): f"{prefix}-{key}" for key in missing},
     }
-    assert fhir_database.calls == [
-        (
-            "Procedure",
-            SYSTEM_IFDB_AKTIVITETSRESULTAT_PROCEDURE,
-            ("100-delop-2", "100-delop-3"),
-        )
-    ]
-    assert resolved.procedure_id("100-delop-1") == "proc-cached"
-    assert resolved.procedure_id("100-delop-2") == "proc-100-delop-2"
-
-
-def test_procedure_id_mints_once_per_identifier_on_cache_miss():
-    resolved = ResolvedRefLookup(
-        patient={},
-        encounter={},
-        episode={},
-        observation={},
-        procedure={},
-    )
-    first = resolved.procedure_id("100-delop-1")
-    second = resolved.procedure_id("100-delop-1")
-    other = resolved.procedure_id("100-delop-2")
-    assert first == second
-    assert first != other
+    assert fhir_database.calls == [(resource_type, system, tuple(missing))]
+    for method, args, expected in reads:
+        assert getattr(resolved, method)(*args) == expected
 
 
 def test_dedupe_resource_dicts_by_business_identifier():
@@ -1137,107 +1083,3 @@ def test_dedupe_resource_dicts_by_business_identifier():
     )
     assert logger.info.call_args[0][1] == "Observation"
     assert logger.info.call_args[0][2] == 1
-
-
-def test_questionnaire_and_qr_ids_use_random_uuid_when_no_existing_lookup():
-    resolved = ResolvedRefLookup(
-        patient={},
-        encounter={},
-        episode={},
-        observation={},
-        questionnaire={},
-        questionnaire_response={},
-    )
-
-    with patch(
-        "DSA.FHIR.Aktivitetsresultat.references.uuid.uuid4",
-        side_effect=["q-random", "qr-random", "unused"],
-    ):
-        first_q = resolved.questionnaire_id("Model", "v1")
-        second_q = resolved.questionnaire_id("Model", "v1")
-        first_qr = resolved.questionnaire_response_id("100")
-        second_qr = resolved.questionnaire_response_id("100")
-
-    assert first_q == second_q == "q-random"
-    assert first_qr == second_qr == "qr-random"
-
-
-def test_questionnaire_ids_are_scoped_by_model_version():
-    resolved = ResolvedRefLookup(
-        patient={},
-        encounter={},
-        episode={},
-        observation={},
-        questionnaire={},
-        questionnaire_response={},
-    )
-
-    with patch(
-        "DSA.FHIR.Aktivitetsresultat.references.uuid.uuid4",
-        side_effect=["q-v1", "q-v2", "unused"],
-    ):
-        first_v1 = resolved.questionnaire_id("Model", "v1")
-        second_v1 = resolved.questionnaire_id("Model", "v1")
-        first_v2 = resolved.questionnaire_id("Model", "v2")
-
-    assert first_v1 == second_v1 == "q-v1"
-    assert first_v2 == "q-v2"
-    assert first_v2 != first_v1
-
-
-def test_sfi_observation_id_reuses_minted_uuid_when_no_existing_lookup():
-    resolved = ResolvedRefLookup(
-        patient={},
-        encounter={},
-        episode={},
-        observation={},
-    )
-
-    with patch(
-        "DSA.FHIR.Aktivitetsresultat.references.uuid.uuid4",
-        side_effect=["random-uuid-1", "random-uuid-2"],
-    ):
-        first = resolved.observation_id_sfi("100", 7)
-        second = resolved.observation_id_sfi("100", 7)
-        third = resolved.observation_id_sfi("100", 8)
-
-    assert first == "random-uuid-1"
-    assert second == "random-uuid-1"
-    assert third == "random-uuid-2"
-
-
-def test_unified_side_outputs_use_observation_chunk_size():
-    assert _AKTIVITETSRESULTAT_CHUNK_SIZE > 0
-
-
-def test_multi_asset_wrapper_yields_by_output_name():
-    output = next(
-        _yield_multi_asset_output(
-            output_name=_AKTIVITETSRESULTAT_OUT,
-            result=dg.MaterializeResult(
-                metadata={"posted_count": 1},
-            ),
-        )
-    )
-
-    assert output.output_name == _AKTIVITETSRESULTAT_OUT
-    assert output.metadata["posted_count"].value == 1
-
-
-@pytest.mark.unit
-def test_multi_asset_registers_legacy_asset_keys():
-    from DSA.FHIR.Aktivitetsresultat.assets import all_assets as aktivitetsresultat_assets
-
-    names: set[str] = set()
-    for asset in aktivitetsresultat_assets:
-        keys = getattr(asset, "keys", None)
-        if keys:
-            for key in keys:
-                names.add(key.path[-1])
-            continue
-        key = getattr(asset, "key", None)
-        if key is not None and getattr(key, "path", None):
-            names.add(key.path[-1])
-    assert "fhir_server_aktivitetsresultat_dfm" in names
-    assert "fhir_server_questionnaire_dfm" in names
-    assert "fhir_server_questionnaire_response_dfm" in names

@@ -66,6 +66,22 @@ class TestAdvanceFhirCheckpoint:
         assert advance_fhir_checkpoint(dfm, SimpleNamespace(), "Patient", cfg, 5) is None
         dfm.set_checkpoint.assert_not_called()
 
+    @pytest.mark.parametrize(
+        ("hold_back_to", "expected"),
+        [
+            ("2026-11-11 19:56:38.000000", "2026-11-11 19:56:38.000000"),
+            ("2026-11-12 23:00:00.000000", "2026-11-11 21:17:00.0000000"),
+            (None, "2026-11-11 21:17:00.0000000"),
+        ],
+    )
+    def test_hold_back_keeps_the_lower_checkpoint(self, hold_back_to, expected) -> None:
+        dfm = MagicMock()
+        dfm.safe_reader_checkpoint.return_value = "2026-11-11 21:17:00.0000000"
+        advance_fhir_checkpoint(
+            dfm, SimpleNamespace(started_at="x"), "R", _config(), 10, hold_back_to=hold_back_to
+        )
+        dfm.set_checkpoint.assert_called_once_with("fhir_server", "R", value=expected, mode="delta")
+
 
 class TestSafeReaderCheckpoint:
     def _manager_capturing_sql(self) -> tuple[DfmManager, list]:
@@ -79,16 +95,6 @@ class TestSafeReaderCheckpoint:
         manager._get_conn = MagicMock()
         manager._get_conn.return_value.__enter__.return_value = conn
         return manager, seen
-
-    def test_is_held_back_to_any_archive_merge_in_flight(self) -> None:
-        """A MERGE stamps its rows at statement start but they appear at commit."""
-        manager, seen = self._manager_capturing_sql()
-        assert manager.safe_reader_checkpoint("2026-09-29 06:00:00") == "2026-09-29 05:00:00.000"
-        sql, _ = seen[0]
-        assert "[status] = 'running'" in sql
-        assert "MIN([run_started_at])" in sql
-        # A 'running' row older than a day is a crashed run, not a MERGE.
-        assert "DATEADD(hour, -24, SYSUTCDATETIME())" in sql
 
     @pytest.mark.unit
     @pytest.mark.parametrize(

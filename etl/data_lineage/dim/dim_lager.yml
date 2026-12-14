@@ -17,14 +17,14 @@ dso_lineage:
     - sor: [SOR_registry]
 
   Columns:
-    dw_ek_Lager:          { Type: PK, DataType: INT }
-    code:                 { DataType: VARCHAR(100), Source: [ils.dbo.sgh.Code] }
-    display:              { DataType: NVARCHAR(500), Source: [ils.dbo.sgh.Display] }
-    parent_code:           { DataType: VARCHAR(100), Expr: "afledt af sgh-hierarki" }
-    level:                { DataType: INT, Expr: "beregnet fra hierarkidybde i sgh" }
-    entity_type:           { DataType: NVARCHAR(200), Source: [ils.dbo.sgh.entityType] }
-    sgh:                  { DataType: NVARCHAR(200), Source: [ils.dbo.sgh.sgh] }
-    lgr:                  { DataType: NVARCHAR(200), Source: [ils.dbo.lgr.lgr] }
+    dw_ek_Lager:          { Type: PK, DataType: INT, Description: "Nøgle til lageret; bruges til at koble andre tabeller til lageret." }
+    code:                 { DataType: VARCHAR(100), Source: [ils.dbo.sgh.Code], Description: "Lagerets kode i hierarkiet over sygehuse og lagre." }
+    display:              { DataType: NVARCHAR(500), Source: [ils.dbo.sgh.Display], Description: "Lagerets navn." }
+    parent_code:           { DataType: VARCHAR(100), Expr: "afledt af sgh-hierarki", Description: "Koden på det overordnede led i hierarkiet." }
+    level:                { DataType: INT, Expr: "beregnet fra hierarkidybde i sgh", Description: "Niveauet i hierarkiet." }
+    entity_type:           { DataType: NVARCHAR(200), Source: [ils.dbo.sgh.entityType], Description: "Typen af enheden i hierarkiet." }
+    sgh:                  { DataType: NVARCHAR(200), Source: [ils.dbo.sgh.sgh], Description: "Kode for sygehuset i ILS." }
+    lgr:                  { DataType: NVARCHAR(200), Source: [ils.dbo.lgr.lgr], Description: "Kode for lageret i ILS." }
     # Warehouse attributes. Previously documented as ils.dbo.sgh.* and in
     # practice always NULL: cs_lager never wrote the property keys. Corrected
     # here — they come from dbo.lgr, not from dbo.sgh.
@@ -51,7 +51,7 @@ dso_lineage:
     lagerejer_rekvirentnummer:
       DataType: NVARCHAR(200)
       Source: [ils.dbo.lgr.lgrejer]
-      Description: "Rekvirent brugt til varebevaegelser ind paa lageret (ILS: lgrejer). Via codesystem.LagerProperties.lagerejerRekvirentnummer"
+      Description: "Rekvirent brugt til varebevægelser ind på lageret (ILS: lgrejer). Via codesystem.LagerProperties.lagerejerRekvirentnummer"
     svind_rekvirentnummer:
       DataType: NVARCHAR(200)
       Source: [ils.dbo.lgr.rekvsvind]
@@ -64,19 +64,19 @@ dso_lineage:
     aktiv:
       DataType: BIT
       Source: [ils.dbo.lgr.aktiv, ils.dbo.sgh.aktiv]
-      Description: "Kildens eget aktiv-flag paa lageret eller sygehuset (lgr.aktiv paa et lager, sgh.aktiv paa et sygehus). Tom for regionen og hvor kilden ikke angiver det. Via codesystem.LagerProperties.aktiv"
-    code_sor:              { DataType: VARCHAR(50), Source: [sor.SOR_registry.CodeSOR] }
+      Description: "Kildens eget aktiv-flag på lageret eller sygehuset (lgr.aktiv på et lager, sgh.aktiv på et sygehus). Tom for regionen og hvor kilden ikke angiver det. Via codesystem.LagerProperties.aktiv"
+    code_sor:              { DataType: VARCHAR(50), Source: [sor.SOR_registry.CodeSOR], Description: "SOR-koden på den organisation, lageret er koblet til." }
     dw_ek_Rekvirent_lagerejer:
       Type: FK
       DataType: INT
       FK-Target: dim.Rekvirent
       Source: [ils.dbo.lgr.lgrejer]
-      Description: "FK til dim.Rekvirent via map.Rekvirent paa (sgh, lgrejer); -1 naar lagerejeren ikke kan oploeses"
+      Description: "Nøgle til lagerets ejer i dim.Rekvirent; -1, hvis lagerejeren ikke kan findes."
     dw_ek_Rekvirent_svind:
       Type: FK
       DataType: INT
       FK-Target: dim.Rekvirent
       Source: [ils.dbo.lgr.rekvsvind]
-      Description: "FK til dim.Rekvirent via map.Rekvirent paa (sgh, rekvsvind); -1 naar svind-rekvirenten ikke kan oploeses"
-    dw_ek_Organisation:   { Type: FK, DataType: INT, Source: [sor.SOR_registry.SORId] }
-    dw_ek_Lager_parent:   { Type: FK, DataType: INT, FK-Target: dim.Lager, Source: [ils.codesystem.LagerHierarchy.parent_code] }
+      Description: "Nøgle til den rekvirent, svind bogføres på, i dim.Rekvirent; -1, hvis rekvirenten ikke kan findes."
+    dw_ek_Organisation:   { Type: FK, DataType: INT, Source: [sor.SOR_registry.SORId], Description: "Nøgle til den organisation i dim.Organisation, lageret er koblet til." }
+    dw_ek_Lager_parent:   { Type: FK, DataType: INT, FK-Target: dim.Lager, Source: [ils.codesystem.LagerHierarchy.parent_code], Description: "Nøgle til det overordnede led i hierarkiet." }

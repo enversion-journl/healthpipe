@@ -59,12 +59,18 @@ class _FakeConn:
 
 
 @pytest.mark.unit
-def test_detect_ordering_key_prefers_clustered_unique():
-    # rows: (column_name, is_unique)
-    conn = _FakeConn([("Id", True)])
-    key, unique = detect_ordering_key(conn, "dbo", "statistic_invoice_header", override=None)
-    assert key == "Id"
-    assert unique is True
+@pytest.mark.parametrize(
+    ("marker", "rows", "expected"),
+    [
+        ("i.index_id = 1", [("Id", True)], ("Id", True)),
+        ("is_primary_key = 1", [("PkCol", True)], ("PkCol", True)),
+        ("INFORMATION_SCHEMA", [("FirstCol",)], ("FirstCol", False)),
+    ],
+    ids=["clustered_index", "primary_key", "first_column_not_unique"],
+)
+def test_detect_ordering_key_falls_back_clustered_pk_first_column(marker, rows, expected):
+    conn = _SeqConn([(marker, rows)])
+    assert detect_ordering_key(conn, "dbo", "t", override=None) == expected
 
 
 @pytest.mark.unit
@@ -98,24 +104,6 @@ class _SeqConn:
 
     def cursor(self):
         return _SeqCursor(self._by_marker)
-
-
-@pytest.mark.unit
-def test_detect_ordering_key_falls_back_to_primary_key():
-    # No clustered index -> use the PK leading column.
-    conn = _SeqConn([("is_primary_key = 1", [("PkCol", True)])])
-    key, unique = detect_ordering_key(conn, "dbo", "t", override=None)
-    assert key == "PkCol"
-    assert unique is True
-
-
-@pytest.mark.unit
-def test_detect_ordering_key_falls_back_to_first_column():
-    # No clustered index, no PK -> first column by ordinal (not unique).
-    conn = _SeqConn([("INFORMATION_SCHEMA", [("FirstCol",)])])
-    key, unique = detect_ordering_key(conn, "dbo", "t", override=None)
-    assert key == "FirstCol"
-    assert unique is False
 
 
 @pytest.mark.unit
@@ -176,11 +164,3 @@ def test_build_keyset_select_first_window_sweeps_null_keys():
 def test_build_keyset_select_non_first_window_excludes_null_keys():
     sql = build_keyset_select(["A"], "dbo", "t", "Id", KeysetRange(100, 200, False))
     assert "IS NULL" not in sql
-
-
-@pytest.mark.unit
-def test_plan_keyset_windows_marks_only_first_range():
-    conn = _FakeConn([(1, 100)])
-    ranges = plan_keyset_windows(conn, "dbo", "t", "Id", workers=4, row_limit=None)
-    assert ranges[0].is_first is True
-    assert all(not r.is_first for r in ranges[1:])

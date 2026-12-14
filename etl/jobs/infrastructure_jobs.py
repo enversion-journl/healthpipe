@@ -53,18 +53,23 @@ dso_infrastructure_job = dg.define_asset_job(
 
 full_infrastructure_job = dg.define_asset_job(
     name="full_infrastructure_setup",
+    # ref_cpr_vejadresse fills its tables in the run whose migrations reset the Patient
+    # checkpoint; a Patient run that finds them missing or empty fails and keeps its checkpoint.
+    # sfi_consumers_absent_end empties the SFI store, so it runs only at a release.
     selection=dg.AssetSelection.groups(
         "staging_infrastructure",
         "dso_infrastructure",
         "fhir_infrastructure",
-    ),
+    )
+    | dg.AssetSelection.assets("ref_cpr_vejadresse", "sfi_consumers_absent_end"),
     tags={
         "type": "infrastructure",
         "run_once": "true",
     },
     description=(
         "Setup infrastructure on staging, DSO, and FHIR (Aidbox PostgreSQL) "
-        "databases — schemas, functions, views, and all indexes."
+        "databases — schemas, functions, views, and all indexes — and fill the CPR address "
+        "lookups the Patient builder reads."
     ),
 )
 

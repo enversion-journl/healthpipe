@@ -218,9 +218,9 @@ To erase one person, examine these stores:
 
 | Connection | Current behavior |
 |---|---|
-| SQL Server through `mssql-python` (staging, DSO and most SQL Server sources) | `build_mssql_conn_str` in [`etl/core/resources.py`](../core/resources.py) always sets `Encrypt=yes;TrustServerCertificate=yes`. The driver encrypts the traffic, but it does not verify the server certificate. No configuration variable changes this. |
+| SQL Server through `mssql-python` (staging, DSO and most SQL Server sources) | `build_mssql_conn_str` in [`etl/core/resources.py`](../core/resources.py) always sets `Encrypt=yes`. `MSSQL_TRUST_SERVER_CERTIFICATE` sets `TrustServerCertificate`. The default is `yes`: the driver encrypts the traffic, but it does not verify the server certificate. Set `no` to verify it. |
 | SQL Server through `pymssql` | The sources that use `_PymssqlSourceResource` connect with `pymssql`. The `populate_security` asset also uses `pymssql` to load `sec.*` into staging. The code sets no encryption option. The FreeTDS settings of the driver control the encryption. |
-| Active Directory (LDAP) | `etl/infrastructure/security/export_healthpipe_ad_groups.py` and the script `etl/scripts/export_ad_groups_members.py` use `Tls(validate=ssl.CERT_NONE)`. With `LDAP_USE_SSL=true`, the connection uses TLS without a certificate check. With `LDAP_USE_SSL=false`, the connection does not use TLS. |
+| Active Directory (LDAP) | `etl/infrastructure/security/export_healthpipe_ad_groups.py` and the script `etl/scripts/export_ad_groups_members.py` get their TLS settings from `build_ldap_tls`. With `LDAP_USE_SSL=false`, the connection does not use TLS. With `LDAP_USE_SSL=true` and the default `LDAP_TLS_VALIDATE=false`, the connection uses TLS without a certificate check. With `LDAP_TLS_VALIDATE=true`, the code verifies the certificate against `LDAP_TLS_CA_FILE` (PEM) or the system CAs. |
 | Oracle sources | The code builds a TCP address with `oracledb.makedsn`. It does not configure TLS (TCPS). |
 | PostgreSQL of the FHIR server | The code sets no `sslmode`. libpq then uses its default, `prefer`, which does not verify the certificate. You can set `PGSSLMODE` in the environment of the code server. |
 | FHIR API | The scheme of `FHIR_SERVER_URL` sets TLS. The devcontainer default is `http`. The client verifies the certificate of an `https` URL. |

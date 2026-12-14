@@ -5,7 +5,13 @@
 -- root for the full AGPL-3.0 license text.
 
 -- ----------------------------------------------------------------------------
--- arc.finanspostering_kreditortrans_relation_sydax  (1:1 from SydAX [Finans].[FinansposteringKreditortransRelation])
+-- arc.sydax_finanspostering_kreditortrans_relation  (1:1 from SydAX
+-- [Finans].[FinansposteringKreditortransRelation], plus two joined AX keys)
+--
+-- The RDW renumbers KreditortransaktionId on every reload, so it cannot identify
+-- a transaction across nights. The extract (DSI/mssql/extract/sydax_extract_configs.py)
+-- joins Finans.Finanspostering and Kreditor.Kreditortransaktion in the same
+-- snapshot and adds their AX keys ref_LedgertransId and ref_VendTransId.
 -- ----------------------------------------------------------------------------
 
 IF NOT EXISTS (
@@ -17,13 +23,12 @@ BEGIN
         -- Merge keys
         [Kildesystem]                              VARCHAR(10)    NOT NULL,
         [ref_LedgertransId]                        BIGINT         NOT NULL,
-        [KreditortransaktionId]                    BIGINT         NOT NULL,
+        [ref_VendTransId]                          BIGINT         NOT NULL,
 
         -- Source columns (1:1 from [Finans].[FinansposteringKreditortransRelation], minus merge keys)
-        -- Note: ref_ledgertrans_id above is a synthetic column not present in source DDL;
-        --       populated via JOIN on Finans.Finanspostering in the Task 2 extract.
         [FinansposteringKreditortransRelationId]   BIGINT         NULL,
         [FinansposteringId]                        BIGINT         NULL,
+        [KreditortransaktionId]                    BIGINT         NULL,
         [RunId]                                    INT            NULL,
         [StartDateTime]                            DATETIME2(0)   NULL,
         [EndDateTime]                              DATETIME2(0)   NULL,
@@ -35,7 +40,7 @@ BEGIN
         [dw_timestamp_insert]                      DATETIME2(0)   NOT NULL,
         [dw_timestamp_update]                      DATETIME2(0)   NOT NULL,
 
-        CONSTRAINT [PK_arc_sydax_finanspostering_kreditortrans_relation] PRIMARY KEY CLUSTERED ([Kildesystem], [ref_LedgertransId], [KreditortransaktionId])
+        CONSTRAINT [PK_arc_sydax_finanspostering_kreditortrans_relation] PRIMARY KEY CLUSTERED ([Kildesystem], [ref_LedgertransId], [ref_VendTransId])
     );
 END
 GO

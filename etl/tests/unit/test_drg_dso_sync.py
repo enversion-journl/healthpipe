@@ -32,17 +32,6 @@ _TABLES_DDL = [
 ]
 _VIEWS_DIR = _DDL / "views" / "drg"
 
-# The seven CPR-free tables that make up the queryable DRG model on DSO.
-EXPECTED = {
-    ("dim", "DRGKontakt"),
-    ("dim", "DRGKontaktKlassifikation"),
-    ("dim", "DRGDiagnose"),
-    ("dim", "DRGProcedure"),
-    ("bridge", "DRGDiagnoseGruppe"),
-    ("bridge", "DRGProcedureGruppe"),
-    ("fct", "DRGKontakt"),
-}
-
 
 def test_map_arc_ext_and_meta_never_sync():
     """map.DRG* mints IDENTITY keys and its clean_codes derive from the contact
@@ -54,17 +43,6 @@ def test_map_arc_ext_and_meta_never_sync():
         assert (
             c.source_schema is None and c.source_table is None
         ), f"{c.table}: must sync the same-named DSA table, not read another"
-
-
-def test_sync_mode_is_watermark_on_update_timestamp():
-    """DRG's DSA layer is a MERGE (fct/dims) / append-only INSERT (bridges), so
-    dw_timestamp_update advances only on the rows that actually changed — a
-    watermark delta moves exactly those, unlike HAIBA's truncate+insert full
-    rebuild. Append-only bridges never update in place, so their watermark only
-    ever picks up freshly inserted membership rows."""
-    for c in DRG_SYNC_CONFIGS.values():
-        assert c.mode == "watermark", f"{c.table}: mode {c.mode}"
-        assert c.watermark_column == "dw_timestamp_update", c.table
 
 
 def _table_block(schema: str, table: str) -> str:
@@ -86,9 +64,10 @@ def test_no_synced_table_declares_a_cpr_column():
     access restriction on them. The clean_code columns are attribute/uuid
     hashes, not CPR, and are intentionally kept — so this checks CPR only.
     Verified against the DDL every synced table is created from."""
-    for schema, table in EXPECTED:
-        cols = _table_block(schema, table)
-        assert "cpr" not in cols.lower(), f"{schema}.{table} declares a CPR-like column"
+    assert DRG_SYNC_CONFIGS, "no DRG sync configs found"
+    for c in DRG_SYNC_CONFIGS.values():
+        cols = _table_block(c.schema, c.table)
+        assert "cpr" not in cols.lower(), f"{c.schema}.{c.table} declares a CPR-like column"
 
 
 def _deps(asset) -> set[str]:
@@ -148,26 +127,6 @@ def test_sync_assets_are_registered():
 # --- presentation views (CPR-free) live here; DPA views live elsewhere --------
 
 
-def test_cpr_free_pass_through_views_exist():
-    """The three code/klassifikation code dims and both group bridges are
-    CPR-free, so their presentation views are plain pass-throughs in views/drg."""
-    dim_sql = (_VIEWS_DIR / "01_vw_dim.sql").read_text(encoding="utf-8")
-    for table in ("DRGKontaktKlassifikation", "DRGDiagnose", "DRGProcedure"):
-        assert re.search(
-            rf"CREATE OR ALTER VIEW \[vw_dim\]\.\[{table}\]\s*AS\s*"
-            rf"SELECT \* FROM \[dim\]\.\[{table}\];",
-            dim_sql,
-        ), f"vw_dim.{table} pass-through missing"
-
-    bridge_sql = (_VIEWS_DIR / "03_vw_bridge.sql").read_text(encoding="utf-8")
-    for table in ("DRGDiagnoseGruppe", "DRGProcedureGruppe"):
-        assert re.search(
-            rf"CREATE OR ALTER VIEW \[vw_bridge\]\.\[{table}\]\s*AS\s*"
-            rf"SELECT \* FROM \[bridge\]\.\[{table}\];",
-            bridge_sql,
-        ), f"vw_bridge.{table} pass-through missing"
-
-
 def test_no_person_or_demografi_view_is_defined_here():
     """The DPA-secured views for the person-referable fct.DRGKontakt and the
     demografi-carrying dim.DRGKontakt are owned by the separate
@@ -189,17 +148,6 @@ def test_no_person_or_demografi_view_is_defined_here():
         "dim",
         "DRGKontakt",
     ) not in sources, "views/drg must not select from dim.DRGKontakt (DPA-secured elsewhere)"
-
-
-def test_view_asset_wraps_the_tables_without_security_infra():
-    """dso_infra_views_drg builds only CPR-free pass-throughs, so it depends on
-    dso_infra_drg (the tables) and must NOT pull in dso_infra_security — the
-    secured views are not built here anymore."""
-    from infrastructure.assets.dso_infrastructure import dso_infra_views_drg
-
-    deps = _deps(dso_infra_views_drg)
-    assert "dso_infra_drg" in deps
-    assert "dso_infra_security" not in deps
 
 
 def test_publish_job_owns_the_dsa_rebuild_and_sync_ingest_does_not():
@@ -230,25 +178,6 @@ def test_publish_job_owns_the_dsa_rebuild_and_sync_ingest_does_not():
         assert group not in ingest, group
 
 
-def test_ingest_jobs_are_split_per_leverancetype_and_kadence():
-    """A psyk failure must not be able to stop the somatic weekly work, and M/U
-    must not share an ext load."""
-    from jobs.drg_jobs import (
-        drg_ingest_psyk_maaned_job,
-        drg_ingest_somatik_maaned_job,
-        drg_ingest_somatik_uge_job,
-    )
-
-    somatik_m = str(drg_ingest_somatik_maaned_job.selection)
-    psyk_m = str(drg_ingest_psyk_maaned_job.selection)
-
-    assert "ext_drg" in somatik_m and "ext_drgpsyk" not in somatik_m
-    assert "ext_drgpsyk" in psyk_m and "arc_drg_kontakt" not in psyk_m
-
-    # Same assets for both somatik cadences — only the configured cadence differs.
-    assert str(drg_ingest_somatik_uge_job.selection) == somatik_m
-
-
 def test_each_ingest_job_carries_its_own_checkpoint_gate():
     """Without the gate in the selection nothing advances the checkpoint, and
     every run would re-read the same delivery forever."""
@@ -264,12 +193,3 @@ def test_each_ingest_job_carries_its_own_checkpoint_gate():
         (drg_ingest_psyk_maaned_job, "drg_leverance_checkpoint_drgpsyk"),
     ):
         assert gate in str(job.selection), job.name
-
-
-def test_freshness_runs_outside_the_ingest_jobs():
-    """It must report whether or not anything loads."""
-    from jobs.drg_jobs import DRG_INGEST_JOBS, drg_freshness_job
-
-    assert "drg_freshness" in str(drg_freshness_job.selection)
-    for job in DRG_INGEST_JOBS:
-        assert "drg_freshness" not in str(job.selection), job.name

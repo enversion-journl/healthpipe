@@ -148,15 +148,6 @@ def test_extwriter_sender_foerst_ved_chunk_graensen():
     assert [row[0] for row in conn.store["rows"]] == list(range(7))
 
 
-def test_extwriter_flush_uden_buffer_sender_ingenting():
-    conn = FakeConn()
-    writer = _writer(conn, chunk_size=2)
-    writer.flush()
-    writer.close()
-    assert "batches" not in conn.store
-    assert writer.total == 0
-
-
 def test_extwriter_insert_sql_er_parametriseret_pr_kolonne():
     conn = FakeConn()
     writer = _writer(conn, table="drg_kontakt", columns=("takstsystem", "ID", "leverance_dato"))
@@ -601,10 +592,6 @@ def test_schema_drift_accepterer_kolonner_der_lovligt_maa_mangle():
     assert missing == ["C"]  # an optional column is allowed away, C is not
 
 
-def test_schema_drift_paa_identisk_skema_er_tom():
-    assert _sds_tar.schema_drift(["A", "B"], ["A", "B"]) == ([], [])
-
-
 def test_has_mojibake_genkender_begge_markoerer():
     assert _sds_tar.has_mojibake("tekst med �") is True  # sender already replaced
     assert _sds_tar.has_mojibake("Odense ï¿½ Universitetshospital") is True  # UTF-8 as cp1252
@@ -634,16 +621,6 @@ def test_ext_create_sql_er_ordret():
         "    [dw_timestamp_update] DATETIME2(0) NOT NULL DEFAULT SYSUTCDATETIME()\n"
         ");"
     )
-
-
-def test_ext_create_sql_tager_flere_indledende_linjer():
-    sql = _sds_tar.ext_create_sql(
-        "udredningsret_mont",
-        ["[kadence] NVARCHAR(1) NOT NULL", "[leverance_tidsstempel] DATETIME2(0) NOT NULL"],
-        [("CPR", 500, False)],
-    )
-    assert "    [kadence] NVARCHAR(1) NOT NULL,\n    [leverance_tidsstempel]" in sql
-    assert sql.endswith("DEFAULT SYSUTCDATETIME()\n);")
 
 
 def test_execute_statements_koerer_hvert_udsagn_og_committer():

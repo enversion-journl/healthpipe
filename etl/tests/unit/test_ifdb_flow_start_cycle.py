@@ -140,28 +140,25 @@ def test_wait_warns_about_active_job_types_it_cannot_see():
     assert "Patientoplysninger til datawarehouse" in warning
 
 
-def test_complete_cycle_is_confirmed_by_a_second_read():
-    state, reads = _wait([_OLD_CYCLE_COMPLETE, _OLD_CYCLE_COMPLETE])
+@pytest.mark.parametrize(
+    ("reads_returned", "flow_start", "reads"),
+    [
+        ([_OLD_CYCLE_COMPLETE, _OLD_CYCLE_COMPLETE], _09, 2),
+        # The patient job sets IGANG under a second after hh:00, so one read can miss it.
+        (
+            [_OLD_CYCLE_COMPLETE, _NEW_CYCLE_STARTED, _NEW_CYCLE_COMPLETE, _NEW_CYCLE_COMPLETE],
+            _13,
+            4,
+        ),
+        ([_OLD_CYCLE_COMPLETE, _NEW_CYCLE_COMPLETE, _NEW_CYCLE_COMPLETE], _13, 3),
+    ],
+    ids=["confirmed_by_second_read", "started_during_confirmation", "new_flow_start_reconfirmed"],
+)
+def test_complete_cycle_needs_two_equal_reads(reads_returned, flow_start, reads):
+    state, actual_reads = _wait(reads_returned)
 
-    assert state.flow_start == _09
-    assert reads == 2
-
-
-def test_cycle_that_starts_during_the_confirmation_is_waited_for():
-    """The patient job sets IGANG under a second after hh:00, so one read can miss it."""
-    state, reads = _wait(
-        [_OLD_CYCLE_COMPLETE, _NEW_CYCLE_STARTED, _NEW_CYCLE_COMPLETE, _NEW_CYCLE_COMPLETE]
-    )
-
-    assert state.flow_start == _13
-    assert reads == 4
-
-
-def test_new_flow_start_after_the_confirmation_is_confirmed_again():
-    state, reads = _wait([_OLD_CYCLE_COMPLETE, _NEW_CYCLE_COMPLETE, _NEW_CYCLE_COMPLETE])
-
-    assert state.flow_start == _13
-    assert reads == 3
+    assert state.flow_start == flow_start
+    assert actual_reads == reads
 
 
 def test_zero_timeout_does_not_read_ifdb():

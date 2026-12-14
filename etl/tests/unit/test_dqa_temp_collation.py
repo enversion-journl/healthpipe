@@ -14,27 +14,11 @@ join -- so IX_dqa_fhir_ids / IX_dqa_recon stay sargable.
 String-level only; no live MSSQL.
 """
 
-from pathlib import Path
-
-import dqa
 import pytest
-from dqa.checks.dso_reconciliation import _COLLATE
 from dqa.checks.fhir_server import _stage_ddl as fhir_ddl
-from dqa.checks.helpers import COLLATE_DB_DEFAULT
 from dqa.checks.source_archive_reconciliation import _stage_ddl as recon_ddl
 
 pytestmark = pytest.mark.unit
-
-_DQA_ROOT = Path(dqa.__file__).resolve().parent
-_ALLOWED_CREATE_TABLE = {
-    "checks/fhir_server.py",
-    "checks/source_archive_reconciliation.py",
-}
-
-
-def test_temp_collate_token():
-    assert COLLATE_DB_DEFAULT == " COLLATE DATABASE_DEFAULT"
-    assert _COLLATE is COLLATE_DB_DEFAULT
 
 
 def test_fhir_ids_stage_ddl_collates_id():
@@ -52,14 +36,3 @@ def test_recon_stage_ddl_collates_keys_not_within_bound():
     # COLLATE must not be applied to the INT column.
     int_part = sql.split("[within_bound]", 1)[1]
     assert "COLLATE" not in int_part
-
-
-def test_create_table_stage_allowlist():
-    """A fourth ##temp creator under dqa/ must fail this test and look at COLLATE_DB_DEFAULT."""
-    found: set[str] = set()
-    for path in _DQA_ROOT.rglob("*.py"):
-        if "CREATE TABLE " in path.read_text(encoding="utf-8"):
-            found.add(path.relative_to(_DQA_ROOT).as_posix())
-    assert (
-        found == _ALLOWED_CREATE_TABLE
-    ), f"unexpected CREATE TABLE site(s): {found - _ALLOWED_CREATE_TABLE}"

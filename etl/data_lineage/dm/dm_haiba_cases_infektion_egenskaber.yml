@@ -20,7 +20,7 @@ dso_lineage:
     - haiba: [cases_infektion]
 
   Columns:
-    dw_ek_HAIBA_CasesInfektion:   { Type: PK, DataType: INT, Description: "Delt entitetsnøgle med dm.HAIBA_CasesInfektion — mintes i map.HAIBA_CasesInfektion." }
+    dw_ek_HAIBA_CasesInfektion:   { Type: PK, DataType: INT, Description: "Delt nøgle med dm.HAIBA_CasesInfektion." }
     HAI_type:                      { DataType: NVARCHAR(50), Source: [haiba.cases_infektion.HAI_type], Description: "HAI-type: BACT, UTI, CDI_COHA, CDI_HOHA (agg-tabellerne bruger 'COHA'/'HOHA' — join skal mappe)" }
     HAI_date:                      { DataType: NVARCHAR(30), Source: [haiba.cases_infektion.HAI_date], Description: "Rå datostreng — den opløste nøgle bor på fakta (dw_ek_Dato_hai)" }
     HAI_Opholdsadresse:            { DataType: NVARCHAR(30), Source: [haiba.cases_infektion.HAI_Opholdsadresse], Description: "Rå SOR-kode, enheden hvor patienten fysisk var — opløst nøgle på fakta" }
@@ -35,12 +35,12 @@ dso_lineage:
     findings5:                     { DataType: NVARCHAR(500), Source: [haiba.cases_infektion.findings5] }
     findings6:                     { DataType: NVARCHAR(500), Source: [haiba.cases_infektion.findings6] }
     findings7:                     { DataType: NVARCHAR(500), Source: [haiba.cases_infektion.findings7] }
-    match_kvalitet_kontaktansvar:  { DataType: VARCHAR(20), Expr: "Beregnes af haiba_kontakt-assettet (8 værdier: eksakt, eksakt_flere, kun_periode, kun_sor, intet_match, ingen_kontakter, ingen_borger, ikke_koert). NOT NULL DEFAULT 'ikke_koert' så en række aldrig læses som 'intet match' alene fordi relationen endnu ikke er beregnet." }
-    match_dage_kontaktansvar:      { DataType: INT, Expr: "Fortegnsbærende afstand i dage: negativ før kontakten, positiv efter, 0 indeni. Bevidst intet hardkodet tolerancevindue — case-definitionerne ejes af infektionshygiejne." }
-    match_kvalitet_opholdsadresse: { DataType: VARCHAR(20), Expr: "Som match_kvalitet_kontaktansvar, men for opholdsadresse-rollen (lokationsruten)" }
-    match_dage_opholdsadresse:     { DataType: INT, Expr: "Som match_dage_kontaktansvar, men for opholdsadresse-rollen" }
-    leverance_dato:                { DataType: DATE, Expr: "Afledt af leverancefilens navn, ført med fra arc" }
-    dw_is_deleted:                 { DataType: BIT, Expr: "Ført med fra arc — se dm.HAIBA_CasesInfektion" }
+    match_kvalitet_kontaktansvar:  { DataType: VARCHAR(20), Expr: "Beregnes af haiba_kontakt-assettet (8 værdier: eksakt, eksakt_flere, kun_periode, kun_sor, intet_match, ingen_kontakter, ingen_borger, ikke_koert). NOT NULL DEFAULT 'ikke_koert' så en række aldrig læses som 'intet match' alene fordi relationen endnu ikke er beregnet.", Description: "Kvaliteten af koblingen mellem casen og en kontakt for enheden med kontaktansvar: eksakt, eksakt_flere, kun_periode, kun_sor, intet_match, ingen_kontakter, ingen_borger eller ikke_koert." }
+    match_dage_kontaktansvar:      { DataType: INT, Expr: "Fortegnsbærende afstand i dage: negativ før kontakten, positiv efter, 0 indeni. Bevidst intet hardkodet tolerancevindue — case-definitionerne ejes af infektionshygiejne.", Description: "Afstand i dage mellem casens dato og den matchede kontakt for enheden med kontaktansvar: negativ før kontakten, positiv efter og 0 inden for kontakten." }
+    match_kvalitet_opholdsadresse: { DataType: VARCHAR(20), Expr: "Som match_kvalitet_kontaktansvar, men for opholdsadresse-rollen (lokationsruten)", Description: "Kvaliteten af koblingen mellem casen og en kontakt for enheden, hvor patienten fysisk var: eksakt, eksakt_flere, kun_periode, kun_sor, intet_match, ingen_kontakter, ingen_borger eller ikke_koert." }
+    match_dage_opholdsadresse:     { DataType: INT, Expr: "Som match_dage_kontaktansvar, men for opholdsadresse-rollen", Description: "Afstand i dage mellem casens dato og den matchede kontakt for enheden, hvor patienten fysisk var: negativ før kontakten, positiv efter og 0 inden for kontakten." }
+    leverance_dato:                { DataType: DATE, Expr: "Afledt af leverancefilens navn, ført med fra arc", Description: "Datoen på den leverance fra SDS, rækken stammer fra." }
+    dw_is_deleted:                 { DataType: BIT, Expr: "Ført med fra arc — se dm.HAIBA_CasesInfektion", Description: "1 hvis SDS har trukket casen tilbage, ellers 0." }
     dw_timestamp_insert:           { Type: Audit, DataType: DATETIME2(0), Expr: "SYSDATETIME() ved rebuild (TRUNCATE + INSERT)" }
     dw_timestamp_update:           { Type: Audit, DataType: DATETIME2(0), Expr: "SYSDATETIME() ved rebuild" }
 

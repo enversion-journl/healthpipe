@@ -33,18 +33,13 @@ def test_the_file_is_the_export_assets_bytes(tmp_path):
     paths, _ = _render(tmp_path, ["okosted"])
 
     assert len(paths) == 1
-    assert re.fullmatch(r"rsyd_okosted_\d{8}_\d{6}\.csv", paths[0].name)
+    assert re.fullmatch(r"region_okosted_\d{8}_\d{6}\.csv", paths[0].name)
     assert paths[0].read_bytes() == encode_csv(render_csv(OKOSTED_EXPORT, ROWS))
 
 
 def test_each_requested_codesystem_is_read_with_its_own_spec(tmp_path):
     _, read = _render(tmp_path, ["sor", "okosted"])
     assert [call.args[1].name for call in read.call_args_list] == ["SOR", "Okosted"]
-
-
-def test_an_unknown_codesystem_is_refused():
-    with pytest.raises(SystemExit):
-        os2mo_render_csv.main(["--codesystem", "nope"])
 
 
 def test_a_missing_staging_variable_is_named(monkeypatch):

@@ -77,6 +77,9 @@ BEGIN
         [dw_is_deleted] BIT NOT NULL CONSTRAINT [DF_DRGKontakt_dw_is_deleted] DEFAULT 0,
         [dw_timestamp_insert] DATETIME2 NOT NULL CONSTRAINT [DF_DRGKontakt_dw_timestamp_insert] DEFAULT SYSUTCDATETIME(),
         [dw_timestamp_update] DATETIME2 NOT NULL CONSTRAINT [DF_DRGKontakt_dw_timestamp_update] DEFAULT SYSUTCDATETIME(),
+        -- From dim.Borger: set on INSERT, kept current by borger_keys_fct_DRGKontakt; last, as on a migrated table.
+        [dw_sk_Borger] INT NOT NULL CONSTRAINT [DF_DRGKontakt_dw_sk_Borger] DEFAULT -1,
+        [populationsansvar] NVARCHAR(50) NULL,
         CONSTRAINT [PK_Fct_DRGKontakt] PRIMARY KEY CLUSTERED ([dw_ek_DRGKontakt] ASC)
     ) ON [PRIMARY];
 

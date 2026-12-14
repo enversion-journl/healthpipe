@@ -20,14 +20,7 @@ The rest are stage-scoped operator jobs for re-running one layer on its own
 """
 
 import dagster as dg
-from jobs.fhir_ifdb_jobs import _max_concurrent
 from jobs.fhir_sof_jobs import codesystem_sfi_sync_assets, fhir_sof_infrastructure_assets
-
-# Cap per-run asset concurrency. SFI's XML ProcessPool multiplies each asset's
-# footprint, so the Definitions default of 8 exceeds the pod's memory; 4 fits.
-_dfm_multiprocess_executor = dg.multiprocess_executor.configured(
-    {"max_concurrent": _max_concurrent("FHIR_IFDB_DFM_MAX_CONCURRENT", 4)}
-)
 
 # ---------------------------------------------------------------------------
 # Asset selections
@@ -90,7 +83,6 @@ ifdb_archive_job = dg.define_asset_job(
 fhir_ifdb_dfm_job = dg.define_asset_job(
     name="fhir_ifdb_dfm_job",
     selection=fhir_ifdb_dfm_assets,
-    executor_def=_dfm_multiprocess_executor,
     description=(
         f"Transform {_IFDB_RESOURCES} from arc.* archive tables "
         "to FHIR resources and post to FHIR server. DFM checkpoint-based."
@@ -114,14 +106,13 @@ ifdb_dfm_daily_job = dg.define_asset_job(
         | codesystem_sfi_sync_assets
         | borger_dim_assets
     ),
-    executor_def=_dfm_multiprocess_executor,
     description=(
         f"The nightly IFDB → FHIR pipeline for {_IFDB_RESOURCES}: "
         "Oracle → ext → arc → identity union (ref.PatientIdentity) → FHIR server "
         "→ SOF fhir.* and the Borger chain (ref_patient_borger → "
         "ref_patient_address_borger → dim_Borger → dso_sync_dim_borger) → dw-keys on fhir.* "
         "→ DSO sync → index maintenance of the dw-key tables, and the SFI_datapoint refresh. "
-        "Triggered by ifdb_dfm_daily_schedule at 06:00 CET."
+        "Triggered by ifdb_dfm_daily_schedule at 23:00 CET."
     ),
 )
 

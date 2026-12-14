@@ -72,10 +72,3 @@ def test_a_programming_error_does_not_become_a_skip(monkeypatch):
     monkeypatch.setattr(modul, "sidst_indlaeste_leverance", _fejl)
     with pytest.raises(TypeError):
         modul.evaluate(_context(), job_name="cpr_ingest_job", mssql=object(), share=_SHARE)
-
-
-def test_the_sensor_is_built_on_the_given_job():
-    job = dg.define_asset_job(name="cpr_ingest_job_feature_x", selection="ext_cpr")
-    sensor = modul.build_cpr_backlog_sensor(job)
-    assert [j.name for j in sensor.jobs] == ["cpr_ingest_job_feature_x"]
-    assert sensor.default_status == dg.DefaultSensorStatus.STOPPED  # manual start per environment

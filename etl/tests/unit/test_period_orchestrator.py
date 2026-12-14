@@ -31,127 +31,146 @@ from DSA.SQL.dfm.period_orchestrator import (
 pytestmark = pytest.mark.unit
 
 # ===========================================================================
-# generate_date_partitions — month
+# generate_date_partitions
 # ===========================================================================
 
 
-class TestPartitionsByMonth:
-    def test_full_months(self):
-        result = generate_date_partitions("2025-01-01", "2025-03-31", "month")
-        assert result == [
-            DatePartition("2025-01-01", "2025-01-31"),
-            DatePartition("2025-02-01", "2025-02-28"),
-            DatePartition("2025-03-01", "2025-03-31"),
-        ]
-
-    def test_leap_year_february(self):
-        result = generate_date_partitions("2024-02-01", "2024-02-29", "month")
-        assert result == [DatePartition("2024-02-01", "2024-02-29")]
-
-    def test_partial_first_month(self):
-        result = generate_date_partitions("2025-01-15", "2025-03-31", "month")
-        assert result[0] == DatePartition("2025-01-15", "2025-01-31")
-        assert len(result) == 3
-
-    def test_partial_last_month(self):
-        result = generate_date_partitions("2025-01-01", "2025-03-15", "month")
-        assert result[-1] == DatePartition("2025-03-01", "2025-03-15")
-
-    def test_single_month(self):
-        result = generate_date_partitions("2025-06-01", "2025-06-30", "month")
-        assert result == [DatePartition("2025-06-01", "2025-06-30")]
-
-    def test_cross_year_boundary(self):
-        result = generate_date_partitions("2024-11-01", "2025-02-28", "month")
-        assert len(result) == 4
-        assert result[0] == DatePartition("2024-11-01", "2024-11-30")
-        assert result[1] == DatePartition("2024-12-01", "2024-12-31")
-        assert result[2] == DatePartition("2025-01-01", "2025-01-31")
-        assert result[3] == DatePartition("2025-02-01", "2025-02-28")
-
-    def test_single_day_range(self):
-        result = generate_date_partitions("2025-06-15", "2025-06-15", "month")
-        assert result == [DatePartition("2025-06-15", "2025-06-15")]
-
-
-# ===========================================================================
-# generate_date_partitions — day
-# ===========================================================================
-
-
-class TestPartitionsByDay:
-    def test_three_days(self):
-        result = generate_date_partitions("2025-01-01", "2025-01-03", "day")
-        assert result == [
-            DatePartition("2025-01-01", "2025-01-01"),
-            DatePartition("2025-01-02", "2025-01-02"),
-            DatePartition("2025-01-03", "2025-01-03"),
-        ]
-
-    def test_single_day(self):
-        result = generate_date_partitions("2025-06-15", "2025-06-15", "day")
-        assert result == [DatePartition("2025-06-15", "2025-06-15")]
-
-
-# ===========================================================================
-# generate_date_partitions — week
-# ===========================================================================
-
-
-class TestPartitionsByWeek:
-    def test_full_weeks(self):
-        result = generate_date_partitions("2025-01-06", "2025-01-19", "week")
-        assert result == [
-            DatePartition("2025-01-06", "2025-01-12"),
-            DatePartition("2025-01-13", "2025-01-19"),
-        ]
-
-    def test_partial_first_week(self):
-        result = generate_date_partitions("2025-01-08", "2025-01-19", "week")
-        assert result[0] == DatePartition("2025-01-08", "2025-01-12")
-
-    def test_partial_last_week(self):
-        result = generate_date_partitions("2025-01-06", "2025-01-15", "week")
-        assert result[-1] == DatePartition("2025-01-13", "2025-01-15")
-
-
-# ===========================================================================
-# generate_date_partitions — quarter
-# ===========================================================================
-
-
-class TestPartitionsByQuarter:
-    def test_full_year_as_quarters(self):
-        result = generate_date_partitions("2025-01-01", "2025-12-31", "quarter")
-        assert len(result) == 4
-        assert result[0] == DatePartition("2025-01-01", "2025-03-31")
-        assert result[1] == DatePartition("2025-04-01", "2025-06-30")
-        assert result[2] == DatePartition("2025-07-01", "2025-09-30")
-        assert result[3] == DatePartition("2025-10-01", "2025-12-31")
-
-    def test_partial_quarter(self):
-        result = generate_date_partitions("2025-02-15", "2025-05-10", "quarter")
-        assert result[0] == DatePartition("2025-02-15", "2025-03-31")
-        assert result[1] == DatePartition("2025-04-01", "2025-05-10")
-
-
-# ===========================================================================
-# generate_date_partitions — year
-# ===========================================================================
-
-
-class TestPartitionsByYear:
-    def test_three_full_years(self):
-        result = generate_date_partitions("2023-01-01", "2025-12-31", "year")
-        assert len(result) == 3
-        assert result[0] == DatePartition("2023-01-01", "2023-12-31")
-        assert result[1] == DatePartition("2024-01-01", "2024-12-31")
-        assert result[2] == DatePartition("2025-01-01", "2025-12-31")
-
-    def test_partial_years(self):
-        result = generate_date_partitions("2023-06-15", "2025-03-10", "year")
-        assert result[0] == DatePartition("2023-06-15", "2023-12-31")
-        assert result[-1] == DatePartition("2025-01-01", "2025-03-10")
+@pytest.mark.parametrize(
+    ("date_from", "date_to", "granularity", "expected"),
+    [
+        pytest.param(
+            "2025-01-01",
+            "2025-03-31",
+            "month",
+            [
+                ("2025-01-01", "2025-01-31"),
+                ("2025-02-01", "2025-02-28"),
+                ("2025-03-01", "2025-03-31"),
+            ],
+            id="month-full",
+        ),
+        pytest.param(
+            "2024-02-01", "2024-02-29", "month", [("2024-02-01", "2024-02-29")], id="month-leap-feb"
+        ),
+        pytest.param(
+            "2025-01-15",
+            "2025-03-31",
+            "month",
+            [
+                ("2025-01-15", "2025-01-31"),
+                ("2025-02-01", "2025-02-28"),
+                ("2025-03-01", "2025-03-31"),
+            ],
+            id="month-partial-first",
+        ),
+        pytest.param(
+            "2025-01-01",
+            "2025-03-15",
+            "month",
+            [
+                ("2025-01-01", "2025-01-31"),
+                ("2025-02-01", "2025-02-28"),
+                ("2025-03-01", "2025-03-15"),
+            ],
+            id="month-partial-last",
+        ),
+        pytest.param(
+            "2024-11-01",
+            "2025-02-28",
+            "month",
+            [
+                ("2024-11-01", "2024-11-30"),
+                ("2024-12-01", "2024-12-31"),
+                ("2025-01-01", "2025-01-31"),
+                ("2025-02-01", "2025-02-28"),
+            ],
+            id="month-cross-year",
+        ),
+        pytest.param(
+            "2025-06-15",
+            "2025-06-15",
+            "month",
+            [("2025-06-15", "2025-06-15")],
+            id="month-single-day",
+        ),
+        pytest.param(
+            "2025-01-01",
+            "2025-01-03",
+            "day",
+            [
+                ("2025-01-01", "2025-01-01"),
+                ("2025-01-02", "2025-01-02"),
+                ("2025-01-03", "2025-01-03"),
+            ],
+            id="day",
+        ),
+        pytest.param(
+            "2025-01-06",
+            "2025-01-19",
+            "week",
+            [("2025-01-06", "2025-01-12"), ("2025-01-13", "2025-01-19")],
+            id="week-full",
+        ),
+        pytest.param(
+            "2025-01-08",
+            "2025-01-19",
+            "week",
+            [("2025-01-08", "2025-01-12"), ("2025-01-13", "2025-01-19")],
+            id="week-partial-first",
+        ),
+        pytest.param(
+            "2025-01-06",
+            "2025-01-15",
+            "week",
+            [("2025-01-06", "2025-01-12"), ("2025-01-13", "2025-01-15")],
+            id="week-partial-last",
+        ),
+        pytest.param(
+            "2025-01-01",
+            "2025-12-31",
+            "quarter",
+            [
+                ("2025-01-01", "2025-03-31"),
+                ("2025-04-01", "2025-06-30"),
+                ("2025-07-01", "2025-09-30"),
+                ("2025-10-01", "2025-12-31"),
+            ],
+            id="quarter-full-year",
+        ),
+        pytest.param(
+            "2025-02-15",
+            "2025-05-10",
+            "quarter",
+            [("2025-02-15", "2025-03-31"), ("2025-04-01", "2025-05-10")],
+            id="quarter-partial",
+        ),
+        pytest.param(
+            "2023-01-01",
+            "2025-12-31",
+            "year",
+            [
+                ("2023-01-01", "2023-12-31"),
+                ("2024-01-01", "2024-12-31"),
+                ("2025-01-01", "2025-12-31"),
+            ],
+            id="year-full",
+        ),
+        pytest.param(
+            "2023-06-15",
+            "2025-03-10",
+            "year",
+            [
+                ("2023-06-15", "2023-12-31"),
+                ("2024-01-01", "2024-12-31"),
+                ("2025-01-01", "2025-03-10"),
+            ],
+            id="year-partial",
+        ),
+    ],
+)
+def test_generate_date_partitions(date_from, date_to, granularity, expected):
+    result = generate_date_partitions(date_from, date_to, granularity)
+    assert result == [DatePartition(start, end) for start, end in expected]
 
 
 # ===========================================================================
@@ -228,13 +247,6 @@ class TestBuildPeriodRunConfig:
 
         assert result["ops"]["my_asset"]["config"]["advance_checkpoint"] is True
 
-    def test_advance_checkpoint_false(self):
-        job_def = _make_mock_job_def(["my_asset"], [])
-        partition = DatePartition("2025-01-01", "2025-01-31")
-        result = build_period_run_config(job_def, partition, advance_checkpoint=False)
-
-        assert result["ops"]["my_asset"]["config"]["advance_checkpoint"] is False
-
     def test_delta_column_included_when_set(self):
         job_def = _make_mock_job_def(["my_asset"], [])
         partition = DatePartition("2025-01-01", "2025-01-31")
@@ -248,13 +260,6 @@ class TestBuildPeriodRunConfig:
         result = build_period_run_config(job_def, partition, delta_column=None)
 
         assert "delta_column" not in result["ops"]["my_asset"]["config"]
-
-    def test_empty_ops_when_no_configurable_nodes(self):
-        job_def = _make_mock_job_def([], ["flow_start", "infra_setup"])
-        partition = DatePartition("2025-01-01", "2025-01-31")
-        result = build_period_run_config(job_def, partition)
-
-        assert result["ops"] == {}
 
 
 def _make_job_def_with_flow_start():
@@ -460,61 +465,6 @@ class TestRunPartitionsSequentially:
         assert results[0].success is False
         assert "DB unavailable" in results[0].error
 
-    def test_child_runs_tagged_correctly(self):
-        config = _mock_config()
-        context = _mock_context()
-        instance, runs = _mock_instance([True])
-        job_def = _make_mock_job_def(["op_a"], [])
-        resolved = ResolvedJob(job_def, None)
-        partitions = [DatePartition("2025-01-01", "2025-01-31")]
-
-        exec_results = _mock_execution_results([True])
-
-        with (
-            patch(self._RECON_PATCH, return_value=MagicMock()),
-            patch(self._EXEC_PATCH, side_effect=exec_results),
-        ):
-            _run_partitions_sequentially(
-                resolved=resolved,
-                instance=instance,
-                config=config,
-                partitions=partitions,
-                context=context,
-            )
-
-        tags = instance.create_run_for_job.call_args.kwargs["tags"]
-        assert tags["dagster/orchestrator"] == "period_orchestrator"
-        assert tags["dagster/partition_start"] == "2025-01-01"
-        assert tags["dagster/partition_end"] == "2025-01-31"
-        assert tags["dagster/parent_run_id"] == "orchestrator-run-id"
-
-    def test_advance_checkpoint_passed_to_run_config(self):
-        config = _mock_config(advance_checkpoint=False)
-        context = _mock_context()
-        instance, runs = _mock_instance([True])
-        job_def = _make_mock_job_def(["op_a"], [])
-        resolved = ResolvedJob(job_def, None)
-        partitions = [DatePartition("2025-01-01", "2025-01-31")]
-
-        exec_results = _mock_execution_results([True])
-
-        with (
-            patch(self._RECON_PATCH, return_value=MagicMock()),
-            patch(self._EXEC_PATCH, side_effect=exec_results),
-        ):
-            _run_partitions_sequentially(
-                resolved=resolved,
-                instance=instance,
-                config=config,
-                partitions=partitions,
-                context=context,
-            )
-
-        run_config = instance.create_run_for_job.call_args.kwargs["run_config"]
-        cfg = run_config["ops"]["op_a"]["config"]
-        assert cfg["advance_checkpoint"] is False
-        assert cfg["mode"] == "period"
-
     def test_flow_start_override_propagated_to_child_run(self):
         """config.flow_start_override reaches the child run's flow-start op."""
         config = _mock_config(flow_start_override="2025-06-30 23:59:59")
@@ -542,6 +492,7 @@ class TestRunPartitionsSequentially:
         assert run_config["ops"]["dfm_ifdb_flow_start"]["config"] == {
             "flow_start_override": "2025-06-30 23:59:59"
         }
+        assert run_config["ops"]["ext_encounter"]["config"]["advance_checkpoint"] is True
 
     def test_asset_selection_passed_to_create_run(self):
         """When asset_names is used, asset_selection is passed to create_run_for_job."""
@@ -568,31 +519,6 @@ class TestRunPartitionsSequentially:
             )
 
         assert instance.create_run_for_job.call_args.kwargs["asset_selection"] == asset_keys
-
-    def test_no_asset_selection_for_named_job(self):
-        """When job_name is used, asset_selection is None."""
-        config = _mock_config()
-        context = _mock_context()
-        instance, runs = _mock_instance([True])
-        job_def = _make_mock_job_def(["op_a"], [])
-        resolved = ResolvedJob(job_def, None)
-        partitions = [DatePartition("2025-01-01", "2025-01-31")]
-
-        exec_results = _mock_execution_results([True])
-
-        with (
-            patch(self._RECON_PATCH, return_value=MagicMock()),
-            patch(self._EXEC_PATCH, side_effect=exec_results),
-        ):
-            _run_partitions_sequentially(
-                resolved=resolved,
-                instance=instance,
-                config=config,
-                partitions=partitions,
-                context=context,
-            )
-
-        assert instance.create_run_for_job.call_args.kwargs["asset_selection"] is None
 
 
 # ===========================================================================

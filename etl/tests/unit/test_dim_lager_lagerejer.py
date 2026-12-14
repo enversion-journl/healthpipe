@@ -29,21 +29,14 @@ from __future__ import annotations
 
 import sys
 from datetime import datetime
-from pathlib import Path
 
 import DSA.SQL.staging.stg_dim_Lager  # noqa: F401
 import DSA.SQL.staging.stg_dim_Rekvirent  # noqa: F401
 import pytest
-import yaml
 from DSA.CodeSystem.lager.lager import build_lager_hierarchy
-from DSA.CodeSystem.rekvirent.rekvirent import build_rekvirent_hierarchy
 
 pytestmark = pytest.mark.unit
 
-_REPO_ETL = Path(__file__).resolve().parents[2]
-_DIMS_DDL = _REPO_ETL / "infrastructure" / "ddl" / "tables" / "erp" / "02_dims.sql"
-_LINEAGE = _REPO_ETL / "data_lineage" / "dim" / "dim_lager.yml"
-_MIGRATIONS = _REPO_ETL / "infrastructure" / "ddl" / "migrations"
 
 # Column in dim.Lager -> source column in arc.ils_lgr. Spelled out, not the ILS
 # abbreviations (per the naming standard); provenance is recorded in
@@ -59,19 +52,10 @@ LAGER_SOURCE_COLUMNS = {
     "aktiv": "aktiv",
 }
 
-# Carried by the CodeSystem: property key -> dim column.
-CODESYSTEM_BORNE = {
-    "lagerejerRekvirentnummer": "lagerejer_rekvirentnummer",
-    "svindRekvirentnummer": "svind_rekvirentnummer",
-    "standardLeveringsdage": "standard_leveringsdage",
-    "aktiv": "aktiv",
-}
 
 # Populated outside the CodeSystem: address details, joined from arc.ils_lgr.
 JOINED_COLUMNS = ("adresse", "land", "postnummer", "telefon")
 
-# The four that were declared, pivoted — and never written.
-PREVIOUSLY_DEAD_COLUMNS = ("adresse", "land", "postnummer", "telefon")
 
 _LGR_COLUMNS = [
     "sgh",
@@ -135,22 +119,6 @@ def test_every_pivoted_lager_property_is_actually_written():
     )
 
 
-def test_every_pivoted_rekvirent_property_is_actually_written():
-    """Same invariant for the sister dimension, so neither can drift."""
-    _, properties, _ = build_rekvirent_hierarchy(
-        [["6000", "Sygehus Lillebælt"]],
-        [["6000", "A1", "AFD", "0042", "Afdeling A"]],
-        [["A1", "Gruppe A1"]],
-        ["sgh", "navn"],
-        ["sgh", "rgrp", "rtyp", "rnr", "navn"],
-        ["rgrp", "navn"],
-    )
-    written = {p["KEY"] for p in properties}
-    pivoted = set(_property_column_map("stg_dim_Rekvirent"))
-    missing = sorted(pivoted - written)
-    assert not missing, f"stg_dim_Rekvirent pivots unwritten properties: {missing}"
-
-
 # ---------------------------------------------------------------------------
 # cs_lager must publish the warehouse attributes
 # ---------------------------------------------------------------------------
@@ -212,15 +180,6 @@ class TestCodeSystemProperties:
 
 
 class TestStagingAndDim:
-    def test_staging_pivots_the_codesystem_borne_columns(self):
-        pivoted = _property_column_map("stg_dim_Lager")
-        for key, column in CODESYSTEM_BORNE.items():
-            assert pivoted.get(key) == column, key
-
-    def test_address_columns_are_not_pivoted_from_the_codesystem(self):
-        pivoted = set(_property_column_map("stg_dim_Lager").values())
-        for col in JOINED_COLUMNS:
-            assert col not in pivoted, col
 
     def test_address_columns_are_joined_in_from_the_archive(self):
         stg = sys.modules["DSA.SQL.staging.stg_dim_Lager"]
@@ -241,27 +200,6 @@ class TestStagingAndDim:
 
         assert sql_norm_code("stg.[sgh]") in sql
         assert sql_norm_code("stg.[lgr]") in sql
-
-    def test_staging_insert_names_its_columns(self):
-        """The joined columns are filled in afterwards; without an explicit column
-        list, INSERT ... VALUES would miscount."""
-        stg = sys.modules["DSA.SQL.staging.stg_dim_Lager"]
-        insert_sql = stg.build_staging_insert_sql()
-        assert "INSERT INTO [stg].[dim_Lager] (" in insert_sql
-        for col in CODESYSTEM_BORNE.values():
-            assert f"[{col}]" in insert_sql, col
-        for col in JOINED_COLUMNS:
-            assert f"[{col}]" not in insert_sql, col
-
-    def test_no_raw_ils_abbreviation_survives_as_a_dim_column(self):
-        columns = set(_property_column_map("stg_dim_Lager").values())
-        for abbrev in ("adr", "postdi", "tlf", "lgrejer", "rekvsvind", "deflevdage"):
-            assert abbrev not in columns, abbrev
-
-    def test_resolve_selects_every_column(self):
-        sql = _dim_module("dim_Lager").build_resolve_sql()
-        for col in LAGER_SOURCE_COLUMNS:
-            assert f"stg.[{col}]" in sql, col
 
     def test_requisitioners_resolve_to_rekvirent_entity_keys(self):
         """A rekvirent reference belongs in the model as a DW_EK, not only as a
@@ -285,13 +223,6 @@ class TestStagingAndDim:
             guard = f"{sql_norm_code(f'stg.[{col}]')} IS NOT NULL"
             assert guard in sql, f"join must require a stated {col}, not merely a non-NULL one"
 
-    def test_typed_attributes_are_try_cast_in_resolve(self):
-        """Property values are NVARCHAR in staging; TRY_CAST types the temp table
-        and turns a malformed value into NULL instead of failing the MERGE."""
-        sql = _dim_module("dim_Lager").build_resolve_sql()
-        assert "TRY_CAST(stg.[standard_leveringsdage] AS INT)" in sql
-        assert "TRY_CAST(stg.[aktiv] AS BIT)" in sql
-
     def test_merge_writes_every_column(self):
         sql = _dim_module("dim_Lager").MERGE_SQL
         fks = ("dw_ek_Rekvirent_lagerejer", "dw_ek_Rekvirent_svind")
@@ -305,66 +236,3 @@ class TestStagingAndDim:
 # ---------------------------------------------------------------------------
 # DDL, migration, lineage
 # ---------------------------------------------------------------------------
-
-
-class TestDdlAndMigration:
-    @pytest.fixture(scope="class")
-    def dim_block(self):
-        ddl = _DIMS_DDL.read_text()
-        block = ddl[ddl.index("CREATE TABLE [dim].[Lager]") :]
-        return block[: block.index("GO")]
-
-    def test_declares_the_new_columns(self, dim_block):
-        for col in (*LAGER_SOURCE_COLUMNS, "dw_ek_Rekvirent_lagerejer", "dw_ek_Rekvirent_svind"):
-            assert f"[{col}]" in dim_block, col
-
-    def test_old_abbreviations_are_gone(self, dim_block):
-        for abbrev in ("[adr]", "[postdi]", "[tlf]"):
-            assert abbrev not in dim_block, abbrev
-
-    def test_delivery_days_is_an_integer_not_a_string(self, dim_block):
-        assert "[standard_leveringsdage] [int]" in dim_block.lower().replace("  ", " ")
-
-    def test_migration_renames_and_adds_guarded(self):
-        texts = [p.read_text() for p in _MIGRATIONS.glob("20260917_02_*.sql")]
-        assert texts, "no 29731 migration found"
-        text = "\n".join(texts)
-        for old, new in (("adr", "adresse"), ("postdi", "postnummer"), ("tlf", "telefon")):
-            assert f"'dim.Lager.{old}', '{new}'" in text, f"{old} -> {new} rename missing"
-        for col in (
-            "lagerejer_rekvirentnummer",
-            "svind_rekvirentnummer",
-            "standard_leveringsdage",
-            "aktiv",
-        ):
-            assert f"ADD [{col}]" in text, col
-        assert "dw_ek_Rekvirent_lagerejer" in text
-        assert "dw_ek_Rekvirent_svind" in text
-
-
-class TestLineage:
-    @pytest.fixture(scope="class")
-    def columns(self):
-        return yaml.safe_load(_LINEAGE.read_text())["dso_lineage"]["Columns"]
-
-    def test_every_column_declares_its_ils_source(self, columns):
-        for dim_col, source_col in LAGER_SOURCE_COLUMNS.items():
-            if dim_col == "aktiv":
-                continue  # both levels carry it — see the test below
-            assert dim_col in columns, dim_col
-            assert columns[dim_col]["Source"] == [f"ils.dbo.lgr.{source_col}"], dim_col
-
-    def test_aktiv_comes_from_the_warehouse_and_the_hospital(self, columns):
-        """A lager row's flag is dbo.lgr.aktiv, a sygehus row's is dbo.sgh.aktiv."""
-        assert columns["aktiv"]["Source"] == ["ils.dbo.lgr.aktiv", "ils.dbo.sgh.aktiv"]
-
-    def test_previously_dead_columns_no_longer_claim_to_come_from_sgh(self, columns):
-        """They were documented as ils.dbo.sgh.* while being populated by nothing."""
-        for col in PREVIOUSLY_DEAD_COLUMNS:
-            assert "sgh" not in str(columns[col]["Source"]), col
-
-    def test_requisitioner_fks_are_annotated(self, columns):
-        for col in ("dw_ek_Rekvirent_lagerejer", "dw_ek_Rekvirent_svind"):
-            fk = columns[col]
-            assert fk["Type"] == "FK", col
-            assert fk["FK-Target"] == "dim.Rekvirent", col

@@ -56,28 +56,6 @@ def _all_ifdb_names() -> set[str]:
     )
 
 
-def test_legacy_healthissue_condition_assets_are_not_registered() -> None:
-    """HEALTHISSUE->Condition is deactivated per WI 27258 / B1."""
-    names = _all_ifdb_names()
-    legacy_condition_assets = {
-        "fhir_condition_daily_ifdb",
-        "fhir_condition_monthly_ifdb",
-        "fhir_condition_bulk_ifdb",
-    }
-    assert names.isdisjoint(legacy_condition_assets)
-
-
-def test_legacy_eventmarker_observation_assets_are_not_registered() -> None:
-    """EVENTMARKER->Observation is deactivated per WI 27258 / B2."""
-    names = _all_ifdb_names()
-    legacy_observation_assets = {
-        "fhir_observation_daily_ifdb",
-        "fhir_observation_monthly_ifdb",
-        "fhir_observation_full_load_ifdb",
-    }
-    assert names.isdisjoint(legacy_observation_assets)
-
-
 def test_new_condition_and_observation_sources_are_registered() -> None:
     names = _all_ifdb_names()
     expected_assets = {

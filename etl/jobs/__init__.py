@@ -40,6 +40,9 @@ from jobs.lpr3_jobs import lpr3_freshness_job, lpr3_ingest_job
 # Udredningsret job (SDS LPR_Udredningsret weekly snapshot -> ext -> arc)
 from jobs.udredningsret_jobs import udredningsret_ingest_job, udredningsret_publish_job
 
+# DWH borger keys (dw_sk_Borger on fct/dm after the nightly Borger chain)
+from jobs.dwh_borger_keys_jobs import dwh_borger_keys_job
+
 # FHIR IFDB jobs
 # Data quality jobs
 from jobs.data_quality_jobs import data_quality_job
@@ -73,6 +76,9 @@ from jobs.ifdb_dfm_jobs import (
     ifdb_dfm_daily_job,
     period_orchestrator_job,
 )
+
+# IFDB XML history unpack (bounded runs) and the read-source switch
+from jobs.ifdb_xml_history_jobs import ifdb_xml_history_job, ifdb_xml_read_source_job
 
 # ILS DFM archive job
 from jobs.ils_jobs import ils_archive_job
@@ -139,6 +145,7 @@ all_jobs = [
     lpr3_freshness_job,
     udredningsret_ingest_job,
     udredningsret_publish_job,
+    dwh_borger_keys_job,
     # DWH Lager Jobs
     lager_dim_job,
     # ERP Daily DFM Job (lagerbeholdning + KMD archive + dim.UNSPSC)
@@ -180,6 +187,8 @@ all_jobs = [
     fhir_sof_dfm_job,
     dfm_reset_job,
     period_orchestrator_job,
+    ifdb_xml_history_job,
+    ifdb_xml_read_source_job,
 ]
 
 # The dev-only reset job selects erp_faktura_reset_tables, whose registration is

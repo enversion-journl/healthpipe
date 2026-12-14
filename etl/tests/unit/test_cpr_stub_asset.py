@@ -103,20 +103,6 @@ def test_source_asset_classifies_caps_and_delegates_to_patient_service(source, c
     }
 
 
-def test_source_asset_does_not_create_patients_for_tier_a_or_b(source, monkeypatch):
-    _, asset, config_type, _, _ = source
-    resources, _ = _resources([("0101010101", "A"), ("0202020202", "B")])
-    ensure = MagicMock()
-    monkeypatch.setattr(cpr_stub_asset, "ensure_patients", ensure)
-
-    with _asset_context(resources) as context:
-        result = asset(context, config=config_type())
-
-    ensure.assert_not_called()
-    assert result.metadata["attempted_this_run"].value == 0
-    assert result.metadata["posted"].value == 0
-
-
 def test_patient_service_failure_fails_the_source_asset(source, monkeypatch):
     _, asset, config_type, _, _ = source
     resources, cursor = _resources([("0101010101", "C")])

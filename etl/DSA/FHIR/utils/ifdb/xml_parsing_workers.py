@@ -6,6 +6,7 @@
 
 """XML parse workers for AKTIVITETSRESULTAT."""
 
+from datetime import datetime
 from typing import Any
 
 from core.parallel import run_parallel_stage
@@ -14,7 +15,14 @@ from DSA.FHIR.utils.ifdb.aktivitetsresultat_config import (
     _XML_LOSSLESS_PARSE_STAGE,
 )
 from DSA.FHIR.utils.ifdb.aktivitetsresultat_identifiers import _build_aktivitets_id
-from DSA.FHIR.utils.ifdb.xml_aktivitetsresultat import (
+from DSA.FHIR.utils.ifdb.ward_unit_bed import parse_archive_datetime
+from DSA.FHIR.utils.ifdb.xml_archive_guard import (
+    raise_not_ready,
+    require_current_headers,
+    sample_ids,
+)
+from DSI.oracle.ifdb_xml import aktivitetsresultat_codec
+from DSI.oracle.ifdb_xml.aktivitetsresultat_parser import (
     AktivitetskontekstRow,
     AktivitetsresultatRow,
     parse_aktivitetsresultat_xml,
@@ -31,18 +39,20 @@ _LosslessParseResult = tuple[
 
 _XmlParseTask = tuple[int, int, str]
 
+_LosslessParseTask = tuple[int, int, str, datetime | None]
+
 _XmlComponentData = tuple[str | None, str | None]
 
 _XmlParseResult = tuple[int, list[_XmlComponentData], int, str | None]
 
 
-def _parse_xml_lossless_worker(task: _XmlParseTask) -> _LosslessParseResult:
+def _parse_xml_lossless_worker(task: _LosslessParseTask) -> _LosslessParseResult:
     """Worker for lossless XML parse -- returns full AktivitetsresultatRow list + KontekstRow."""
-    row_idx, aktivitets_id, xml_payload = task
+    row_idx, aktivitets_id, xml_payload, opdateret_tid = task
     error_message: str | None = None
     try:
         rows, kontekst = parse_aktivitetsresultat_xml(
-            xml_string=xml_payload, aktivitets_id=aktivitets_id
+            xml_string=xml_payload, aktivitets_id=aktivitets_id, opdateret_tid=opdateret_tid
         )
         xml_errors = 1 if (rows and rows[0].xml_status == -1) else 0
     except Exception as exc:
@@ -69,12 +79,19 @@ def _parse_xml_lossless_for_rows(
     n = len(rows)
     parsed_by_index: list[list[AktivitetsresultatRow] | None] = [None] * n
     kontekst_by_index: list[AktivitetskontekstRow | None] = [None] * n
-    tasks: list[_XmlParseTask] = []
+    tasks: list[_LosslessParseTask] = []
     for idx, row_dict in enumerate(rows):
         xml_data = row_dict.get("XML")
         if not xml_data:
             continue
-        tasks.append((idx, _build_aktivitets_id(row_dict.get("OBJEKT_ID")), str(xml_data)))
+        tasks.append(
+            (
+                idx,
+                _build_aktivitets_id(row_dict.get("OBJEKT_ID")),
+                str(xml_data),
+                parse_archive_datetime(row_dict.get("OPDATERET_TID")),
+            )
+        )
 
     if not tasks:
         return parsed_by_index, kontekst_by_index, 0
@@ -104,6 +121,116 @@ def _parse_xml_lossless_for_rows(
         logger.warning("Total XML parse errors: %d", xml_errors)
 
     return parsed_by_index, kontekst_by_index, xml_errors
+
+
+XML_UNPACK_ASSET = "arc_aktivitetsresultat_xml_ifdb"
+_ENTITY = "aktivitetsresultat"
+
+
+def load_parsed_rows_and_derivations_from_archive(
+    rows: list[dict[str, Any]],
+    mssql_target_staging: Any,
+    logger: Any,
+) -> tuple[
+    list[list[AktivitetsresultatRow] | None],
+    list[AktivitetskontekstRow | None],
+    list[aktivitetsresultat_codec.RowDerivations | None],
+    int,
+]:
+    """The unpacked XML of ``rows`` from the archive, by row index.
+
+    Returns ``(parsed_rows, kontekst, derivations, xml_errors)``: the first, second
+    and last are what ``_parse_xml_lossless_for_rows`` returns for the same rows;
+    ``derivations`` holds each row's stored ``RowDerivations``, or ``None`` for a row
+    without parsed rows or without stored derived values. A missing or stale header,
+    or one built with another ``MODELLERINGSNAVN``, raises ``XmlArchiveNotReadyError``;
+    a ``NOT_STORED`` parent is parsed here.
+    """
+    n = len(rows)
+    parsed_by_index: list[list[AktivitetsresultatRow] | None] = [None] * n
+    kontekst_by_index: list[AktivitetskontekstRow | None] = [None] * n
+    derived_by_index: list[aktivitetsresultat_codec.RowDerivations | None] = [None] * n
+    if not rows:
+        return parsed_by_index, kontekst_by_index, derived_by_index, 0
+
+    objekt_ids = [row_dict.get("OBJEKT_ID") for row_dict in rows]
+    with mssql_target_staging.get_connection() as conn:
+        unpacked = aktivitetsresultat_codec.load_unpacked(conn, objekt_ids)
+
+    require_current_headers(
+        rows, unpacked, _ENTITY, aktivitetsresultat_codec.HEADER_TABLE, XML_UNPACK_ASSET
+    )
+
+    not_stored = [
+        idx
+        for idx, objekt_id in enumerate(objekt_ids)
+        if unpacked[objekt_id][0].get("PARSE_OUTCOME")
+        == aktivitetsresultat_codec.OUTCOME_NOT_STORED
+    ]
+    skip = set(not_stored)
+
+    xml_errors = 0
+    logged_errors = 0
+    underived: list[Any] = []
+    other_model: list[Any] = []
+    max_logged_errors = _XML_LOSSLESS_PARSE_STAGE.max_logged_errors
+    for idx, objekt_id in enumerate(objekt_ids):
+        if idx in skip:
+            continue
+        header, elements = unpacked[objekt_id]
+        xml_rows, kontekst = aktivitetsresultat_codec.decode(
+            header, elements, parse_archive_datetime(rows[idx].get("OPDATERET_TID"))
+        )
+        parsed_by_index[idx] = xml_rows
+        kontekst_by_index[idx] = kontekst
+        document = aktivitetsresultat_codec.decode_derivations(header, elements)
+        if document is None:
+            underived.append(objekt_id)
+        elif document.model_name != rows[idx].get("MODELLERINGSNAVN"):
+            other_model.append(objekt_id)
+        elif xml_rows:
+            derived_by_index[idx] = aktivitetsresultat_codec.RowDerivations(xml_rows, document)
+        if header.get("PARSE_OUTCOME") == aktivitetsresultat_codec.OUTCOME_ERROR:
+            xml_errors += 1
+            if logged_errors < max_logged_errors:
+                # PARSE_ERROR holds the worker's own message, logged as-is.
+                logger.warning(
+                    header.get("PARSE_ERROR")
+                    or f"XML parse error for aktivitets_id={_build_aktivitets_id(objekt_id)}"
+                )
+                logged_errors += 1
+        elif xml_rows and xml_rows[0].xml_status == -1:
+            xml_errors += 1
+
+    if other_model:
+        raise_not_ready(
+            _ENTITY,
+            aktivitetsresultat_codec.HEADER_TABLE,
+            XML_UNPACK_ASSET,
+            "an unpacked XML header built with another MODELLERINGSNAVN",
+            other_model,
+        )
+    if underived:
+        logger.warning(
+            "%d row(s) were unpacked without derived values (derivation error); "
+            "they are computed while building (OBJEKT_ID %s)",
+            len(underived),
+            sample_ids(underived),
+        )
+
+    if xml_errors:
+        logger.warning("Total XML parse errors: %d", xml_errors)
+
+    if not_stored:
+        inline_parsed, inline_kontekst, inline_errors = _parse_xml_lossless_for_rows(
+            [rows[idx] for idx in not_stored], logger
+        )
+        for position, idx in enumerate(not_stored):
+            parsed_by_index[idx] = inline_parsed[position]
+            kontekst_by_index[idx] = inline_kontekst[position]
+        xml_errors += inline_errors
+
+    return parsed_by_index, kontekst_by_index, derived_by_index, xml_errors
 
 
 def _parse_xml_components_worker(task: _XmlParseTask) -> _XmlParseResult:

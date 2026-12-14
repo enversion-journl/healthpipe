@@ -110,8 +110,9 @@ castes.
 **Booleske værdier accepterer dansk ja/nej.** Andre varianter bliver hverken
 boolsk eller tekst — elementet droppes.
 
-**Dato og tid videreføres uændret som tekst.** *Aftager:* værdien kan være både
-dato og fuldt tidsstempel, uden tidszone. Håndtér begge former.
+**Dato og tid videreføres som tekst.** Et tidspunkt får dansk offset som alle
+IFDB-tidspunkter (del 5, "Tidspunkter fra IFDB"); en dato forbliver en dato. *Aftager:*
+værdien kan være både dato og fuldt tidsstempel med offset. Håndtér begge former.
 
 **Kodede svar får kun en fritekst, ingen kode.** *Aftager:* kolonnerne for
 kodesystem, kode og visningstekst er derfor **altid tomme** for skemamålinger, og

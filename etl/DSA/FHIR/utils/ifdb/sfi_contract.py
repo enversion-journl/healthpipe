@@ -13,7 +13,7 @@ registration side effects.
 
 from __future__ import annotations
 
-from DSA.FHIR.utils.ifdb.xml_aktivitetsresultat import AktivitetsresultatRow
+from DSI.oracle.ifdb_xml.aktivitetsresultat_parser import AktivitetsresultatRow
 from utils.fhir.identifier_systems import SYSTEM_IFDB_SFI
 
 SFI_SYSTEM = SYSTEM_IFDB_SFI

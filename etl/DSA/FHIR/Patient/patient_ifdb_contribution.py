@@ -12,16 +12,17 @@ from typing import Any
 
 import dagster as dg
 import oracledb
-from DSA.FHIR.Patient.patient_cpr_contribution import address_extensions
+from DSA.FHIR.Patient.patient_cpr_contribution import address_extensions, person_status_extension
 from DSA.FHIR.Patient.patient_identity import order_rows, row_cpr
 from DSA.FHIR.Patient.patient_ownership import USE_OFFICIAL
 from DSA.FHIR.utils.code_normalization import normalize_municipality_code
 from DSA.FHIR.utils.fhir_utils import fhir_date
 from DSA.FHIR.utils.ifdb.transforms import (
+    ifdb_datetime_to_fhir,
     is_true_flag,
     parse_clob_date,
-    parse_clob_datetime_safe,
 )
+from DSA.FHIR.utils.ifdb.ward_unit_bed import parse_archive_datetime
 from fhir.resources.R4B.address import Address
 from fhir.resources.R4B.extension import Extension
 from fhir.resources.R4B.humanname import HumanName
@@ -33,6 +34,7 @@ from utils.fhir.cpr_status import is_active, is_deceased, normalize_cpr_status
 from utils.fhir.fhir_extensions import (
     EXTENSION_ADDRESS_PROTECTION,
     EXTENSION_DISTRICT,
+    EXTENSION_LEGAL_GENDER_CHANGE,
     EXTENSION_MODTIDSPUNKT,
     EXTENSION_SOCIAL_DISTRICT,
 )
@@ -71,6 +73,7 @@ PATIENT_COLUMN_MAPPING: dict[str, str] = {
     "last_updated": "OPDATERET_TID",
     "is_deleted": "SLETTET",
     "modtidspunkt": "MODTIDSPUNKT",
+    "legal_gender_change": "JURIDISK_KOEN_SKIFTE_DATO",
 }
 
 
@@ -263,6 +266,7 @@ def transform_fhir_patient_ifdb(
             unknown_status_codes[status_text[:40]] += 1
         deceased = is_deceased(person_status_code)
         active = is_active(person_status_code)
+        status_code = normalize_cpr_status(person_status_code)
 
         # Build general practitioner reference
         doctor_name = get_column_value(row, "doctor_name")
@@ -274,10 +278,20 @@ def transform_fhir_patient_ifdb(
 
         # MODTIDSPUNKT extension (source receipt timestamp, per-row from IFDB)
         raw_modtidspunkt = get_column_value(row, "modtidspunkt")
-        modtidspunkt_fhir = parse_clob_datetime_safe(raw_modtidspunkt)
+        modtidspunkt_fhir = ifdb_datetime_to_fhir(raw_modtidspunkt)
         if modtidspunkt_fhir:
             extensions.append(
                 Extension(url=EXTENSION_MODTIDSPUNKT, valueDateTime=modtidspunkt_fhir)
+            )
+
+        # EPJ carries the status code without the date it took effect.
+        if status_code:
+            extensions.append(person_status_extension(status_code))
+
+        legal_gender_change = _date_value(get_column_value(row, "legal_gender_change"))
+        if legal_gender_change:
+            extensions.append(
+                Extension(url=EXTENSION_LEGAL_GENDER_CHANGE, valueDate=legal_gender_change)
             )
 
         # Address protection extension
@@ -343,6 +357,16 @@ def transform_fhir_patient_ifdb(
         )
     context.log.info(f"Transformed {len(patients)} patients to FHIR resources")
     return patients
+
+
+def _date_value(value: Any) -> str | None:
+    """A date from archive text (ISO or CLOB); None if empty or unreadable, logged if unreadable."""
+    parsed = parse_archive_datetime(value)
+    if parsed is None:
+        if value is not None and str(value).strip():
+            dg.get_dagster_logger().warning("Patient date value could not be read; omitted")
+        return None
+    return fhir_date(parsed)
 
 
 def _dedup_rows_by_cpr(rows: list[dict]) -> list[dict]:

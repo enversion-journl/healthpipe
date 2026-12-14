@@ -61,6 +61,9 @@ BEGIN
         [dw_is_deleted] BIT NOT NULL CONSTRAINT [DF_Udredningsforloeb_dw_is_deleted] DEFAULT 0,
         [dw_timestamp_insert] DATETIME2 NOT NULL CONSTRAINT [DF_Udredningsforloeb_dw_timestamp_insert] DEFAULT SYSUTCDATETIME(),
         [dw_timestamp_update] DATETIME2 NOT NULL CONSTRAINT [DF_Udredningsforloeb_dw_timestamp_update] DEFAULT SYSUTCDATETIME(),
+        -- From dim.Borger: set on INSERT, kept current by borger_keys_fct_Udredningsforloeb; last, as on a migrated table.
+        [dw_sk_Borger] INT NOT NULL CONSTRAINT [DF_Udredningsforloeb_dw_sk_Borger] DEFAULT -1,
+        [populationsansvar] NVARCHAR(50) NULL,
         CONSTRAINT [PK_Fct_Udredningsforloeb] PRIMARY KEY CLUSTERED ([dw_ek_Udredningsforloeb] ASC)
     ) ON [PRIMARY];
 
@@ -140,6 +143,9 @@ BEGIN
         [dw_is_deleted] BIT NOT NULL CONSTRAINT [DF_UdredningsretMarkoer_dw_is_deleted] DEFAULT 0,
         [dw_timestamp_insert] DATETIME2 NOT NULL CONSTRAINT [DF_UdredningsretMarkoer_dw_timestamp_insert] DEFAULT SYSUTCDATETIME(),
         [dw_timestamp_update] DATETIME2 NOT NULL CONSTRAINT [DF_UdredningsretMarkoer_dw_timestamp_update] DEFAULT SYSUTCDATETIME(),
+        -- From dim.Borger: set on INSERT, kept current by borger_keys_fct_UdredningsretMarkoer; last, as on a migrated table.
+        [dw_sk_Borger] INT NOT NULL CONSTRAINT [DF_UdredningsretMarkoer_dw_sk_Borger] DEFAULT -1,
+        [populationsansvar] NVARCHAR(50) NULL,
         CONSTRAINT [PK_Fct_UdredningsretMarkoer] PRIMARY KEY CLUSTERED ([dw_ek_UdredningsretMarkoer] ASC)
     ) ON [PRIMARY];
 

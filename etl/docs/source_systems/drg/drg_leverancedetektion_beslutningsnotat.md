@@ -60,7 +60,7 @@ i samme writers — en M og en U for T26 i samme ext producerer samme
 `KONTAKT_VAERDI` med forskellige værdier i de overlappende aktivitetsår, og
 `guard_key_uniqueness` klassificerer det (korrekt) som konfliktende
 dubletter og fejler kørslen. Adskilte jobs giver flere ext→arc-cyklusser pr.
-døgn, så **M og U kan begge landes samme nat** i stedet for at en restance
+døgn, så **M og U kan begge landes samme dag** i stedet for at en restance
 skal afvikles over to dage.
 
 Hvad delingen ellers rydder op i:
@@ -89,16 +89,22 @@ Fastlagte konsekvenser:
   alarm på begge spor.
 - **Psyk har sit eget månedsjob** (kun M-leverancer) og er uafhængigt af
   somatik i både kørsel, gate-asset og checkpoint.
-- **Tidspunkt: 20:00 CET.** Kriteriet er, at en leverancedag skal kunne nå at
-  være færdig før `ifdb_dfm_daily_schedule` kl. 06:00, fordi ingest-jobbene
-  også opretter stub-Patients (`drg_borger`), der først bliver en rigtig
-  `dw_ek_Borger` når den natlige DFM-kæde har mintet dem. Den oprindelige
-  anbefaling var 01:00 CET afhængigt af en *målt* load-tid for en fuld
-  M-leverance — hele køen, ikke én kørsel. Den måling blev aldrig lavet, og
-  køen bliver længere for hvert nyt takstår, så vinduet blev i stedet udvidet
-  fra 5 til 10 timer. Misses det, er konsekvensen ét døgns forsinkelse på
-  `drg_publish_job`, ikke en datafejl: `drg_publish_sensor` venter på kæden og
-  gen-opløser det, der stadig står på -1, en senere nat.
+- **Tidspunkt: 07:00 CET.** Leverancerne kopieres til sharet i et natligt
+  batch, der er færdigt før kl. 05. Ingest-jobbene opretter stub-Patients
+  (`drg_borger`), der først bliver en rigtig `dw_ek_Borger`, når den natlige
+  DFM-kæde (`ifdb_dfm_daily_schedule` kl. 23:00) har mintet dem. Publish venter
+  desuden på `dwh_borger_keys_job`, som kører efter kæden. En kø, der starter
+  kl. 07, er også på en M-dag færdig længe før kæden og publiceres samme nat. Er
+  køen stadig i gang, når `dwh_borger_keys_job` er færdigt, springer
+  `drg_publish_sensor` over, og konsekvensen er ét døgns forsinkelse på
+  `drg_publish_job`, ikke en datafejl: sensoren publicerer efter næste nats
+  `dwh_borger_keys_job` og gen-opløser det, der stadig står på -1.
+- **Køen starter ikke, mens `drg_publish_job` kører.** Publishen sætter sine
+  checkpoints, når den er færdig, så en arc-række, køen skriver under publishen,
+  ville havne under dem og aldrig blive læst. Leverancen indlæses ved næste
+  dags tick. En aktiv publish-kørsel, der er ældre end 12 timer, tæller ikke:
+  det er en kørsel, en død worker har efterladt i STARTED, og den må ikke
+  holde køen tilbage hver dag.
 - **Ugejobbet har intet selvstændigt schedule.** Det ville kunne overlappe
   en somatisk månedskørsel og ødelægge dens ext midt i et load — somatik-M
   og somatik-U deler ext-tabeller. U-kørsler bestilles derfor kun af
@@ -243,7 +249,7 @@ filtreret på status). Det sidste dækker det tilfælde, hvor et M-load løber
 ud over et døgn.
 
 **No-op-kørsler skal være billige, for der er mange af dem.** Køen indeholder
-hvert takstsystem hver nat, også de pensionerede, så på en stille nat er alle
+hvert takstsystem hver dag, også de pensionerede, så på en stille dag er alle
 4 somatik-kørsler no-ops. Det er kun acceptabelt, fordi et **tomt manifest er
 en erklæret no-op** (jf. manifest-afsnittet): arkiv-assetsene skal
 kortslutte på et tomt manifest FØR de opretter views, kører guards eller
@@ -940,12 +946,12 @@ skal merges for den.
 
 **schedule: LEVERET.** Tre ingest-jobs
 (`drg_ingest_somatik_maaned_job`, `drg_ingest_somatik_uge_job`,
-`drg_ingest_psyk_maaned_job`), to daglige kø-schedules kl. 20:00 (ét pr.
+`drg_ingest_psyk_maaned_job`), to daglige kø-schedules kl. 07:00 (ét pr.
 leverancetype) der hver bygger køen fra sharet og udsteder ÉN `RunRequest` på
 køens hoved med resten i et run-tag, samt `drg_queue_sensor`
 (`run_status_sensor` på SUCCESS) der fører køen videre. `run_key` pr.
 (leverancetype, kadence, takstsystem, dato) og et in-flight-tjek i schedulet
-dækker et M-load der løber over midnat. Ingen instans-konfiguration —
+dækker et load, der stadig kører ved næste tick. Ingen instans-konfiguration —
 kæden serialiserer. Forældelses-checket har sit eget job og schedule kl.
 07:00, uden for load-stien.
 
@@ -955,9 +961,12 @@ feature-branch-deployment: postfixet sidder på asset-nøglen, ikke på op'en.
 **Efterfølgende: `drg_publish_sensor`.** Orkestreringen dækkede kun ingest.
 `drg_publish_job` havde hverken schedule eller sensor og kunne derfor kun
 startes i hånden — rækkefølgen mod Borger-kæden var i praksis operatørens valg.
-Sensoren (`sensors/drg_publish_sensor.py`) fyrer jobbet på `ifdb_dfm_daily_job`
-SUCCESS. Det er en ren rækkefølge-mekanisme: `drg_publish_job` materialiserer
-IKKE `dim_Borger` (dens selection er de seks `drg_*`-grupper), så afhængigheden
+Sensoren (`sensors/drg_publish_sensor.py`) fyrer jobbet, når
+`dwh_borger_keys_job` er færdigt, ved SUCCESS, FAILURE og CANCELED. Det job kører efter
+`ifdb_dfm_daily_job` og skriver `dw_sk_Borger` på `fct.DRGKontakt`
+(`etl/docs/architecture/dwh_borger_keys.md`). Det er en ren rækkefølge-mekanisme:
+`drg_publish_job` materialiserer IKKE `dim_Borger` (dens selection er de seks
+`drg_*`-grupper og factens borgernøgleasset), så afhængigheden
 er en kryds-job-kant, Dagster ikke håndhæver på kørselstidspunktet — et ekstra
 cron ville kun flytte kapløbet.
 
@@ -1033,11 +1042,11 @@ forældelses-check-asset; alt-eller-intet-kortslutning pga. arkiv-invarianten.
    (filen er evalueret og indlæst), og tilstanden skal vises som
    "superseded" i asset-metadata, så den ikke læses som et fastlåst
    checkpoint.
-2. **Cron-tidspunkt: LUKKET.** Køen starter 20:00 CET. Målingen blev ikke
-   lavet; vinduet før 06:00 blev i stedet udvidet fra 5 til 10 timer, så en
-   fuld M-cyklus kan nå at blive færdig uden at kende load-tiden præcist. En
-   *målt* load-tid er stadig værd at have — den afgør, hvor tæt på grænsen vi
-   ligger, når takstårene lægger sig oven på hinanden.
+2. **Cron-tidspunkt: LUKKET.** Køen starter 07:00 CET, når nattens leverancer
+   ligger på sharet, og springer over, mens `drg_publish_job` kører. En kø, der
+   ikke er færdig, når `dwh_borger_keys_job` efter den natlige DFM-kæde slutter,
+   bliver publiceret efter næste nats kørsel af det job, fordi
+   `drg_publish_sensor` springer over, mens en kø er i gang.
 3. **Kæde-sensoren** er den eneste nye orkestreringsdel uden direkte
    forbillede i repoet (repoets `run_status_sensor`-mønstre starter et andet
    job, ikke den næste kørsel af samme job). Viser den sig besværlig, er en

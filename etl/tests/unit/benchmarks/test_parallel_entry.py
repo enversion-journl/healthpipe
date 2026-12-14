@@ -82,7 +82,12 @@ def _common_monkeypatch(monkeypatch, captured):
 
 
 @pytest.mark.unit
-def test_dependent_uses_relation_base_where(monkeypatch):
+@pytest.mark.parametrize(
+    ("table_type_kwargs", "expected_base_where"),
+    [({"table_type": TABLE_TYPE_DEPENDENT}, "[FK] IN (1,2)"), ({}, None)],
+    ids=["dependent", "transactional"],
+)
+def test_base_where_follows_table_type(monkeypatch, table_type_kwargs, expected_base_where):
     captured = {}
     _common_monkeypatch(monkeypatch, captured)
     monkeypatch.setattr(pe, "build_relation_where_clause", lambda *a, **k: "[FK] IN (1,2)")
@@ -92,8 +97,8 @@ def test_dependent_uses_relation_base_where(monkeypatch):
         source_table="child",
         target_table="child",
         description="d",
-        table_type=TABLE_TYPE_DEPENDENT,
         parallel_workers=4,
+        **table_type_kwargs,
     )
     res = pe.parallel_stream_extract_and_insert(
         _FakeCtx(),
@@ -104,8 +109,9 @@ def test_dependent_uses_relation_base_where(monkeypatch):
     )
     assert isinstance(res, TableLoadResult)
     assert res.row_count == 5
-    assert captured["base_where"] == "[FK] IN (1,2)"
-    assert "[FK] IN (1,2)" in captured["select_sqls"][0]
+    assert captured["base_where"] == expected_base_where
+    assert captured["source_system"] == "MySupply"
+    assert ("[FK] IN (1,2)" in captured["select_sqls"][0]) is (expected_base_where is not None)
 
 
 @pytest.mark.unit
@@ -173,27 +179,3 @@ def test_failed_worker_drops_partial_scratch_heap(monkeypatch):
             "MySupply",
         )
     assert dropped == ["t"]
-
-
-@pytest.mark.unit
-def test_transactional_has_no_base_where(monkeypatch):
-    captured = {}
-    _common_monkeypatch(monkeypatch, captured)
-    cfg = TableConfig(
-        output_name="o",
-        source_schema="dbo",
-        source_table="t",
-        target_table="t",
-        description="d",
-        parallel_workers=4,
-    )
-    res = pe.parallel_stream_extract_and_insert(
-        _FakeCtx(),
-        _FakeResource(_FakeConn()),
-        _FakeResource(_FakeConn()),
-        cfg,
-        "MySupply",
-    )
-    assert res.row_count == 5
-    assert captured["base_where"] is None
-    assert captured["source_system"] == "MySupply"

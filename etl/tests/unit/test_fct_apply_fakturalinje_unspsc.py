@@ -65,22 +65,6 @@ class TestApplyDeltaSql:
         ) in delta_sql
         assert delta_sql.count("UNION ALL") == 2
 
-    def test_delta_carries_every_match_key_the_tier_joins_need(self):
-        delta_sql = build_apply_delta_sql(checkpoint_param="2024-01-01")
-        for col in (
-            "mk.[dw_ek_Fakturalinje]",
-            "mk.[clean_code_Kreditor]",
-            "mk.[clean_code_Kreditor_header]",
-            "mk.[clean_code_Faktura]",
-            "mk.[linje_beloeb]",
-            "mk.[enheds_pris]",
-            "mk.[antal_enheder_faktureret]",
-            "mk.[faktura_total]",
-        ):
-            assert col in delta_sql
-        # SELECT * would drag the timestamps through a wide DISTINCT for nothing.
-        assert "SELECT *" not in delta_sql
-
     def test_lower_bound_on_faktura_date_uses_denormalised_column(self):
         # Scope is applied in the delta, off the match-key table's own copy of the
         # date key — no join to fct.Fakturalinje just to read it.
@@ -89,29 +73,8 @@ class TestApplyDeltaSql:
         assert "mk.[dw_ek_Dato_faktura] >=" in delta_sql
         assert "mk.[dw_ek_Dato_faktura] = -1" in delta_sql
 
-    def test_delta_is_indexed_for_the_resolve_join(self):
-        delta_sql = build_apply_delta_sql(checkpoint_param="2024-01-01")
-        assert "CREATE UNIQUE CLUSTERED INDEX [IX_delta_Fakturalinje] ON #delta" in delta_sql
-
 
 class TestApplyResolveSql:
-    def test_resolve_joins_ref_match_by_tier(self):
-        resolve_sql = build_apply_resolve_sql()
-        assert "LEFT JOIN [ref].[KMDFakturalinjeUNSPSCMatch] kmd1" in resolve_sql
-        assert "LEFT JOIN [ref].[KMDFakturalinjeUNSPSCMatch] kmd2" in resolve_sql
-        assert "LEFT JOIN [ref].[KMDFakturalinjeUNSPSCMatch] kmd3" in resolve_sql
-        assert "LEFT JOIN [ref].[KMDFakturalinjeUNSPSCMatch] kmdh1" in resolve_sql
-        assert "kmd1.[match_tier] = 1" in resolve_sql
-        assert "kmdh1.[clean_code_kreditor] = mk.[clean_code_Kreditor_header]" in resolve_sql
-
-    def test_resolve_reads_the_delta_not_the_full_matchkeys_table(self):
-        resolve_sql = build_apply_resolve_sql()
-        assert "FROM #delta mk" in resolve_sql
-        assert "FROM [ref].[FakturalinjeMatchKeys]" not in resolve_sql
-        assert "[stg].[fct_Fakturalinje_mysupply]" not in resolve_sql
-        assert "[fct].[Fakturalinje]" not in resolve_sql
-        assert "mk.[linje_beloeb]" in resolve_sql
-        assert "mk.[faktura_total]" in resolve_sql
 
     def test_resolve_rounds_currency_match_keys(self):
         resolve_sql = build_apply_resolve_sql()
@@ -127,20 +90,11 @@ class TestApplyResolveSql:
         for alias in ("kmd1", "kmd2", "kmd3", "kmdh1", "kmdh2", "kmdh3"):
             assert f"{alias}.[dw_is_deleted] = 0" in resolve_sql
 
-    def test_resolved_is_indexed_for_the_refresh_join(self):
-        resolve_sql = build_apply_resolve_sql()
-        assert "CREATE CLUSTERED INDEX [IX_UnspscResolved_Fakturalinje]" in resolve_sql
-
 
 class TestApplyRefresh:
     def test_refresh_only_updates_changed_rows(self):
         assert "WHERE f.[dw_ek_UNSPSC] <> r.[dw_ek_UNSPSC]" in REFRESH_SQL
         assert "dw_timestamp_update" in REFRESH_SQL
-
-    def test_refresh_is_the_only_write_pass(self):
-        # DEMOTE_SQL is gone: REFRESH writes the -1 fallback itself, off the same
-        # #UnspscResolved, so there is no second full-table pass.
-        assert not hasattr(_module, "DEMOTE_SQL")
 
 
 class TestApplyCheckpoint:

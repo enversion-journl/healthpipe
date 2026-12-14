@@ -15,12 +15,15 @@ so a future edit can't silently regress them:
 Mock cursors only -- no DB.
 """
 
+import re
 from types import SimpleNamespace
 from unittest.mock import MagicMock, patch
 
+import dqa.checks.sof_view_reconciliation as sof_view_module
 import pytest
 from dqa.model import Cadence, CheckSpecification, DqaSubject, ReplaySpec, Severity, Track
 from dqa.registry import CHECK_TYPES
+from DSA.FHIR.utils.sql_on_fhir.period_keys import PERIOD_START_SENTINEL
 
 pytestmark = pytest.mark.unit
 
@@ -234,6 +237,118 @@ def test_fhir_server_reconciliation_scopes_to_active_rows_with_delete_column():
     outcome, cursor = _fsr("dw_is_deleted", "encounter", [(5,), (0,), (0,)])
     sql = _all_sql(cursor)
     assert "IS NULL OR" in sql and "<> 1" in sql
+
+
+# --- sof_view_reconciliation: the view keys it compares --------------------------------
+
+
+class _FakeSofPg:
+    """Aidbox: the view's columns, then its rows; records every query."""
+
+    def __init__(self, columns: list[str], rows: list[tuple]):
+        self.columns = columns
+        self.rows = rows
+        self.queries: list[tuple[str, object]] = []
+
+    def get_connection(self):
+        fake = self
+
+        class _Cursor:
+            def __init__(self):
+                self.pending: list[tuple] = []
+
+            def __enter__(self):
+                return self
+
+            def __exit__(self, *exc):
+                return False
+
+            def execute(self, sql, params=None):
+                fake.queries.append((sql, params))
+                if "information_schema.columns" in sql:
+                    self.pending = [(c,) for c in fake.columns]
+                elif "FROM sof." in sql:
+                    self.pending = list(fake.rows)
+
+            def fetchone(self):
+                return ("0.1",)
+
+            def fetchall(self):
+                rows, self.pending = self.pending, []
+                return rows
+
+            def fetchmany(self, n):
+                rows, self.pending = self.pending[:n], self.pending[n:]
+                return rows
+
+        conn = SimpleNamespace(cursor=lambda name=None: _Cursor())
+        cm = MagicMock()
+        cm.__enter__ = MagicMock(return_value=conn)
+        cm.__exit__ = MagicMock(return_value=False)
+        return cm
+
+
+def test_sof_view_reconciliation_stages_keys_as_the_load_does_before_the_checkpoint():
+    """Keys reach staging as the SoF MERGE keys them, for resources before the checkpoint only.
+
+    An absent period start must become the sentinel the flat table holds, or every
+    forEachOrNull row is reported missing; and a resource at the checkpoint itself has
+    not been loaded yet, so its rows must not be compared. Flat rows count only while
+    live: the cleanup retires a row by setting dw_is_deleted, and must turn the check green.
+    """
+    checkpoint = "2026-11-18T10:00:00+00:00"
+    pg = _FakeSofPg(
+        ["patient_id", "address_period_start", "address_period_end"],
+        [("p1", None), ("p2", None)],
+    )
+    staged: list[tuple] = []
+
+    def _bulk_load(_conn, _cur, stage, _columns, batches):
+        rows = [row for batch in batches for row in batch]
+        if "sof_keys" in stage:
+            staged.extend(rows)
+        return len(rows)
+
+    cursor = MagicMock()
+    cursor.fetchone.return_value = (0, 0)
+    resources = SimpleNamespace(mssql_target_staging=_make_resource(cursor), fhir_database=pg)
+    subject = DqaSubject(
+        name="fhir_patient_address",
+        track=Track.FHIR,
+        table="fhir.Patient_Address",
+        resource_key="mssql_target_staging",
+        identity_column="patient_id",
+    )
+    spec = CheckSpecification(
+        "sof_view_reconciliation",
+        Severity.ERROR,
+        Cadence.WEEKLY,
+        {"view": "patient_address_view"},
+        requires=("fhir_database",),
+    )
+    checkpoints = MagicMock()
+    checkpoints.return_value.get_checkpoint.return_value = checkpoint
+    with (
+        patch.object(sof_view_module, "DfmManager", checkpoints),
+        patch.object(sof_view_module, "build_sof_stage_ddl", return_value="CREATE"),
+        patch.object(sof_view_module, "bulk_load", side_effect=_bulk_load),
+        patch.object(sof_view_module, "stage_fhir_server_ids", return_value=("##recent", 0)),
+    ):
+        CHECK_TYPES["sof_view_reconciliation"](MagicMock(), subject, spec, resources)
+
+    assert staged == [("p1", PERIOD_START_SENTINEL), ("p2", PERIOD_START_SENTINEL)]
+    ((view_sql, view_params),) = [(q, p) for q, p in pg.queries if "FROM sof." in q]
+    assert re.search(r"r\.ts\s*<\s*%s", view_sql, re.I), view_sql
+    assert not re.search(r"r\.ts\s*(<=|>=|>)", view_sql, re.I), view_sql
+    assert view_params == [checkpoint]
+    flat_reads = [
+        str(c.args[0])
+        for c in cursor.execute.call_args_list
+        if "[fhir].[Patient_Address]" in str(c.args[0])
+    ]
+    assert flat_reads, "the check never read the flat table: the scan is broken"
+    for sql in flat_reads:
+        assert re.search(r"f\.\[dw_is_deleted\]\s*<>\s*1", sql, re.I), sql
 
 
 class TestBoundColumnResolvesInTheSource:

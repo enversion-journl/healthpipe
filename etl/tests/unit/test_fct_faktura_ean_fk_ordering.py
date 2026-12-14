@@ -35,23 +35,14 @@ def _dep_key_strings(asset_def):
 
 
 @pytest.mark.unit
-class TestFctEanFkOrdering:
-    """Ensure both invoice facts run after the ean map/dim are built."""
-
-    def test_fct_faktura_depends_on_map_and_dim_ean(self):
-        deps = _dep_key_strings(_faktura)
-        missing = _REQUIRED_EAN_DEPS - deps
-        assert not missing, (
-            f"fct_Faktura is missing ean FK dependencies {sorted(missing)}. "
-            "It resolves dw_ek_EAN_regningsmodtager against map.EAN and must run "
-            f"after them. Current deps: {sorted(deps)}"
-        )
-
-    def test_fct_fakturalinje_depends_on_map_and_dim_ean(self):
-        deps = _dep_key_strings(_fakturalinje)
-        missing = _REQUIRED_EAN_DEPS - deps
-        assert not missing, (
-            f"fct_Fakturalinje is missing ean FK dependencies {sorted(missing)}. "
-            "It resolves dw_ek_EAN_regningsmodtager against map.EAN and must run "
-            f"after them. Current deps: {sorted(deps)}"
-        )
+@pytest.mark.parametrize(
+    "asset_def", [_faktura, _fakturalinje], ids=lambda a: a.key.to_user_string()
+)
+def test_invoice_fact_depends_on_map_and_dim_ean(asset_def):
+    deps = _dep_key_strings(asset_def)
+    missing = _REQUIRED_EAN_DEPS - deps
+    assert not missing, (
+        f"{asset_def.key.to_user_string()} is missing ean FK dependencies {sorted(missing)}. "
+        "It resolves dw_ek_EAN_regningsmodtager against map.EAN and must run "
+        f"after them. Current deps: {sorted(deps)}"
+    )

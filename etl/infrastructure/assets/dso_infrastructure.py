@@ -757,7 +757,8 @@ def dso_infra_fhir(
         metadata={
             "files_executed": list(results.keys()),
             "tables": (
-                "fhir.Patient, fhir.Patient_Address, fhir.Encounter, fhir.Encounter_Location, fhir.Observation, "
+                "fhir.Patient, fhir.Patient_Address, fhir.RelatedPerson, fhir.Encounter, "
+                "fhir.Encounter_Location, fhir.Observation, "
                 "fhir.Questionnaire, fhir.Questionnaire_item, fhir.QuestionnaireResponse, "
                 "fhir.QuestionnaireResponse_item, fhir.EpisodeOfCare, fhir.Location, "
                 "fhir.Organization, fhir.CarePlan, fhir.CarePlan_Activity, fhir.Appointment, "

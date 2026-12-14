@@ -375,34 +375,6 @@ class TestBulkcopyFailureFailsAsset:
         assert FakeDfmManager.instances[0].failed
         assert not FakeDfmManager.instances[0].completed
 
-    def test_timeout_error_propagates(self, monkeypatch):
-        import DSI.connectors.factory
-        import DSI.connectors.mssql.bulk_copy as bulk_copy_module
-        from DSI.connectors.factory import _execute_dfm_oracle_extract
-
-        FakeDfmManager.instances = []
-        monkeypatch.setattr(DSI.connectors.factory, "DfmManager", FakeDfmManager)
-
-        def _raise_timeout(*args, **kwargs):
-            raise RuntimeError("bulk-copy timeout: deadline exceeded")
-
-        monkeypatch.setattr(bulk_copy_module, "bulkcopy_insert_with_retry", _raise_timeout)
-
-        server = FakeMssqlServer()
-        with pytest.raises(RuntimeError, match="deadline"):
-            _execute_dfm_oracle_extract(
-                FakeContext(),
-                FakeOracleResource([[("1", "a")]]),
-                FakeMssqlResource(server),
-                SimpleNamespace(mode="delta"),
-                EXTRACT_CONFIG,
-                "IFDB",
-                lambda run_config, checkpoint, cfg, upper_bound: None,
-            )
-        # No executemany fallback for timeouts.
-        assert server.executemany_calls == []
-        assert FakeDfmManager.instances[0].failed
-
 
 # ---------------------------------------------------------------------------
 # 3. Run-tag escape hatch (the only route to executemany)

@@ -45,6 +45,13 @@ EXTENSION_ADDRESS_KVHX = "http://example.org/fhir/StructureDefinition/addressKvh
 # Delivery date of the latest CPR delivery that changed the register's fields on the citizen.
 EXTENSION_CPR_UPDATED = "http://example.org/fhir/StructureDefinition/cprUpdated"
 EXTENSION_ADDRESS_OFFICIAL = "http://hl7.org/fhir/StructureDefinition/address-official"
+# CPR's status code (code) and the date the status took effect (date; CPR gives none for 01-07).
+EXTENSION_PERSON_STATUS = "http://example.org/fhir/StructureDefinition/personStatus"
+# The current spouse or registered partner's personal number (record 012, status G or P), from
+# the register's contribution to the builder. Written as a RelatedPerson, never on Patient.
+EXTENSION_SPOUSE_IDENTIFIER = "http://example.org/fhir/StructureDefinition/spouseIdentifier"
+# Parish of residence on the current address (record 038): code with the parish name as display.
+EXTENSION_ADDRESS_PARISH = "http://example.org/fhir/StructureDefinition/addressParish"
 EXTENSION_DK_MUNICIPALITY_CODES = (
     "http://hl7.dk/fhir/core/StructureDefinition/dk-core-municipalityCodes"
 )
@@ -149,6 +156,10 @@ EXTENSION_ADDRESS_PROTECTION = "http://example.org/fhir/StructureDefinition/addr
 EXTENSION_RESIDENCE_MUNICIPALITY = (
     "http://example.org/fhir/StructureDefinition/residenceMunicipality"
 )
+# Parish of the current address, set by the Patient builder; absent on a protected Patient.
+EXTENSION_RESIDENCE_PARISH = "http://example.org/fhir/StructureDefinition/residenceParish"
+# Date of the legal gender change (EPJ: PATIENT_OPLYSNINGER_COLUMNA.JURIDISK_KOEN_SKIFTE_DATO).
+EXTENSION_LEGAL_GENDER_CHANGE = "http://example.org/fhir/StructureDefinition/legalGenderChange"
 
 # =============================================================================
 # CarePlan Activity Extension URLs

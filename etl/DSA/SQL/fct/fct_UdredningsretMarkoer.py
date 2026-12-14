@@ -26,6 +26,9 @@ marker whose code no longer appears on any live archive row also lands on -1,
 because map.Forloebsmarkoer is minted from the live rows only — see the UNMAPPED
 comment below, which is why that one guard is restricted to the live rows.
 
+A new row also gets dw_sk_Borger and populationsansvar from dim.Borger;
+borger_keys_fct_UdredningsretMarkoer keeps them current afterwards.
+
 No retirement step, unlike fct.Udredningsforloeb — and deliberately so. A
 forloeb is a GROUPING that can vanish without any archive row vanishing (its
 markers regroup under another start), so that fact has to retire what is no
@@ -59,8 +62,15 @@ and only counts are logged and reported.
 import dagster as dg
 from core.dfm_config import RunModeConfig
 from core.dfm_manager import DfmManager
+from core.mssql_application_lock import application_lock
 from core.resources import MSSQLResource
 from dagster import AssetExecutionContext, AssetKey, MaterializeResult, asset
+from DSA.SQL.borger_keys.config import BORGER_KEYS_CONFIG
+from DSA.SQL.borger_keys.engine import (
+    TABLE_LOCK_TIMEOUT_MS,
+    WRITTEN_COLUMNS,
+    new_row_keys_sql,
+)
 from DSA.SQL.staging.udredningsret_kolonner import (
     FCT_FORLOEB_DWH_TABLE,
     FCT_MARKOER_DWH_TABLE,
@@ -110,8 +120,10 @@ FACT_COLUMNS: tuple[str, ...] = (
 )
 
 _staged_selects = ",\n    ".join(f"src.[{c}]" for c in STAGED_COLUMNS)
-_src_cols = ",\n        ".join(f"src.[{c}]" for c in FACT_COLUMNS)
-_insert_cols = ",\n        ".join(f"[{c}]" for c in FACT_COLUMNS)
+# The borger keys are set on INSERT only; borger_keys_fct_* keeps them current afterwards.
+_key_selects, _key_apply = new_row_keys_sql(BORGER_KEYS_CONFIG["udredningsretmarkoer"], "src")
+_src_cols = ",\n        ".join(f"src.[{c}]" for c in (*FACT_COLUMNS, *WRITTEN_COLUMNS))
+_insert_cols = ",\n        ".join(f"[{c}]" for c in (*FACT_COLUMNS, *WRITTEN_COLUMNS))
 _cmp_src = ",\n        ".join(f"src.[{c}]" for c in FACT_COLUMNS)
 _cmp_tgt = ",\n        ".join(f"tgt.[{c}]" for c in FACT_COLUMNS)
 _updates = ",\n        ".join(f"tgt.[{c}] = src.[{c}]" for c in FACT_COLUMNS)
@@ -175,7 +187,8 @@ SELECT
     COALESCE(u.[dw_ek_Udredningsforloeb], -1) AS [dw_ek_Udredningsforloeb],
     hf.[dw_ek_Helbredsforloeb],
     COALESCE(fm.[dw_ek_Forloebsmarkoer], -1) AS [dw_ek_Forloebsmarkoer],
-    {_staged_selects}
+    {_staged_selects},
+    {_key_selects}
 
 INTO {TEMP_TABLE}
 FROM {FCT_MARKOER_TABLE} src
@@ -190,7 +203,8 @@ LEFT JOIN {MAP_FORLOEB_TABLE} u
     ON u.[clean_code_Udredningsforloeb] = src.[clean_code_Udredningsforloeb]
 
 LEFT JOIN {MAP_FORLOEBSMARKOER_TABLE} fm
-    ON fm.[clean_code_Forloebsmarkoer] = src.[clean_code_Forloebsmarkoer];
+    ON fm.[clean_code_Forloebsmarkoer] = src.[clean_code_Forloebsmarkoer]
+{_key_apply};
 
 -- Clustered but NOT unique on purpose: a duplicated staging row must reach the
 -- grain check below as a counted ValueError, not die as a failed index build.
@@ -333,6 +347,8 @@ SELECT
         AssetKey(["map_Helbredsforloeb"]),
         AssetKey(["map_Udredningsforloeb"]),
         AssetKey(["map_Forloebsmarkoer"]),
+        # A new row's dw_sk_Borger and populationsansvar are read from dim.Borger.
+        AssetKey(["dim_Borger"]),
         # The control total reads the archive directly (live rows).
         AssetKey(["arc_udredningsret_mont"]),
         # The counter control reads fct.Udredningsforloeb, so this fact must run
@@ -367,7 +383,15 @@ def fct_UdredningsretMarkoer(
     )
 
     try:
-        with mssql_target_staging.get_connection() as conn:
+        # Shared with the borger-key asset, which writes dw_sk_Borger on the same rows.
+        with (
+            application_lock(
+                mssql_target_staging,
+                BORGER_KEYS_CONFIG["udredningsretmarkoer"].lock_name,
+                timeout_ms=TABLE_LOCK_TIMEOUT_MS,
+            ),
+            mssql_target_staging.get_connection() as conn,
+        ):
             cursor = conn.cursor()
             try:
                 cursor.execute(f"SELECT COUNT(*) FROM {FCT_MARKOER_TABLE}")

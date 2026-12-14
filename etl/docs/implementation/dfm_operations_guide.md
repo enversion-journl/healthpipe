@@ -484,7 +484,9 @@ ops:
       flow_start_override: "2026-05-27 05:00:24"
 ```
 
-This is the same job `ifdb_dfm_daily_schedule` starts every morning. To load the history window by window, use `ifdb_fhir_fuldload_job` instead.
+This is the same job `ifdb_dfm_daily_schedule` starts every night. To load the history window by window, use `ifdb_fhir_fuldload_job` instead.
+
+The DQA sensors start one DQA run per calendar day and take the day from the start of the run they monitor. A manual run that starts after midnight therefore takes the day that the coming 23:00 run also starts on, and the DQA run for that 23:00 run is not started; on a Saturday the weekly DQA jobs are not started for it either. After such a manual run, start `dqa_fhir_daily_job` by hand once the night's run has succeeded, and on a Saturday also `dqa_fhir_weekly_job`, `dqa_dso_fhir_job` and `dqa_arc_ifdb_weekly_job`.
 
 ---
 
@@ -611,7 +613,7 @@ The whole IFDB → FHIR pipeline is one job:
 
 ```
 ┌────────────────────────────────────────────────────────┐
-│  ifdb_dfm_daily_job          ← 06:00 CET               │
+│  ifdb_dfm_daily_job          ← 23:00 CET               │
 │                                                        │
 │  flow-start → ext.* → arc.*                            │
 │      → FHIR server (Patient, EoC, Encounter, Location, │
@@ -627,7 +629,11 @@ The whole IFDB → FHIR pipeline is one job:
 
 ### How It Works
 
-1. **`ifdb_dfm_daily_job`** runs daily at 06:00 via `ifdb_dfm_daily_schedule`. Every
+1. **`ifdb_dfm_daily_job`** runs daily at 23:00 via `ifdb_dfm_daily_schedule`, which skips
+   while a run of the job created in the last 36 hours is still active. While
+   `cpr_ingest_job` is still running, the start moves to the schedule's 23:20 or
+   23:40 tick; the 23:40 tick starts the run whether or not the CPR job has
+   finished. Every
    stage is DFM checkpoint-based and unpartitioned, so the run needs no partition
    key and Dagster resolves the whole graph as one set of ordering edges.
 
@@ -893,17 +899,77 @@ nothing. From the next run:
 The run tag `sfi_datapoint/consumers_absent=true|false` overrides the row for one run; the full
 load passes it on to its steps.
 
-When the history is in, or before the first consumer arrives:
+Before a new full load, reset the full load's marker before `sfi_consumers_absent_start_job`. The
+marker is the row in `[meta].[DFMState]` that records the last window loaded; reset it with
+`usp_dfm_reset` (`@scope = N'backfill'`, `@schema_name = N'arc'`, `@table_name = N'ifdb_fuldload'`,
+`@new_value = NULL`). While the marker says the history is in, the next `full_infrastructure_setup`
+ends running without consumers again, and the new full load runs with consumers.
 
-1. Clear the row: `usp_dfm_reset` with `@scope = N'sfi_consumers'`, `@schema_name = N'fhir'`,
+The way back has two parts: one step at a release, then the store in bounded portions.
+
+**At a release.** The asset `sfi_consumers_absent_end` is part of `full_infrastructure_setup`
+and of no other setup job. It does nothing while the switch is off or the full load's history
+is not in, so a release before the full load is done leaves everything as it is, and so does
+one after a new full load has started during a rebuild. The history is in when the marker,
+on the day it was last written, had reached the month before that day's month. A later month
+change does not undo that: the new month is loaded by the daily chain. Once the history is in,
+it:
+
+1. Clears the progress of any earlier rebuild, empties `fhir.SFI_datapoint_store` on DSO under
+   the store's refresh lock, and records that in a row under scope `sfi_consumers_finish`. A
+   rerun finds the row and does not empty the store again.
+2. Rebuilds the consumer indexes that stand disabled, on DSO and on staging.
+3. Clears the switch. From the next run the DSO sync and the SQL-on-FHIR writes maintain the
+   consumer indexes as usual.
+
+While the `sfi_consumers_finish` row stands, `dso_refresh_sfi_datapoint_daily` stays paused, as
+it is while the switch is on. From the release until the last portion is in, the store is empty
+and then partly filled: consumers see only the partitions rebuilt so far.
+
+**In bounded portions.** The sensor `sfi_consumers_absent_finish_sensor` starts the next run of
+`sfi_consumers_absent_finish_job` as soon as the previous one ends, as long as the
+`sfi_consumers_finish` row stands, the same way `ifdb_xml_history_sensor` runs the XML history.
+It starts no run from 90 minutes before the daily IFDB chain's first tick until 10 minutes after
+its last, nor while the daily chain, a full load, an XML history run or another portion is
+active; a portion already started is not stopped, so one started just before the pause can run
+into the daily chain. It also starts nothing while the switch is still on, that is while the
+release step is under way, and nothing after a failed portion: fix the cause and start
+`sfi_consumers_absent_finish_job` by hand, and the sensor continues once that run succeeds. The
+XML history sensor in turn starts nothing while a portion is active. The sensor is stopped by
+default in every environment; turn it on to start the rebuild. Each run rebuilds one portion of
+the store:
+
+- The store is rebuilt in slices. A slice is a run of consecutive month partitions holding at
+  least 10 million resources. Each slice loads through the work table, is switched into the
+  store and is then recorded: the row under scope `sfi_store_rebuild_done` holds the number of
+  the last partition that is in the store.
+- A portion always runs its first slice, and starts another only while fewer resources than
+  its budget are in: run config `max_resources`, default 10 million, so one slice per run
+  unless a slice is smaller. The slice in progress is always finished.
+- The first portion checks the QR → SFI join gap, which reads every QR item, and records the
+  checkpoint it read under scope `sfi_store_rebuild_start`. It also lists every source resource
+  with its partition in `fhir.SFI_datapoint_store_genopbygning`; later portions read their
+  slices from that list, which is emptied when the last slice is in. Resources written after
+  the listing reach the store with the first daily refresh.
+- When the last slice is in, the store gets the checkpoint from `sfi_store_rebuild_start`, so
+  the first daily refresh picks up everything written during the rebuild. The two rebuild rows
+  and the `sfi_consumers_finish` row are cleared, and the sensor starts nothing more.
+
+A portion that stops midway is continued by the next one, with the slice after the last
+recorded one. The slice that was under way is built again from its start; its rows never
+became visible in the store.
+
+A portion whose process died can stand as STARTED in Dagster. For up to 24 hours it then blocks
+this sensor and the XML history sensor. Mark it as canceled (Terminate, "Force termination
+immediately"); a canceled portion does not stop the sensor, a failed one does.
+
+To bring consumers back by hand before the history is in:
+
+1. Clear the switch: `usp_dfm_reset` with `@scope = N'sfi_consumers'`, `@schema_name = N'fhir'`,
    `@table_name = N'SFI_datapoint_store'` and `@new_value = NULL`.
 2. Rebuild the indexes left disabled, on staging and on DSO:
    `ALTER INDEX ALL ON [fhir].[QuestionnaireResponse] REBUILD;` and the same for
-   `[fhir].[QuestionnaireResponse_item]`. Skip it and the next SOF load and DSO sync of each
-   table rebuild them instead, inside that run.
+   `[fhir].[QuestionnaireResponse_item]`.
 3. On DSO: `TRUNCATE TABLE [fhir].[SFI_datapoint_store];`
 4. Run `sfi_datapoint_reconciliation_job`. With every partition empty it loads through the
    work table and switches the partitions in; it sets the checkpoint when it finishes.
-
-Rebuild the store from empty, not on top of the old rows: the reconciliation deletes without a
-date window, so against a populated store every batch scans all of it.

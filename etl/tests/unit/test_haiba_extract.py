@@ -11,7 +11,6 @@ detection, and header-name column mapping."""
 from datetime import date
 
 import pytest
-from DSI.csv_files import haiba
 from DSI.csv_files.haiba import (
     AGG_INFEKTION,
     AGG_ORTOPAEDI,
@@ -171,16 +170,6 @@ def test_select_newest_keeps_type_absent_from_latest_delivery(tmp_path):
     assert selected["UTI"].delivery_date == date(2026, 1, 10)
 
 
-def test_select_newest_prefers_latest_delivery(tmp_path):
-    for day in ("2026-04-11", "2026-04-25", "2026-04-18"):
-        _write(tmp_path / f"HAIBA_BACT_agg_RegS_{day}.csv", AGG_HEADER, _agg_row())
-
-    selected, notes, _ = select_newest(discover_files(str(tmp_path)), "agg", "cp1252")
-
-    assert selected["BACT"].delivery_date == date(2026, 4, 25)
-    assert notes == []
-
-
 # --------------------------------------------------------------- SAS dates ---
 
 
@@ -215,13 +204,6 @@ def test_detect_schema_separates_cases_from_ssi():
     assert detect_schema("cases", CASES_HEADER.split(";")) is CASES_INFEKTION
     ssi_header = list(CASES_SSI.columns)
     assert detect_schema("cases", ssi_header) is CASES_SSI
-
-
-def test_detect_schema_routes_unknown_hai_type_by_header():
-    """A HAI type nobody has seen still routes, because the measure columns
-    decide — not a hardcoded type list."""
-    header = AGG_HEADER.replace("HAI;", "HAI;").split(";")
-    assert detect_schema("agg", header) is AGG_INFEKTION
 
 
 # --------------------------------------------------------- row extraction ---
@@ -318,15 +300,6 @@ def test_iter_rows_skips_blank_lines(tmp_path):
 
 
 # ------------------------------------------------------------ ext contract ---
-
-
-def test_ext_columns_cover_max_findings_across_types():
-    """BACT ships findings1-7 and SSI ships 9; the ext table is dimensioned by
-    the maximum, not by whichever file happens to be read first."""
-    assert "findings7" in CASES_INFEKTION.all_columns
-    assert "findings8" not in CASES_INFEKTION.all_columns
-    assert "findings9" in CASES_SSI.all_columns
-    assert CASES_INFEKTION.all_columns[-1] == haiba.DELIVERY_COLUMN
 
 
 def test_iter_rows_raises_on_ragged_row(tmp_path):

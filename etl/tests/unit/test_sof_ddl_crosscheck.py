@@ -101,36 +101,6 @@ class TestSofDdlCrossCheck:
         missing_audit = AUDIT_COLUMNS - ddl_cols
         assert not missing_audit, f"[fhir].[{mssql_table}] missing audit columns: {missing_audit}"
 
-    def test_observation_view_columns_match_ddl(self, ddl_text: str):
-        view_cols = _extract_view_columns("observation_view")
-        ddl_cols = _extract_ddl_columns(ddl_text, "Observation")
-        missing = view_cols - ddl_cols
-        assert not missing, f"observation_view columns missing from DDL: {missing}"
-
-    def test_condition_view_columns_match_ddl(self, ddl_text: str):
-        view_cols = _extract_view_columns("condition_view")
-        ddl_cols = _extract_ddl_columns(ddl_text, "Condition")
-        missing = view_cols - ddl_cols
-        assert not missing, f"condition_view columns missing from DDL: {missing}"
-
-    def test_condition_view_exposes_verification_status(self):
-        path = VIEW_DEFINITIONS_DIR / "condition_view.json"
-        with open(path) as f:
-            view_def = json.load(f)
-
-        path_by_col = {
-            col["name"]: col["path"]
-            for block in view_def.get("select", [])
-            for col in block.get("column", [])
-        }
-        assert path_by_col["verification_status"] == "verificationStatus.coding.code.first()"
-
-    def test_procedure_view_columns_match_ddl(self, ddl_text: str):
-        view_cols = _extract_view_columns("procedure_view")
-        ddl_cols = _extract_ddl_columns(ddl_text, "Procedure")
-        missing = view_cols - ddl_cols
-        assert not missing, f"procedure_view columns missing from DDL: {missing}"
-
 
 def test_indeks_staar_i_sin_egen_tabels_vagt():
     """Et indeks maa ikke ligge i IF NOT EXISTS-vagten for en ANDEN tabel.

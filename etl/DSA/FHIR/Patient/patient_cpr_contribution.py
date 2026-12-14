@@ -29,6 +29,13 @@ from DSA.FHIR.Patient.patient_contributions import USE_OLD
 from DSA.FHIR.Patient.patient_ownership import SOURCE_CPR, USE_OFFICIAL
 from DSA.FHIR.utils.field_ownership import Contribution
 from DSA.FHIR.utils.ifdb.arc_lookup import chunked_in_fetch
+from DSA.SQL.ref.cpr_vejadresse import (
+    ADDRESS_TABLE,
+    ROAD_TABLE,
+    address_key,
+    lookup_tables_filled,
+    road_key,
+)
 from DSI.csv_files.cpr_publication import published_cpr
 from fhir.resources.R4B.address import Address
 from fhir.resources.R4B.codeableconcept import CodeableConcept
@@ -43,17 +50,21 @@ from utils.fhir.cpr_status import is_active, is_deceased, normalize_cpr_status
 from utils.fhir.fhir_extensions import (
     EXTENSION_ADDRESS_KVHX,
     EXTENSION_ADDRESS_OFFICIAL,
+    EXTENSION_ADDRESS_PARISH,
     EXTENSION_ADDRESS_PROTECTION,
     EXTENSION_CPR_UPDATED,
     EXTENSION_DK_MUNICIPALITY_CODES,
     EXTENSION_FATHER_IDENTIFIER,
     EXTENSION_MOTHER_IDENTIFIER,
     EXTENSION_PATIENT_CITIZENSHIP,
+    EXTENSION_PERSON_STATUS,
+    EXTENSION_SPOUSE_IDENTIFIER,
 )
 from utils.fhir.identifier_systems import (
     SYSTEM_CPR,
     SYSTEM_CPR_LANDEKODE,
     SYSTEM_CPR_PERSON_ID,
+    SYSTEM_CPR_SOGNEKODE,
     SYSTEM_DK_MARITAL_STATUS,
     SYSTEM_DK_MUNICIPALITY_CODES,
     SYSTEM_V3_MARITAL_STATUS,
@@ -62,8 +73,13 @@ from utils.fhir.identifier_systems import (
 # Type 0001 is name and address protection; the other protection types are not.
 NAME_ADDRESS_PROTECTION = "0001"
 
-# Correction codes on 023 where the row does not apply: K is corrected, A is withdrawn.
-UGYLDIGE_ADRESSEKODER = frozenset({"K", "A"})
+# Correction codes on 023 where the row does not apply: K is corrected, A is withdrawn, and Æ
+# is the old coding from before 2007 of a period that a row with today's codes carries.
+UGYLDIGE_ADRESSEKODER = frozenset({"K", "A", "Æ"})
+
+# Marital statuses with a current spouse or registered partner; the other statuses keep the
+# former spouse's number on 012, which is not a spouse.
+SPOUSE_STATUSES = frozenset({"G", "P"})
 
 # CPR's marital status (record type 012) per dk-core: HL7 v3 plus dk-core's P and O.
 # D is not a marital status; the death is in Patient.deceased.
@@ -79,7 +95,10 @@ CIVILSTAND: dict[str, tuple[str, str, str, str]] = {
 
 # The column names are CPR's own field names in lower case.
 REGISTER_TABLES: dict[str, tuple[str, tuple[str, ...]]] = {
-    "person": ("arc.cpr_001_person", ("pnr", "leverance_dato", "status", "koen", "foed_dt")),
+    "person": (
+        "arc.cpr_001_person",
+        ("pnr", "leverance_dato", "status", "statushaenstart", "koen", "foed_dt"),
+    ),
     "address": (
         "arc.cpr_002_adresse",
         (
@@ -107,13 +126,26 @@ REGISTER_TABLES: dict[str, tuple[str, tuple[str, ...]]] = {
         ("pnr", "leverance_dato", "fornvn", "melnvn", "efternvn", "adrnvn"),
     ),
     "citizenship": ("arc.cpr_010_statsborgerskab", ("pnr", "leverance_dato", "landekode")),
-    "marital": ("arc.cpr_012_civilstand", ("pnr", "leverance_dato", "civst")),
+    "marital": ("arc.cpr_012_civilstand", ("pnr", "leverance_dato", "civst", "aegtepnr")),
     "parents": ("arc.cpr_015_foraeldre", ("pnr", "leverance_dato", "pnrmor", "pnrfar")),
     "history_addresses": (
         "arc.cpr_023_historisk_adresse",
-        ("pnr", "leverance_dato", "annkor", "komkod", "tilflydto", "fraflydto", "adresse_uuid"),
+        (
+            "pnr",
+            "leverance_dato",
+            "annkor",
+            "komkod",
+            "vejkod",
+            "husnr",
+            "etage",
+            "sidedoer",
+            "tilflydto",
+            "fraflydto",
+            "adresse_uuid",
+        ),
     ),
     "person_id": ("arc.cpr_037_personid", ("pnr", "leverance_dato", "person_id")),
+    "parish": ("arc.cpr_038_sogn", ("pnr", "leverance_dato", "sognekode", "sognenvn")),
 }
 PERSON_TABLE = REGISTER_TABLES["person"][0]
 _MULTI_ROW = ("protections", "history_addresses")
@@ -131,8 +163,13 @@ class RegisterPerson:
     marital: dict | None = None
     parents: dict | None = None
     person_id: dict | None = None
+    parish: dict | None = None
     protections: tuple[dict, ...] = ()
     history_addresses: tuple[dict, ...] = ()
+    # For the historical addresses' street and postcode: ref.CPRAdresseUUID rows by UUID and
+    # ref.CPRVejadresse rows by road key.
+    addresses_by_uuid: dict[str, dict] = field(default_factory=dict)
+    streets: dict[str, dict] = field(default_factory=dict)
 
 
 @dataclass
@@ -141,6 +178,9 @@ class RegisterRows:
 
     single: dict[str, dict[str, dict]] = field(default_factory=dict)
     multi: dict[str, dict[str, list[dict]]] = field(default_factory=dict)
+    # The street lookups for the batch's historical addresses, as on RegisterPerson.
+    addresses_by_uuid: dict[str, dict] = field(default_factory=dict)
+    streets: dict[str, dict] = field(default_factory=dict)
 
 
 # ---------------------------------------------------------------------------
@@ -264,16 +304,43 @@ def _gender(reg: RegisterPerson) -> str | None:
     return {"M": "male", "K": "female"}.get(koen)
 
 
+def _street_line(street: str | None, row: dict) -> str | None:
+    """Street name, house number, floor and side; nothing without a street name."""
+    if street is None:
+        return None
+    husnr = (_text(row.get("husnr")) or "").lstrip("0")
+    parts = [street, husnr, _text(row.get("etage")), _text(row.get("sidedoer"))]
+    return " ".join(p for p in parts if p)
+
+
 def _address_line(reg: RegisterPerson) -> str | None:
     """Plain-text address (003), otherwise street name, house number, floor and side from 002."""
     standard = _text((reg.plain_address or {}).get("standardadr"))
     if standard:
         return standard
     row = reg.address or {}
-    husnr = (_text(row.get("husnr")) or "").lstrip("0")
-    parts = [_text(row.get("vejnvn")), husnr, _text(row.get("etage")), _text(row.get("sidedoer"))]
-    line = " ".join(p for p in parts if p)
-    return line or None
+    return _street_line(_text(row.get("vejnvn")), row)
+
+
+def _historical_street(reg: RegisterPerson, row: dict) -> tuple[str | None, str | None, str | None]:
+    """Line, postcode and district for a 023 row: by its UUID, otherwise by its road code."""
+    address = reg.addresses_by_uuid.get(address_key(row.get("adresse_uuid")) or "") or {}
+    street = _text(address.get("vejnavn"))
+    if street is not None:
+        return (
+            _street_line(street, row),
+            _code(address.get("postnr")),
+            _text(address.get("postdistrikt")),
+        )
+    road = reg.streets.get(road_key(row.get("komkod"), row.get("vejkod")) or "") or {}
+    house = reg.streets.get(road_key(row.get("komkod"), row.get("vejkod"), row.get("husnr")) or "")
+    # A road with several postcodes has no postcode of its own; the house number's wins.
+    postal = house if house and _code(house.get("postnr")) else road
+    return (
+        _street_line(_text(road.get("vejnavn")), row),
+        _code(postal.get("postnr")),
+        _text(postal.get("postdistrikt")),
+    )
 
 
 def _current_address(reg: RegisterPerson) -> Address | None:
@@ -286,6 +353,9 @@ def _current_address(reg: RegisterPerson) -> Address | None:
     city = _text(plain.get("bynavn")) or _text(plain.get("postdisttxt"))
     start = _date(row.get("tilflydto"))
     extensions = address_extensions(row.get("komkod"), row.get("adresse_uuid"), official=True)
+    parish = _parish(reg)
+    if parish is not None:
+        extensions = [*(extensions or []), parish]
     if not any([line, postal, city, start, extensions]):
         return None
     return Address(
@@ -299,8 +369,24 @@ def _current_address(reg: RegisterPerson) -> Address | None:
     )
 
 
+def _parish(reg: RegisterPerson) -> Extension | None:
+    """The parish of residence (038) with code and name; it belongs to the current address."""
+    row = reg.parish or {}
+    code = _code(row.get("sognekode"))
+    if code is None:
+        return None
+    return Extension(
+        url=EXTENSION_ADDRESS_PARISH,
+        valueCodeableConcept=CodeableConcept(
+            coding=[
+                Coding(system=SYSTEM_CPR_SOGNEKODE, code=code, display=_text(row.get("sognenvn")))
+            ]
+        ),
+    )
+
+
 def _historical_addresses(reg: RegisterPerson, current_start: str | None) -> list[Address]:
-    """One address period per start from 023, without corrected (K) and withdrawn (A) rows.
+    """One address period per start from 023, without corrected, withdrawn and recoded rows.
 
     On the same start the latest move-out wins, and the current address wins over a historical one.
     """
@@ -316,8 +402,14 @@ def _historical_addresses(reg: RegisterPerson, current_start: str | None) -> lis
             # A historical period without an end would overlap all later periods.
             _UFORTOLKEDE["historisk_adresse_uden_slut"] += 1
             continue
+        line, postal, district = _historical_street(reg, row)
+        if line is None:
+            _UFORTOLKEDE["historisk_adresse_uden_vej"] += 1
         candidate = Address(
             use="old",
+            line=[line] if line else None,
+            postalCode=postal,
+            city=district,
             country="DK",
             period=Period(start=start, end=end),
             extension=address_extensions(
@@ -375,6 +467,7 @@ def _cpr_updated(reg: RegisterPerson) -> Extension | None:
         reg.marital,
         reg.parents,
         reg.person_id,
+        reg.parish,
         *reg.protections,
         *reg.history_addresses,
     ]
@@ -399,7 +492,34 @@ def _citizenship(reg: RegisterPerson) -> Extension | None:
     )
 
 
-def _parent(url: str, value: object) -> Extension | None:
+def person_status_extension(code: str, since: str | None = None) -> Extension:
+    """The status code and, when known, the date it took effect, as both owners write it."""
+    parts = [Extension(url="code", valueString=code)]
+    if since:
+        parts.append(Extension(url="date", valueDate=since))
+    return Extension(url=EXTENSION_PERSON_STATUS, extension=parts)
+
+
+def _person_status(reg: RegisterPerson) -> Extension | None:
+    """CPR's status code with the date it took effect, when CPR gives one."""
+    code = normalize_cpr_status(reg.person.get("status"))
+    if code is None:
+        return None
+    return person_status_extension(code, _date(reg.person.get("statushaenstart")))
+
+
+def _spouse(reg: RegisterPerson) -> Extension | None:
+    """The current spouse or registered partner; a former spouse's number is not asserted."""
+    marital = reg.marital or {}
+    if (_text(marital.get("civst")) or "").upper() not in SPOUSE_STATUSES:
+        return None
+    number = marital.get("aegtepnr")
+    if _code(number) and _cpr(number) is None:
+        _UFORTOLKEDE["aegtefaelle_cpr"] += 1
+    return _person_identifier(EXTENSION_SPOUSE_IDENTIFIER, number)
+
+
+def _person_identifier(url: str, value: object) -> Extension | None:
     number = _cpr(value)
     if number is None:
         return None
@@ -422,8 +542,10 @@ def contribution_from_register(
     extensions = [
         Extension(url=EXTENSION_ADDRESS_PROTECTION, valueBoolean=_address_protected(reg)),
         _citizenship(reg),
-        _parent(EXTENSION_MOTHER_IDENTIFIER, parents.get("pnrmor")),
-        _parent(EXTENSION_FATHER_IDENTIFIER, parents.get("pnrfar")),
+        _person_identifier(EXTENSION_MOTHER_IDENTIFIER, parents.get("pnrmor")),
+        _person_identifier(EXTENSION_FATHER_IDENTIFIER, parents.get("pnrfar")),
+        _spouse(reg),
+        _person_status(reg),
         _cpr_updated(reg),
     ]
     name = _name(reg)
@@ -456,7 +578,7 @@ def register_members(mssql: MSSQLResource, cprs: Iterable[str]) -> set[str]:
 
 
 def fetch_register_rows(mssql: MSSQLResource, cprs: Iterable[str]) -> RegisterRows:
-    """All the register's rows for these numbers, table by table, keyed on number."""
+    """All the register's rows for these numbers, keyed on number, and their street lookups."""
     numbers = sorted({str(c).strip() for c in cprs if c is not None and str(c).strip()})
     rows = RegisterRows()
     if not numbers:
@@ -472,6 +594,56 @@ def fetch_register_rows(mssql: MSSQLResource, cprs: Iterable[str]) -> RegisterRo
             rows.multi[name] = grouped
         else:
             rows.single[name] = {str(row["pnr"]).strip(): row for row in fetched}
+    history = [
+        row
+        for person_rows in rows.multi.get("history_addresses", {}).values()
+        for row in person_rows
+    ]
+    if not history:
+        return rows
+    if not lookup_tables_filled(mssql):
+        # A failed run keeps its checkpoint; full_infrastructure_setup creates and fills them.
+        raise RuntimeError(
+            f"{ADDRESS_TABLE} and {ROAD_TABLE} are missing or empty; run "
+            "full_infrastructure_setup or ref_cpr_vejadresse before the Patient resources"
+        )
+    addresses = chunked_in_fetch(
+        {key for row in history if (key := address_key(row.get("adresse_uuid")))},
+        table=ADDRESS_TABLE,
+        columns=("adresse_uuid", "vejnavn", "postnr", "postdistrikt"),
+        where_column="adresse_uuid",
+        mssql=mssql,
+        include_deleted=True,
+    )
+    rows.addresses_by_uuid = {
+        key: row for row in addresses if (key := address_key(row["adresse_uuid"])) is not None
+    }
+    by_road = [
+        row
+        for row in history
+        if not _text(
+            rows.addresses_by_uuid.get(address_key(row.get("adresse_uuid")) or "", {}).get(
+                "vejnavn"
+            )
+        )
+    ]
+    streets = chunked_in_fetch(
+        {
+            key
+            for row in by_road
+            for key in (
+                road_key(row.get("komkod"), row.get("vejkod")),
+                road_key(row.get("komkod"), row.get("vejkod"), row.get("husnr")),
+            )
+            if key
+        },
+        table=ROAD_TABLE,
+        columns=("noegle", "vejnavn", "postnr", "postdistrikt"),
+        where_column="noegle",
+        mssql=mssql,
+        include_deleted=True,
+    )
+    rows.streets = {str(row["noegle"]): row for row in streets}
     return rows
 
 
@@ -497,7 +669,8 @@ def register_person(rows: RegisterRows, cprs: Iterable[str]) -> RegisterPerson |
         table = rows.multi.get(name, {})
         return tuple(row for n in numbers for row in table.get(n, []))
 
-    # The address belongs to the current number only; a previous number's address is not current.
+    # The address and its parish belong to the current number only; a previous number's are not
+    # current.
     return RegisterPerson(
         person=persons[record_number],
         address=rows.single.get("address", {}).get(record_number),
@@ -507,8 +680,11 @@ def register_person(rows: RegisterRows, cprs: Iterable[str]) -> RegisterPerson |
         marital=single("marital"),
         parents=single("parents"),
         person_id=single("person_id"),
+        parish=rows.single.get("parish", {}).get(record_number),
         protections=multi("protections"),
         history_addresses=multi("history_addresses"),
+        addresses_by_uuid=rows.addresses_by_uuid,
+        streets=rows.streets,
     )
 
 

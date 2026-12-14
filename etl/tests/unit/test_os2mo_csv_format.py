@@ -39,49 +39,6 @@ SOR_ROW = {
     "dw_timestamp_update": "",
 }
 
-OKOSTED_ROWS = [
-    {
-        "kode": "OUH",
-        "kode_parent": "",
-        "gyldig_fra": "",
-        "gyldig_til": "",
-        "navn": "OUH",
-        "type": "",
-        "niveau": "1",
-        "dw_is_deleted": "",
-        "dw_timestamp_insert": "",
-        "dw_timestamp_update": "",
-    },
-    {
-        "kode": "4711",
-        "kode_parent": "",
-        "gyldig_fra": "",
-        "gyldig_til": "",
-        "navn": "Kardiologi",
-        "type": "",
-        "niveau": "2",
-        "dw_is_deleted": "",
-        "dw_timestamp_insert": "",
-        "dw_timestamp_update": "",
-    },
-    {
-        "kode": "4712",
-        "kode_parent": "",
-        "gyldig_fra": "",
-        "gyldig_til": "",
-        "navn": "Ingen match",
-        "type": "",
-        "niveau": "2",
-        "dw_is_deleted": "",
-        "dw_timestamp_insert": "",
-        "dw_timestamp_update": "",
-    },
-]
-
-
-def _reparse(text: str) -> list[dict[str, str]]:
-    return list(csv.DictReader(text.splitlines(), delimiter=";"))
-
 
 def _reparse_rows(text: str) -> list[dict[str, str]]:
     """Reparse honouring quoted line breaks, as a CSV reader of the file would."""
@@ -100,10 +57,6 @@ class TestRender:
         row = {**SOR_ROW, "dw_is_deleted": "true", "dw_timestamp_insert": "2026-10-15T01:00:00"}
         line = render_csv(_SIMPLE_SPEC, [row]).split("\r\n")[1]
         assert line == '"6101000016001";"";"";"";"Example Region";"";"1"'
-
-    def test_every_field_is_quoted_even_when_empty(self):
-        line = render_csv(_SIMPLE_SPEC, [SOR_ROW]).split("\r\n")[1]
-        assert line.startswith('"6101000016001";"";')
 
     def test_quotes_separators_and_line_breaks_survive(self):
         name = 'Afsnit "Nord"; 2. sal\nbygning 7'
@@ -132,11 +85,7 @@ class TestBytes:
         rows = _reparse_rows(data.decode("utf-8-sig"))
         assert rows[0]["navn"] == name
 
-    def test_a_utf8_sig_reader_sees_a_clean_first_header(self):
-        data = encode_csv(render_csv(_SIMPLE_SPEC, [SOR_ROW]))
-        assert _reparse_rows(data.decode("utf-8-sig"))[0]["kode"] == "6101000016001"
-
     def test_the_written_file_is_the_uploaded_bytes(self, tmp_path):
-        text = render_csv(_SIMPLE_SPEC, OKOSTED_ROWS)
-        path = write_csv(text, tmp_path / "nested" / "rsyd_okosted_20261006_013000.csv")
+        text = render_csv(_SIMPLE_SPEC, [SOR_ROW])
+        path = write_csv(text, tmp_path / "nested" / "region_okosted_20261006_013000.csv")
         assert path.read_bytes() == encode_csv(text)

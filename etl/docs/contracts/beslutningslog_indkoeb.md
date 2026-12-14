@@ -72,6 +72,22 @@ udledt bruger (`er_udledt`). For godkenderen er tom det almindelige. Begrundelse
 og grænsen på 6 tegn står i [`beslutningslog_ilsbruger.md`](beslutningslog_ilsbruger.md).
 *Status:* Fastlagt.
 
+**Varenumre, som ILS ikke længere kender, får `dw_ek_ILSVare = -1`.** 2.374
+indkøbslinjer i hele faktaen har et varenummer, som ikke findes i `dim.ILSVare`
+(yderligere 2 linjer uden varenummer får også -1). Det er historiske varenumre, og
+det eneste, vi ved om dem, er selve varenummeret på linjen. De står ikke i ILS'
+vareliste, på lager, på en aftale, på en indkøbsfaktura eller i PMDM, så der
+findes hverken varenavn, varegruppe, enhed eller andre oplysninger om varen.
+`dim.ILSVare` dannes kun af de tabeller, så varenumrene får ingen række. Selv det
+nyeste af dem er gammelt: det blev sidst brugt i 2021. Målt samlet for
+modtagelser, ordrelinjer, indkøb og udleveringer er 18.151 af 18.172 varenumre
+sidst brugt i 2009 eller før, og godt halvdelen har et præfiks (L, LF, S, V
+m.fl.). Præfikset er en selvstændig nummerserie, ikke et præfiks foran et
+nuværende varenummer, så varen kan ikke findes ved at slå op uden præfikset.
+*Aftager:* `dw_ek_ILSVare = -1` på en indkøbslinje betyder en historisk vare, som
+kun kendes på varenummeret. Varenummeret står ikke på faktaen; det findes kun i
+arkivet (`arc.ils_indkob`). *Status:* Fastlagt.
+
 ## Kolonner og beløb
 
 **Beløbsnavnene siger intet om moms.** ILS' udtræk kalder `fakbel` og `prismod`

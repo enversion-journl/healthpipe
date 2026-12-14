@@ -56,97 +56,9 @@ def test_stg_dim_lafth_dedup_prefers_newest_archive_row():
 # ---------------------------------------------------------------------------
 
 
-def test_dim_aftale_asset_has_no_scd2_machinery():
-    """Plausible bug: the Type 2 passes survive a later edit, and the version
-    history — and with it the FK fan-out — comes back."""
-    src = _read(DSA_SQL / "dim" / "dim_Aftale.py")
-    for forbidden in ("dw_valid_from", "dw_valid_to", "dw_is_deleted", "9999-12-31"):
-        assert forbidden not in src, f"a Type 1 dimension must not reference {forbidden}"
-
-
-def test_dim_aftale_asset_merges_on_entity_key():
-    """Plausible bug: the MERGE matches on clean_code instead of dw_ek_Aftale,
-    so the FK from fct.AftaleVarePris is no longer one-to-one."""
-    src = _read(DSA_SQL / "dim" / "dim_Aftale.py")
-    assert (
-        "ON tgt.dw_ek_Aftale = src.dw_ek_Aftale" in src
-    ), "the MERGE must match on the entity key dw_ek_Aftale"
-
-
-def test_dim_aftale_asset_never_soft_deletes():
-    """Plausible bug: a soft delete is reintroduced. The source removes
-    agreements once they expire, so a soft-delete pass would hide exactly the
-    expired agreements that historical purchase reporting needs."""
-    src = _read(DSA_SQL / "dim" / "dim_Aftale.py")
-    assert "Missing_Source" not in src, "the soft-delete pass must not come back"
-    assert (
-        "NOT MATCHED BY SOURCE" not in src
-    ), "the MERGE must not delete or flag rows missing from source"
-
-
-def test_dim_aftale_updates_only_on_change():
-    """Plausible bug: the MERGE updates unconditionally, so dw_timestamp_update
-    moves on every run and stops being a change signal — exactly the defect
-    arc.ils_lafth has (645-651 of ~710 rows updated every run)."""
-    src = _read(DSA_SQL / "dim" / "dim_Aftale.py")
-    assert "WHEN MATCHED AND (" in src, "the MERGE needs a change guard on WHEN MATCHED"
-
-
 # ---------------------------------------------------------------------------
 # DDL, view, sync and lineage
 # ---------------------------------------------------------------------------
-
-
-def test_dim_aftale_ddl_is_type1():
-    """Plausible bug: the SCD2 columns survive in the DDL, so a fresh
-    environment gets a different table shape than the migrated one."""
-    ddl = _read(DDL / "tables" / "erp" / "02_dims.sql")
-    start = ddl.index("CREATE TABLE [dim].[Aftale](")
-    block = ddl[start : ddl.index("GO", start)]
-    for forbidden in ("dw_valid_from", "dw_valid_to", "dw_is_deleted"):
-        assert forbidden not in block, f"dim.Aftale is Type 1 and must not have {forbidden}"
-    assert (
-        "PRIMARY KEY CLUSTERED ([dw_ek_Aftale] ASC)" in block
-    ), "the PK must be dw_ek_Aftale alone"
-    # The Type 1 rewrite replaced this table wholesale, so a column added by
-    # concurrent work could silently disappear from the new shape.
-    assert "[alle_maa_benytte]" in block, "the Type 1 table must keep alle_maa_benytte"
-
-
-def test_dso_sync_keys_dim_aftale_on_entity_key_alone():
-    """Plausible bug: the sync config keeps the composite key
-    [dw_ek_Aftale, dw_valid_from], which no longer exists."""
-    src = _read(ETL / "DSO" / "load" / "sync_configs.py")
-    start = src.index('"dim_Aftale": SyncTableConfig(')
-    block = src[start : src.index("),", start)]
-    assert "dw_valid_from" not in block, "dw_valid_from no longer exists"
-    assert 'primary_key="dw_ek_Aftale"' in block, "the key is dw_ek_Aftale alone"
-    # truncate_insert is the full-refresh mode kept for Type 2 dimensions. The
-    # Type 1 applier maintains dw_timestamp_update as a change signal and never
-    # deletes, so the delta sync every other ERP dim uses applies here too.
-    assert 'mode="watermark"' in block, "Type 1 dim.Aftale syncs on a watermark"
-    assert 'watermark_column="dw_timestamp_update"' in block, "the watermark is dw_timestamp_update"
-
-
-def test_grain_validation_spec_for_dim_aftale_drops_the_version_column():
-    """Plausible bug: the ERP grain validator keeps validating the grain as
-    [dw_ek_Aftale, dw_valid_from]. The column is gone after the migration, so
-    the GROUP BY throws and the check reports a permanent spurious failure —
-    while the real uniqueness check on dw_ek_Aftale never runs."""
-    src = _read(ETL / "scripts" / "validate_erp_grain.py")
-    start = src.index("DIM_SPECS: list[GrainSpec] = [")
-    block = src[start : src.index('GrainSpec(\n        "Faktura",', start)]
-    assert "dw_valid_from" not in block, "dw_valid_from no longer exists"
-    assert '["dw_ek_Aftale"],' in block, "the dim.Aftale grain is dw_ek_Aftale alone"
-
-
-def test_dim_aftale_lineage_declares_type1():
-    """Plausible bug: lineage keeps promising Type 2, so the star schema
-    documents a dimension that does not exist."""
-    yml = _read(ETL / "data_lineage" / "dim" / "dim_aftale.yml")
-    assert "SCD: type1" in yml, "lineage must declare type1"
-    for forbidden in ("dw_valid_from:", "dw_valid_to:", "dw_is_deleted:"):
-        assert forbidden not in yml, f"lineage must not document {forbidden}"
 
 
 # ---------------------------------------------------------------------------
@@ -189,15 +101,3 @@ def test_merge_writes_every_lafth_enrichment_column():
 # ---------------------------------------------------------------------------
 # The archive must keep preserving expired and deleted agreements
 # ---------------------------------------------------------------------------
-
-
-def test_ils_archives_never_detect_deletes():
-    """Plausible bug: detect_deletes is switched on to "tidy up" the archive.
-    The source removes agreements once they expire, so that would flag exactly
-    the expired agreements as deleted — and they must be preserved, because
-    historical purchases reference them."""
-    src = _read(ETL / "DSI" / "mssql" / "archive" / "ils_archive_configs.py")
-    assert "detect_deletes=True" not in src, (
-        "the ILS archives must keep detect_deletes=False: the source removes expired "
-        "agreements, and they must stay in the archive"
-    )

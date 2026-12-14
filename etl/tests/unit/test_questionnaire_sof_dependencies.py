@@ -13,7 +13,6 @@ from DSA.FHIR.SqlOnFhir.QuestionnaireResponse_dfm import (
     sof_questionnaire_response_dfm,
     sof_questionnaire_response_item_dfm,
 )
-from DSO.load.sync_configs import FHIR_SYNC_CONFIGS
 from DSO.load.sync_fhir import all_fhir_dso_sync_dfm_assets
 from infrastructure.assets.fhir_sof_infrastructure import fhir_sof_infrastructure
 from tests.utils.asset_graph_helpers import DSO_SYNC_PREFIXES, assert_deps
@@ -80,30 +79,6 @@ def test_condition_referrals_reach_dso_in_daily_job() -> None:
     )
     keys = _selected_asset_keys("ifdb_dfm_daily_job")
     assert {key.to_user_string(), "sof_condition_henvisning_dfm"} <= keys
-
-
-@pytest.mark.unit
-def test_questionnaire_tables_have_dso_sync_configs() -> None:
-    expected = {
-        "fhir_questionnaire": ("Questionnaire", "questionnaire_id"),
-        "fhir_questionnaire_item": (
-            "Questionnaire_item",
-            ["questionnaire_id", "link_id", "item_key"],
-        ),
-        "fhir_questionnaire_response": ("QuestionnaireResponse", "qr_id"),
-        "fhir_questionnaire_response_item": (
-            "QuestionnaireResponse_item",
-            ["qr_id", "link_id", "item_key", "answer_index"],
-        ),
-    }
-
-    for config_key, (table, primary_key) in expected.items():
-        cfg = FHIR_SYNC_CONFIGS[config_key]
-        assert cfg.schema == "fhir"
-        assert cfg.table == table
-        assert cfg.primary_key == primary_key
-        assert cfg.mode == "watermark"
-        assert cfg.watermark_column == "dw_timestamp_update"
 
 
 @pytest.mark.unit

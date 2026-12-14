@@ -43,7 +43,6 @@ from DSA.FHIR.utils.ifdb.posting_config import TAG_CHUNK_SIZE, TAG_MAX_WORKERS
 from DSA.FHIR.utils.ifdb.transforms import (
     is_true_flag,
     normalize_oracle_id,
-    parse_clob_datetime,
     to_fhir_instant,
 )
 from DSA.FHIR.utils.reference_resolver import (
@@ -307,9 +306,7 @@ def _transform_epikrise_to_fhir(
 
         # date (R4B instant — requires timezone)
         date_raw = row.get("FOERSTE_AFSENDELSESTIDSPUNKT")
-        date_value = (
-            to_fhir_instant(parse_clob_datetime(date_raw) or date_raw) if date_raw else None
-        )
+        date_value = to_fhir_instant(date_raw)
 
         # Extensions (all top-level): signature roles + recipients + priority + isDeleted
         extensions: list[Extension] = []

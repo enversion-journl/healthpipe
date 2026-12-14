@@ -17,6 +17,5 @@ from DSA.FHIR.utils.sql_on_fhir.sof_dfm_factory import create_sof_dfm_asset
 sof_appointment_dfm = create_sof_dfm_asset(
     asset_name="sof_appointment_dfm",
     config_key="appointment_view",
-    checkpoint_resource="Appointment",
     deps=["fhir_sof_infrastructure", "fhir_server_appointment_dfm"],
 )

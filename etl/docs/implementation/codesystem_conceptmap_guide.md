@@ -254,10 +254,13 @@ one builder that doesn't follow the plain 3-tuple pattern above.
   reporting); `enhedstype` (`juridisk enhed` / `virksomhedsenhed` /
   `afdeling` / `omkostningssted`, derived from which typed id column —
   `jeId`/`veId`/`afId`/`osId` — is filled at that level; `Ukendt` when none
-  is) and `startsdate`/`enddate`/`kildesystem` all come from the node's
-  **newest row**, picked across *every* row where the node's `(nummer,
-  niveau)` cell appears — own-row or ancestor-occurrence alike — so a pure
-  grouping node can still carry these, inherited from a descendant-path row.
+  is) and `startsdate`/`enddate`/`kildesystem` all come from one row per
+  node, picked by a fixed sort order (not deleted, active, own row, newest
+  `EndDateTime` date, highest `max_OmkostningsstedId`, then the row's content —
+  see point 4 of `okosted_niveau_identitet_beslutningsnotat.md`) across
+  *every* row where the node's `(nummer, niveau)` cell appears — own-row or
+  ancestor-occurrence alike — so a pure grouping node can still carry these,
+  inherited from a descendant-path row.
   Only `aktiv`/`slettet` and `OmkostningsstedHierarkiId` are genuinely
   own-row-sourced (rows where this cell is *that row's* deepest filled
   level) — a grouping node with no own row gets neither.

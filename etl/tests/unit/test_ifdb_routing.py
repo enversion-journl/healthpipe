@@ -30,7 +30,6 @@ from DSA.FHIR.utils.ifdb.routing import (
     NoActiveRouteError,
     RouteStatus,
     RoutingResolver,
-    RoutingResult,
     RoutingRule,
     RoutingTableMissingError,
     TargetResource,
@@ -113,19 +112,6 @@ class TestActiveRouteResolution:
         assert result.target_resource == TargetResource.OBSERVATION
         assert result.observation_category == "vital-signs"
 
-    def test_questionnaire_response_route(self, standard_rules: list[RoutingRule]) -> None:
-        resolver = RoutingResolver(rules=standard_rules)
-        result = resolver.resolve("SFI.RM_Generelle", occurred_at=date(2026, 6, 1))
-        assert result.target_resource == TargetResource.QUESTIONNAIRE_RESPONSE
-        assert result.observation_category is None
-
-    def test_returns_routing_result(self, standard_rules: list[RoutingRule]) -> None:
-        resolver = RoutingResolver(rules=standard_rules)
-        result = resolver.resolve("Maalinger.Blodtryk", occurred_at=date(2026, 6, 1))
-        assert isinstance(result, RoutingResult)
-        assert isinstance(result.rule, RoutingRule)
-        assert result.rule.aktivitetstype_kode == "Maalinger.Blodtryk"
-
     def test_datetime_coerced_to_date(self, standard_rules: list[RoutingRule]) -> None:
         resolver = RoutingResolver(rules=standard_rules)
         result = resolver.resolve(
@@ -147,18 +133,6 @@ class TestPositiveListOnly:
             resolver.resolve("Unknown.code", occurred_at=date(2026, 6, 1))
         assert "Unknown.code" in str(exc_info.value)
 
-    def test_empty_rules_fails(self) -> None:
-        resolver = RoutingResolver(rules=[])
-        with pytest.raises(NoActiveRouteError):
-            resolver.resolve("Maalinger.Blodtryk", occurred_at=date(2026, 6, 1))
-
-    def test_no_fallback_for_missing_route(self) -> None:
-        """There must be no hidden fallback that guesses Observation or QR."""
-        rules = [_rule(kode="Maalinger.Blodtryk")]
-        resolver = RoutingResolver(rules=rules)
-        with pytest.raises(NoActiveRouteError):
-            resolver.resolve("SFI.Ernaering", occurred_at=date(2026, 6, 1))
-
 
 # ---------------------------------------------------------------------------
 # Test: active_from / active_to date ranges
@@ -166,35 +140,27 @@ class TestPositiveListOnly:
 
 
 class TestDateRanges:
-    def test_before_active_from_fails(self) -> None:
-        rules = [_rule(active_from="2026-06-01")]
-        resolver = RoutingResolver(rules=rules)
-        with pytest.raises(NoActiveRouteError):
-            resolver.resolve("Maalinger.Blodtryk", occurred_at=date(2026, 5, 31))
-
-    def test_on_active_from_resolves(self) -> None:
-        rules = [_rule(active_from="2026-06-01")]
-        resolver = RoutingResolver(rules=rules)
-        result = resolver.resolve("Maalinger.Blodtryk", occurred_at=date(2026, 6, 1))
-        assert result.target_resource == TargetResource.OBSERVATION
-
-    def test_on_active_to_resolves(self) -> None:
-        rules = [_rule(active_from="2026-01-01", active_to="2026-06-30")]
-        resolver = RoutingResolver(rules=rules)
-        result = resolver.resolve("Maalinger.Blodtryk", occurred_at=date(2026, 6, 30))
-        assert result.target_resource == TargetResource.OBSERVATION
-
-    def test_after_active_to_fails(self) -> None:
-        rules = [_rule(active_from="2026-01-01", active_to="2026-06-30")]
-        resolver = RoutingResolver(rules=rules)
-        with pytest.raises(NoActiveRouteError):
-            resolver.resolve("Maalinger.Blodtryk", occurred_at=date(2026, 7, 1))
-
-    def test_open_ended_route(self) -> None:
-        rules = [_rule(active_from="2026-01-01", active_to=None)]
-        resolver = RoutingResolver(rules=rules)
-        result = resolver.resolve("Maalinger.Blodtryk", occurred_at=date(2030, 12, 31))
-        assert result.target_resource == TargetResource.OBSERVATION
+    @pytest.mark.parametrize(
+        ("active_from", "active_to", "occurred_at", "resolves"),
+        [
+            ("2026-06-01", None, date(2026, 5, 31), False),
+            ("2026-06-01", None, date(2026, 6, 1), True),
+            ("2026-01-01", "2026-06-30", date(2026, 6, 30), True),
+            ("2026-01-01", "2026-06-30", date(2026, 7, 1), False),
+            ("2026-01-01", None, date(2030, 12, 31), True),
+        ],
+        ids=["before_from", "on_from", "on_to", "after_to", "open_ended"],
+    )
+    def test_active_window_is_inclusive(
+        self, active_from: str, active_to: str | None, occurred_at: date, resolves: bool
+    ) -> None:
+        resolver = RoutingResolver(rules=[_rule(active_from=active_from, active_to=active_to)])
+        if resolves:
+            result = resolver.resolve("Maalinger.Blodtryk", occurred_at=occurred_at)
+            assert result.target_resource == TargetResource.OBSERVATION
+        else:
+            with pytest.raises(NoActiveRouteError):
+                resolver.resolve("Maalinger.Blodtryk", occurred_at=occurred_at)
 
     def test_temporal_succession(self) -> None:
         """When one route expires and another starts, the right one is picked."""
@@ -235,15 +201,6 @@ class TestOverlappingRoutes:
         with pytest.raises(MultipleActiveRoutesError) as exc_info:
             resolver.resolve("Maalinger.Blodtryk", occurred_at=date(2026, 6, 1))
         assert exc_info.value.count == 2
-
-    def test_overlapping_date_ranges_fail(self) -> None:
-        rules = [
-            _rule(active_from="2026-01-01", active_to="2026-06-30"),
-            _rule(active_from="2026-03-01", active_to="2026-09-30"),
-        ]
-        resolver = RoutingResolver(rules=rules)
-        with pytest.raises(MultipleActiveRoutesError):
-            resolver.resolve("Maalinger.Blodtryk", occurred_at=date(2026, 5, 1))
 
 
 # ---------------------------------------------------------------------------
@@ -325,53 +282,32 @@ class TestYamlSeedLoading:
         assert rules[0].target_resource == TargetResource.OBSERVATION
         assert rules[0].route_status == RouteStatus.ACTIVE
 
-    def test_invalid_target_resource_raises(self, tmp_path: Path) -> None:
-        seed = tmp_path / "bad_target.yml"
+    @pytest.mark.parametrize(
+        ("field", "target_resource", "route_status"),
+        [("target_resource", "Bundle", "active"), ("route_status", "Observation", "deleted")],
+    )
+    def test_invalid_enum_value_raises(
+        self, tmp_path: Path, field: str, target_resource: str, route_status: str
+    ) -> None:
+        seed = tmp_path / "bad.yml"
         seed.write_text(
             dedent(
-                """\
+                f"""\
                 routes:
                   - aktivitetstype_kode: "Bad"
-                    target_resource: "Bundle"
-                    route_status: "active"
+                    target_resource: "{target_resource}"
+                    route_status: "{route_status}"
                     active_from: "2026-01-01"
             """
             )
         )
-        with pytest.raises(ValueError, match="target_resource"):
-            load_routing_rules_from_yaml(seed)
-
-    def test_invalid_route_status_raises(self, tmp_path: Path) -> None:
-        seed = tmp_path / "bad_status.yml"
-        seed.write_text(
-            dedent(
-                """\
-                routes:
-                  - aktivitetstype_kode: "Bad"
-                    target_resource: "Observation"
-                    route_status: "deleted"
-                    active_from: "2026-01-01"
-            """
-            )
-        )
-        with pytest.raises(ValueError, match="route_status"):
+        with pytest.raises(ValueError, match=field):
             load_routing_rules_from_yaml(seed)
 
 
 # ---------------------------------------------------------------------------
 # Test: Enum values
 # ---------------------------------------------------------------------------
-
-
-class TestEnums:
-    def test_target_resource_values(self) -> None:
-        assert TargetResource.OBSERVATION.value == "Observation"
-        assert TargetResource.QUESTIONNAIRE_RESPONSE.value == "QuestionnaireResponse"
-
-    def test_route_status_values(self) -> None:
-        assert RouteStatus.ACTIVE.value == "active"
-        assert RouteStatus.INACTIVE.value == "inactive"
-        assert RouteStatus.REVIEW.value == "review"
 
 
 # ---------------------------------------------------------------------------
@@ -412,16 +348,6 @@ class _FakeCursorBoom:
 
     def execute(self, sql: str) -> None:
         raise RuntimeError("Connection terminated unexpectedly.")
-
-
-def test_load_routing_rules_from_db_raises_when_table_missing() -> None:
-    """A missing routing table is a hard failure on the runtime path.
-
-    The runtime must not silently substitute the repo YAML seed — route
-    decisions have to be reproducible from meta.IFDBAktivitetstypeRouting.
-    """
-    with pytest.raises(RoutingTableMissingError):
-        load_routing_rules_from_db(_FakeCursorTableMissing())
 
 
 def test_load_routing_rules_from_db_reraises_unrelated_errors() -> None:

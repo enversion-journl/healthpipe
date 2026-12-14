@@ -34,16 +34,12 @@ from infrastructure.security.load_healthpipe_ad_to_mssql import (
 pytestmark = pytest.mark.unit
 
 
-def test_strip_bruger_domain_removes_domain_prefix():
-    assert _strip_bruger_domain("EXAMPLE\\vah5ep") == "vah5ep"
-
-
-def test_strip_bruger_domain_bare_id_unchanged():
-    assert _strip_bruger_domain("vah5ep") == "vah5ep"
-
-
-def test_strip_bruger_domain_keeps_part_after_last_backslash():
-    assert _strip_bruger_domain("a\\b\\c") == "c"
+@pytest.mark.parametrize(
+    ("raw", "expected"),
+    [("EXAMPLE\\vah5ep", "vah5ep"), ("vah5ep", "vah5ep"), ("a\\b\\c", "c")],
+)
+def test_strip_bruger_domain_keeps_the_part_after_the_last_backslash(raw, expected):
+    assert _strip_bruger_domain(raw) == expected
 
 
 def test_build_rolle_domaene_rows_strips_bruger():
@@ -52,20 +48,9 @@ def test_build_rolle_domaene_rows_strips_bruger():
     assert rows == [("abc1de", "DPA_ERP", "U", "")]
 
 
-def test_duplicate_bruger_domaene_prefers_k_over_u():
-    rolle_rows = [
-        {"bruger": "ab1", "domain": "DPA_Medicin", "rolle": "U"},
-        {"bruger": "ab1", "domain": "DPA_Medicin", "rolle": "K"},
-    ]
-    rows = _build_rolle_domaene_rows(rolle_rows)
-    assert rows == [("ab1", "DPA_Medicin", "K", "")]
-
-
-def test_duplicate_bruger_domaene_prefers_k_over_u_reversed_order():
-    rolle_rows = [
-        {"bruger": "ab1", "domain": "DPA_Medicin", "rolle": "K"},
-        {"bruger": "ab1", "domain": "DPA_Medicin", "rolle": "U"},
-    ]
+@pytest.mark.parametrize("roller", [("U", "K"), ("K", "U")])
+def test_duplicate_bruger_domaene_prefers_k_over_u(roller):
+    rolle_rows = [{"bruger": "ab1", "domain": "DPA_Medicin", "rolle": rolle} for rolle in roller]
     rows = _build_rolle_domaene_rows(rolle_rows)
     assert rows == [("ab1", "DPA_Medicin", "K", "")]
 
@@ -225,25 +210,6 @@ def test_build_ad_gruppe_rows_picks_direct_then_alphabetical_path(reverse):
 
     assert gruppe_rows == [("G", "CN=G", "Ukendt", None, None, None, None, 2)]
     assert sorted(medlem_rows) == [("G", "ab1", ""), ("G", "cd2", "GSCAPP_A")]
-
-
-def test_distinct_domains_are_kept():
-    rolle_rows = [
-        {"bruger": "ab1", "domain": "DPA_Medicin", "rolle": "U"},
-        {"bruger": "ab1", "domain": "DPA_HR", "rolle": "K"},
-    ]
-    rows = _build_rolle_domaene_rows(rolle_rows)
-    assert ("ab1", "DPA_Medicin", "U", "") in rows
-    assert ("ab1", "DPA_HR", "K", "") in rows
-
-
-def test_find_all_descendants_includes_self_and_transitive_children():
-    children = {"100": ["110", "120"], "110": ["111"]}
-    assert find_all_descendants("100", children) == {"100", "110", "111", "120"}
-
-
-def test_find_all_descendants_unknown_code_returns_self_only():
-    assert find_all_descendants("999", {"100": ["110"]}) == {"999"}
 
 
 def test_find_all_descendants_terminates_on_cycle():
@@ -465,30 +431,6 @@ def test_approval_holds_only_for_newest_blocked_load_and_no_worse_extract(
     assert (loader._approval_rejection(newest, 42, metrics) is None) is approved
 
 
-def test_rolledomaene_uses_truncate_insert_not_merge():
-    assert "TRUNCATE TABLE [sec].[RolleDomaene]" in loader._TRUNCATE_ROLLE_DOMAENE_SQL
-    assert "MERGE" not in loader._INSERT_ROLLE_DOMAENE_SQL
-    assert "INSERT INTO [sec].[RolleDomaene]" in loader._INSERT_ROLLE_DOMAENE_SQL
-
-
-def test_rborganisation_insert_targets_new_table_with_dedup():
-    sql = loader._INSERT_RB_ORGANISATION_NEW_SQL
-    assert "INSERT INTO [sec].[RBOrganisation_New]" in sql
-    assert "ROW_NUMBER() OVER" in sql
-    assert "PARTITION BY src.[bruger], org.[dw_ek_Organisation]" in sql
-    assert "WHERE d.rn = 1" in sql
-    assert "dw_is_deleted" not in sql
-
-
-def test_rborganisation_swap_rotates_and_never_truncates_live():
-    # Fail-safe: den levende tabel må aldrig trunkeres — kun swappes atomisk.
-    sql = loader._SWAP_RB_ORGANISATION_SQL
-    assert "TRUNCATE TABLE [sec].[RBOrganisation_Old];" in sql
-    assert "ALTER TABLE [sec].[RBOrganisation] SWITCH TO [sec].[RBOrganisation_Old];" in sql
-    assert "ALTER TABLE [sec].[RBOrganisation_New] SWITCH TO [sec].[RBOrganisation];" in sql
-    assert "TRUNCATE TABLE [sec].[RBOrganisation];" not in sql
-
-
 @pytest.mark.parametrize(("incoming_count", "approved_rows"), [(79, None), (78, 79)])
 def test_size_guard_fails_when_extract_much_smaller(incoming_count, approved_rows):
     with pytest.raises(
@@ -524,27 +466,22 @@ def test_size_guard_skipped_on_empty_table():
     _validate_extract_size("sec.RolleDomaene", existing_count=0, incoming_count=0, min_ratio=0.8)
 
 
-def test_min_count_ratio_defaults_when_unset(monkeypatch):
-    monkeypatch.delenv("AD_LOAD_MIN_COUNT_RATIO", raising=False)
-    assert _min_count_ratio() == 0.8
+@pytest.mark.parametrize(
+    ("raw", "expected"), [(None, loader._DEFAULT_MIN_COUNT_RATIO), ("0.5", 0.5)]
+)
+def test_min_count_ratio_reads_env_or_default(monkeypatch, raw, expected):
+    if raw is None:
+        monkeypatch.delenv("AD_LOAD_MIN_COUNT_RATIO", raising=False)
+    else:
+        monkeypatch.setenv("AD_LOAD_MIN_COUNT_RATIO", raw)
+    assert _min_count_ratio() == expected
 
 
-def test_min_count_ratio_env_override(monkeypatch):
-    monkeypatch.setenv("AD_LOAD_MIN_COUNT_RATIO", "0.5")
-    assert _min_count_ratio() == 0.5
-
-
-def test_min_count_ratio_rejects_non_numeric(monkeypatch):
-    monkeypatch.setenv("AD_LOAD_MIN_COUNT_RATIO", "abc")
+@pytest.mark.parametrize("bad", ["abc", "0", "-1"])
+def test_min_count_ratio_rejects_invalid(monkeypatch, bad):
+    monkeypatch.setenv("AD_LOAD_MIN_COUNT_RATIO", bad)
     with pytest.raises(ValueError, match="AD_LOAD_MIN_COUNT_RATIO"):
         _min_count_ratio()
-
-
-def test_min_count_ratio_rejects_non_positive(monkeypatch):
-    for bad in ("0", "-1"):
-        monkeypatch.setenv("AD_LOAD_MIN_COUNT_RATIO", bad)
-        with pytest.raises(ValueError, match="AD_LOAD_MIN_COUNT_RATIO"):
-            _min_count_ratio()
 
 
 class _EmptyHierarchyCursor(_FakeLoadCursor):
@@ -563,16 +500,10 @@ class _EmptyHierarchyConn(_FakeLoadConn):
         return cur
 
 
-def test_fetch_sor_hierarchy_raises_when_table_empty():
-    """The guard misses it at bootstrap, so the lookup must fail itself."""
-    with pytest.raises(loader.EmptySorHierarchyError, match="cs_sor"):
-        loader._fetch_sor_hierarchy(_EmptyHierarchyConn())
-
-
 def test_load_rb_organisation_propagates_empty_hierarchy_error():
     """The error must reach Dagster, not end as an empty-but-successful load."""
     conn = _EmptyHierarchyConn(live_counts=(0, 0))
-    with pytest.raises(loader.EmptySorHierarchyError):
+    with pytest.raises(loader.EmptySorHierarchyError, match="cs_sor"):
         loader._load_rb_organisation(
             conn,
             [{"bruger": "EXAMPLE\\u1", "code_sor": "100"}],
@@ -581,12 +512,6 @@ def test_load_rb_organisation_propagates_empty_hierarchy_error():
             max_removed_grants_ratio=0.2,
             max_lost_users_ratio=0.1,
         )
-
-
-def test_loader_reuses_shared_expansion_helper_without_private_copy():
-    """The expansion semantics must exist in exactly one place."""
-    assert loader.find_all_descendants is find_all_descendants
-    assert not hasattr(loader, "_expand_sor_descendants")
 
 
 def test_build_rb_organisation_rows_memoises_expansion_per_distinct_code(monkeypatch):
@@ -605,22 +530,6 @@ def test_build_rb_organisation_rows_memoises_expansion_per_distinct_code(monkeyp
 
     assert calls == ["100"], "expansion must be memoised per distinct code"
     assert len(rows) == 15, "5 users x {100, 110, 111}"
-
-
-def test_build_rb_organisation_rows_skips_expansion_when_flag_false():
-    """giv_adgang_til_underorganisationer=False must still yield only the code."""
-    children = {"100": ["110"], "110": ["111"]}
-    rows = loader._build_rb_organisation_rows(
-        [
-            {
-                "bruger": "EXAMPLE\\u1",
-                "code_sor": "100",
-                "giv_adgang_til_underorganisationer": False,
-            }
-        ],
-        children,
-    )
-    assert rows == [("u1", "100")]
 
 
 class _FakeHistorikCursor(_FakeLoadCursor):

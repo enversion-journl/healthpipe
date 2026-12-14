@@ -15,13 +15,13 @@ dso_lineage:
     - epji: [EPJI.LOCATION]
 
   Columns:
-    dw_ek_SHAKAlike:           { Type: PK, DataType: INT }
-    code_shakalike:            { DataType: VARCHAR(50), Source: [epji.EPJI.LOCATION.EXTERNAL_ID] }
+    dw_ek_SHAKAlike:           { Type: PK, DataType: INT, Description: "Nøgle til koden; bruges til at koble andre tabeller til koden." }
+    code_shakalike:            { DataType: VARCHAR(50), Source: [epji.EPJI.LOCATION.EXTERNAL_ID], Description: "SHAK-lignende kode, hentet fra lokationens eksterne id i EPJI." }
     name:                      { DataType: NVARCHAR(500), Source: [epji.EPJI.LOCATION.NAME], Description: "Falder tilbage til EXTERNAL_ID (koden) når NAME er tom" }
-    level:                     { DataType: INT, Description: "Hierarkidybde (root=1) udledt af kodepræfiks" }
-    dw_ek_SHAKAlike_parent:    { Type: FK, DataType: INT, FK-Target: dim.SHAKAlike, Description: "Forælderens dw_ek_SHAKAlike udledt af kodepræfiks" }
-    parent_code:               { DataType: VARCHAR(50), Description: "Forældrekode i SHAK-a-like-hierarki" }
-    active:                    { DataType: BIT, Description: "aktiv (koder fra seneste EPJI-snapshot)" }
+    level:                     { DataType: INT, Description: "Hierarkidybde (root=1) udledt af kodepræfiks", Expr: "Hierarkidybde (rod = 1) udledt af kodens præfiks" }
+    dw_ek_SHAKAlike_parent:    { Type: FK, DataType: INT, FK-Target: dim.SHAKAlike, Description: "Forælderens dw_ek_SHAKAlike udledt af kodepræfiks", Expr: "Forælderens dw_ek_SHAKAlike udledt af kodens præfiks" }
+    parent_code:               { DataType: VARCHAR(50), Description: "Forældrekode i SHAK-a-like-hierarki", Expr: "Forældrekode i SHAK-a-like-hierarkiet" }
+    active:                    { DataType: BIT, Description: "aktiv (koder fra seneste EPJI-snapshot)", Expr: "1 for koder fra det seneste EPJI-snapshot" }
     dw_timestamp_insert:       { Type: Audit, DataType: DATETIME2(0), Expr: "SYSUTCDATETIME() ved første INSERT" }
     dw_timestamp_update:       { Type: Audit, DataType: DATETIME2(0), Expr: "SYSUTCDATETIME() ved UPDATE og ved ændret hierarkikæde" }
     kode_niveau1:              { DataType: VARCHAR(50), Source: [epji.EPJI.LOCATION.EXTERNAL_ID], Description: "SHAK-a-like-kode på hierarkiniveau 1 (rod). En inaktiv kode (active = 0) står som sin egen rod" }

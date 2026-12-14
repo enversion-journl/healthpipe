@@ -16,9 +16,9 @@ dso_lineage:
     - ifdb_pas_diagnose_henvisning_ref: [IFDB.PAS_DIAGNOSE_HENVISNING_REF]
 
   Columns:
-    condition_id:            { Type: PK, DataType: NVARCHAR(255), FhirPath: "id", FK-Target: fhir.Condition, FK-Key: condition_id, FK-Required: true }
+    condition_id:            { Type: PK, DataType: NVARCHAR(255), FhirPath: "id", FK-Target: fhir.Condition, FK-Key: condition_id, FK-Required: true, Description: "Id på diagnosen; sammen med henvisningens id udgør det rækkens nøgle." }
     source_identifier_value: { DataType: NVARCHAR(255), FhirPath: "identifier.value.first()", Source: [ifdb_pas_diagnose_henvisning_ref.IFDB.PAS_DIAGNOSE_HENVISNING_REF.DIAGNOSE_ID], FK-None: true, Description: "Kildens diagnose-id (PAS_DIAGNOSE.OBJEKT_ID)." }
     henvisning_id:           { Type: PK, DataType: NVARCHAR(255), FhirPath: "valueString", Source: [ifdb_pas_diagnose_henvisning_ref.IFDB.PAS_DIAGNOSE_HENVISNING_REF.HENVISNING_ID], FK-None: true, Description: "Kildens henvisnings-id (HENVISNING.OBJEKT_ID). Kobles til fhir.ServiceRequest via identifier_value, hvor identifier_system = 'urn:source:ifdb:henvisning'." }
-    dw_is_deleted:           { DataType: INT, Description: "Slettet-flag (0 = live, 1 = slettet). Warehouse-styret: foraeldre-ressourcen baerer urn:fhir:isDeleted, men dette grain projicerer ikke feltet. Saettes af child-grain reconcile, naar koblingen ikke laengere findes under den levende foraelder, og af dqa_fhir_server_cleanup ved hard-delete i Aidbox; nulstilles ved MERGE-match (resurrect_soft_deleted). NOT NULL DEFAULT 0." }
-    last_updated:            { DataType: DATETIME2, FhirPath: "r.ts" }
-    created_at:              { DataType: DATETIME2, FhirPath: "r.cts" }
+    dw_is_deleted:           { DataType: INT, Description: "1 hvis rækken er slettet, ellers 0. Rækken markeres som slettet, når den ikke længere findes under den levende forælder, eller når forælderen er slettet på FHIR-serveren; en genopstået række nulstilles til 0." }
+    last_updated:            { DataType: DATETIME2, FhirPath: "r.ts", Description: "Tidspunktet, hvor ressourcen sidst blev ændret på FHIR-serveren." }
+    created_at:              { DataType: DATETIME2, FhirPath: "r.cts", Description: "Tidspunktet, hvor ressourcen blev oprettet på FHIR-serveren." }

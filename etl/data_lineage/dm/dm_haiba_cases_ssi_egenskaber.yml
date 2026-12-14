@@ -20,22 +20,22 @@ dso_lineage:
     - haiba: [cases_ssi]
 
   Columns:
-    dw_ek_HAIBA_CasesSSI:               { Type: PK, DataType: INT, Description: "Delt entitetsnøgle med dm.HAIBA_CasesSSI — mintes i map.HAIBA_CasesSSI." }
+    dw_ek_HAIBA_CasesSSI:               { Type: PK, DataType: INT, Description: "Delt nøgle med dm.HAIBA_CasesSSI." }
     HAI_type:                            { DataType: NVARCHAR(50), Source: [haiba.cases_ssi.HAI_type], Description: "HAI-type: SSI_HIP, SSI_KNEE" }
     operation_date:                      { DataType: NVARCHAR(30), Source: [haiba.cases_ssi.operation_date], Description: "Rå datostreng (SAS-format) — den opløste nøgle bor på fakta (dw_ek_Dato_operation)" }
     HAI_date:                            { DataType: NVARCHAR(30), Source: [haiba.cases_ssi.HAI_date], Description: "Rå datostreng; strukturelt blank på rækker uden infektion — opløst nøgle på fakta (dw_ek_Dato_hai)" }
     reo_date:                            { DataType: NVARCHAR(30), Source: [haiba.cases_ssi.reo_date], Description: "Rå datostreng (SAS-format); strukturelt blank på rækker uden reoperation — opløst nøgle på fakta (dw_ek_Dato_reo)" }
-    banr:                                { DataType: NVARCHAR(500), Source: [haiba.cases_ssi.banr], Description: "Mellemrumssepareret id-liste uden øvre grænse (78 tegn observeret i leverance 2026-08-08)" }
+    banr:                                { DataType: NVARCHAR(500), Source: [haiba.cases_ssi.banr], Description: "Mellemrumssepareret liste af id'er uden øvre grænse." }
     larlabnr:                            { DataType: NVARCHAR(500), Source: [haiba.cases_ssi.larlabnr], Description: "Mellemrumssepareret lab-id-liste uden øvre grænse" }
     extid:                               { DataType: NVARCHAR(500), Source: [haiba.cases_ssi.extid], Description: "Mellemrumssepareret lab-id-liste uden øvre grænse" }
-    Index_diagnosis:                     { DataType: NVARCHAR(50), Source: [haiba.cases_ssi.Index_diagnosis] }
-    Index_operation:                     { DataType: NVARCHAR(100), Source: [haiba.cases_ssi.Index_operation] }
-    Index_acute:                        { DataType: NVARCHAR(10), Source: [haiba.cases_ssi.Index_acute] }
-    Index_side:                          { DataType: NVARCHAR(20), Source: [haiba.cases_ssi.Index_side] }
-    reo_diagnosis:                       { DataType: NVARCHAR(50), Source: [haiba.cases_ssi.reo_diagnosis] }
-    reoperation:                         { DataType: NVARCHAR(255), Source: [haiba.cases_ssi.reoperation] }
-    reo_acute:                           { DataType: NVARCHAR(10), Source: [haiba.cases_ssi.reo_acute] }
-    reo_side:                            { DataType: NVARCHAR(20), Source: [haiba.cases_ssi.reo_side] }
+    Index_diagnosis:                     { DataType: NVARCHAR(50), Source: [haiba.cases_ssi.Index_diagnosis], Description: "Diagnosen på indeksoperationen." }
+    Index_operation:                     { DataType: NVARCHAR(100), Source: [haiba.cases_ssi.Index_operation], Description: "Indeksoperationen." }
+    Index_acute:                        { DataType: NVARCHAR(10), Source: [haiba.cases_ssi.Index_acute], Description: "Angiver, om indeksoperationen var akut." }
+    Index_side:                          { DataType: NVARCHAR(20), Source: [haiba.cases_ssi.Index_side], Description: "Sideangivelse for indeksoperationen." }
+    reo_diagnosis:                       { DataType: NVARCHAR(50), Source: [haiba.cases_ssi.reo_diagnosis], Description: "Diagnosen på reoperationen." }
+    reoperation:                         { DataType: NVARCHAR(255), Source: [haiba.cases_ssi.reoperation], Description: "Reoperationen." }
+    reo_acute:                           { DataType: NVARCHAR(10), Source: [haiba.cases_ssi.reo_acute], Description: "Angiver, om reoperationen var akut." }
+    reo_side:                            { DataType: NVARCHAR(20), Source: [haiba.cases_ssi.reo_side], Description: "Sideangivelse for reoperationen." }
     HAI_producent:                       { DataType: NVARCHAR(30), Source: [haiba.cases_ssi.HAI_producent], Description: "Rå SOR-kode for indeksoperationens producent — opløst nøgle på fakta" }
     HAI_kontaktansvarlig:                { DataType: NVARCHAR(30), Source: [haiba.cases_ssi.HAI_kontaktansvarlig], Description: "Rå SOR-kode for indeksoperationens kontaktansvarlige — opløst nøgle på fakta" }
     reo_producent:                       { DataType: NVARCHAR(30), Source: [haiba.cases_ssi.reo_producent], Description: "Rå SOR-kode for reoperationens producent — opløst nøgle på fakta" }
@@ -50,16 +50,16 @@ dso_lineage:
     findings7:                           { DataType: NVARCHAR(500), Source: [haiba.cases_ssi.findings7] }
     findings8:                           { DataType: NVARCHAR(500), Source: [haiba.cases_ssi.findings8] }
     findings9:                           { DataType: NVARCHAR(500), Source: [haiba.cases_ssi.findings9] }
-    match_kvalitet_producent:            { DataType: VARCHAR(20), Expr: "Beregnes af haiba_kontakt-assettet (8 værdier: eksakt, eksakt_flere, kun_periode, kun_sor, intet_match, ingen_kontakter, ingen_borger, ikke_koert). NOT NULL DEFAULT 'ikke_koert'." }
-    match_dage_producent:                { DataType: INT, Expr: "Fortegnsbærende afstand i dage: negativ før kontakten, positiv efter, 0 indeni" }
-    match_kvalitet_kontaktansvarlig:     { DataType: VARCHAR(20), Expr: "Som match_kvalitet_producent, for kontaktansvarlig-rollen" }
-    match_dage_kontaktansvarlig:         { DataType: INT, Expr: "Som match_dage_producent" }
-    match_kvalitet_reo_producent:        { DataType: VARCHAR(20), Expr: "Som match_kvalitet_producent, for reoperationens producent (mod reo_date)" }
-    match_dage_reo_producent:            { DataType: INT, Expr: "Som match_dage_producent" }
-    match_kvalitet_reo_kontaktansvarlig: { DataType: VARCHAR(20), Expr: "Som match_kvalitet_producent, for reoperationens kontaktansvarlige (mod reo_date)" }
-    match_dage_reo_kontaktansvarlig:     { DataType: INT, Expr: "Som match_dage_producent" }
-    leverance_dato:                      { DataType: DATE, Expr: "Afledt af leverancefilens navn, ført med fra arc" }
-    dw_is_deleted:                       { DataType: BIT, Expr: "Ført med fra arc — se dm.HAIBA_CasesSSI" }
+    match_kvalitet_producent:            { DataType: VARCHAR(20), Expr: "Beregnes af haiba_kontakt-assettet (8 værdier: eksakt, eksakt_flere, kun_periode, kun_sor, intet_match, ingen_kontakter, ingen_borger, ikke_koert). NOT NULL DEFAULT 'ikke_koert'.", Description: "Kvaliteten af koblingen mellem casen og en kontakt for enheden, der udførte indeksoperationen: eksakt, eksakt_flere, kun_periode, kun_sor, intet_match, ingen_kontakter, ingen_borger eller ikke_koert." }
+    match_dage_producent:                { DataType: INT, Expr: "Fortegnsbærende afstand i dage: negativ før kontakten, positiv efter, 0 indeni", Description: "Afstand i dage mellem casens dato og den matchede kontakt for enheden, der udførte indeksoperationen: negativ før kontakten, positiv efter og 0 inden for kontakten." }
+    match_kvalitet_kontaktansvarlig:     { DataType: VARCHAR(20), Expr: "Som match_kvalitet_producent, for kontaktansvarlig-rollen", Description: "Kvaliteten af koblingen mellem casen og en kontakt for enheden med kontaktansvaret for indeksoperationen: eksakt, eksakt_flere, kun_periode, kun_sor, intet_match, ingen_kontakter, ingen_borger eller ikke_koert." }
+    match_dage_kontaktansvarlig:         { DataType: INT, Expr: "Som match_dage_producent", Description: "Afstand i dage mellem casens dato og den matchede kontakt for enheden med kontaktansvaret for indeksoperationen: negativ før kontakten, positiv efter og 0 inden for kontakten." }
+    match_kvalitet_reo_producent:        { DataType: VARCHAR(20), Expr: "Som match_kvalitet_producent, for reoperationens producent (mod reo_date)", Description: "Kvaliteten af koblingen mellem casen og en kontakt for enheden, der udførte reoperationen: eksakt, eksakt_flere, kun_periode, kun_sor, intet_match, ingen_kontakter, ingen_borger eller ikke_koert." }
+    match_dage_reo_producent:            { DataType: INT, Expr: "Som match_dage_producent", Description: "Afstand i dage mellem casens dato og den matchede kontakt for enheden, der udførte reoperationen: negativ før kontakten, positiv efter og 0 inden for kontakten." }
+    match_kvalitet_reo_kontaktansvarlig: { DataType: VARCHAR(20), Expr: "Som match_kvalitet_producent, for reoperationens kontaktansvarlige (mod reo_date)", Description: "Kvaliteten af koblingen mellem casen og en kontakt for enheden med kontaktansvaret for reoperationen: eksakt, eksakt_flere, kun_periode, kun_sor, intet_match, ingen_kontakter, ingen_borger eller ikke_koert." }
+    match_dage_reo_kontaktansvarlig:     { DataType: INT, Expr: "Som match_dage_producent", Description: "Afstand i dage mellem casens dato og den matchede kontakt for enheden med kontaktansvaret for reoperationen: negativ før kontakten, positiv efter og 0 inden for kontakten." }
+    leverance_dato:                      { DataType: DATE, Expr: "Afledt af leverancefilens navn, ført med fra arc", Description: "Datoen på den leverance fra SDS, rækken stammer fra." }
+    dw_is_deleted:                       { DataType: BIT, Expr: "Ført med fra arc — se dm.HAIBA_CasesSSI", Description: "1 hvis SDS har trukket casen tilbage, ellers 0." }
     dw_timestamp_insert:                 { Type: Audit, DataType: DATETIME2(0), Expr: "SYSDATETIME() ved rebuild (TRUNCATE + INSERT)" }
     dw_timestamp_update:                 { Type: Audit, DataType: DATETIME2(0), Expr: "SYSDATETIME() ved rebuild" }
 

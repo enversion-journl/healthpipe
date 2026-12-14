@@ -34,7 +34,7 @@ from core.resources import MSSQLResource
 from DSO.load import sfi_store_partitioning as _part
 from DSO.load.sync_dfm import DSO_DFM_SCOPE
 from infrastructure.utils.ddl_loader import execute_sql_file
-from utils.fhir.sfi_consumers import sfi_consumers_absent
+from utils.fhir.sfi_consumers import sfi_consumers_absent, sfi_store_rebuild_pending
 from utils.sql.write_timestamp import WRITE_TIMESTAMP_UTC
 
 _STORE_TABLE = "[fhir].[SFI_datapoint_store]"
@@ -45,6 +45,12 @@ _REFRESH_LOCK_NAME = "fhir.SFI_datapoint_store.refresh"
 STORE_DFM_SCOPE = "sfi_store"
 STORE_DFM_SCHEMA = "fhir"
 STORE_DFM_TABLE = "SFI_datapoint_store"
+# A rebuild in slices keeps two rows beside the store's checkpoint: the checkpoint the store gets
+# when the rebuild is done, and the last partition whose slice is in the store.
+REBUILD_START_SCOPE = "sfi_store_rebuild_start"
+REBUILD_DONE_SCOPE = "sfi_store_rebuild_done"
+_REBUILD_SLICE_MIN_RESOURCES = 10_000_000
+_REBUILD_RESOURCES_TABLE = "[fhir].[SFI_datapoint_store_genopbygning]"
 # The DSO syncs that write the store's sources; a run still in flight holds the checkpoint back.
 _SOURCE_WRITERS = (
     ("fhir", "Observation"),
@@ -1885,6 +1891,48 @@ def _apply_with_backfill_handling(
     return totals, metadata
 
 
+def _apply_under_refresh_lock(
+    cursor: Any,
+    conn: Any,
+    context: Any,
+    *,
+    total_resources: int,
+    batch_size: int,
+    build_batch_sql: Any,
+    numbered_table: str,
+) -> tuple[_ApplyTotals, dict[str, Any]]:
+    """Run the batch loop holding the store's refresh lock; fails if another refresh holds it."""
+    cursor.execute(
+        f"""
+        DECLARE @lock_result INT;
+        EXEC @lock_result = sys.sp_getapplock
+            @Resource = N'{_REFRESH_LOCK_NAME}',
+            @LockMode = N'Exclusive',
+            @LockOwner = N'Session',
+            @LockTimeout = 0;
+        SELECT @lock_result AS lock_result;
+        """
+    )
+    lock_row = _fetch_single_row_result(cursor, result_name="applock acquire")
+    if int(lock_row[0]) < 0:
+        raise RuntimeError("Could not acquire SFI_datapoint_store refresh lock")
+    try:
+        return _apply_with_backfill_handling(
+            cursor,
+            conn,
+            context,
+            total_resources=total_resources,
+            batch_size=batch_size,
+            build_batch_sql=build_batch_sql,
+            numbered_table=numbered_table,
+        )
+    finally:
+        cursor.execute(
+            f"EXEC sys.sp_releaseapplock "
+            f"@Resource = N'{_REFRESH_LOCK_NAME}', @LockOwner = N'Session';"
+        )
+
+
 class _RefreshOutcome(NamedTuple):
     result: dg.MaterializeResult
     next_checkpoint: datetime | None
@@ -2011,35 +2059,15 @@ def _execute_incremental_refresh(
                 batch_size,
             )
 
-            lock_sql = f"""
-                DECLARE @lock_result INT;
-                EXEC @lock_result = sys.sp_getapplock
-                    @Resource = N'{_REFRESH_LOCK_NAME}',
-                    @LockMode = N'Exclusive',
-                    @LockOwner = N'Session',
-                    @LockTimeout = 0;
-                SELECT @lock_result AS lock_result;
-            """
-            cursor.execute(lock_sql)
-            lock_row = _fetch_single_row_result(cursor, result_name="applock acquire")
-            if int(lock_row[0]) < 0:
-                raise RuntimeError("Could not acquire SFI_datapoint_store refresh lock")
-
-            try:
-                totals, backfill_metadata = _apply_with_backfill_handling(
-                    cursor,
-                    conn,
-                    context,
-                    total_resources=total_resources,
-                    batch_size=batch_size,
-                    build_batch_sql=_build_inline_batch_apply_sql,
-                    numbered_table="#changed_numbered",
-                )
-            finally:
-                cursor.execute(
-                    f"EXEC sys.sp_releaseapplock "
-                    f"@Resource = N'{_REFRESH_LOCK_NAME}', @LockOwner = N'Session';"
-                )
+            totals, backfill_metadata = _apply_under_refresh_lock(
+                cursor,
+                conn,
+                context,
+                total_resources=total_resources,
+                batch_size=batch_size,
+                build_batch_sql=_build_inline_batch_apply_sql,
+                numbered_table="#changed_numbered",
+            )
             deleted_total = totals.deleted
             inserted_total = totals.inserted
             batch_num = totals.batches
@@ -2124,6 +2152,52 @@ def _execute_incremental_refresh(
             cursor.close()
 
 
+def _reconciliation_gap_guard(cursor: Any, conn: Any, context: Any) -> list[str]:
+    """Check the QR -> SFI join gap before a rebuild; raises in 'fail' mode, else returns the issues."""
+    preflight_mode = _qr_preflight_mode()
+    # QR -> SFI join-gap guard BEFORE any DELETE. Reconciliation rebuilds
+    # from all current Questionnaire_item, so a gap here means QR items
+    # whose SFI Questionnaire_item is genuinely missing/version-skewed —
+    # the build INNER JOIN would silently drop them and the per-batch
+    # DELETE would make that permanent. In 'fail' (default) this aborts
+    # the whole rebuild before touching the store.
+    recon_preflight_errors: list[str] = []
+    if preflight_mode == _QR_PREFLIGHT_MODE_SKIP:
+        context.log.info(
+            "Reconciliation QR -> SFI gap check skipped (%s=%s).",
+            _QR_PREFLIGHT_MODE_ENV,
+            _QR_PREFLIGHT_MODE_SKIP,
+        )
+    else:
+        cursor.execute(_build_reconciliation_qr_gap_sql())
+        gap_row = _fetch_single_row_result(cursor, result_name="reconciliation QR -> SFI gap")
+        recon_preflight_stats = {
+            "qri_total": int(gap_row[0] or 0),
+            "qri_sfi_joinable": int(gap_row[1] or 0),
+            "qri_without_link_id": int(gap_row[2] or 0),
+        }
+        recon_preflight_errors = _validate_qr_preflight_stats(recon_preflight_stats)
+        context.log.info(
+            "Reconciliation QR -> SFI gap: %d QRI rows, %d SFI-joinable.",
+            recon_preflight_stats["qri_total"],
+            recon_preflight_stats["qri_sfi_joinable"],
+        )
+        if recon_preflight_errors:
+            message = "Reconciliation QR -> SFI gap check found issues: " + "; ".join(
+                recon_preflight_errors
+            )
+            if preflight_mode == _QR_PREFLIGHT_MODE_FAIL:
+                conn.rollback()
+                raise RuntimeError(message)
+            context.log.warning(
+                "%s. Continuing because %s=%s.",
+                message,
+                _QR_PREFLIGHT_MODE_ENV,
+                _QR_PREFLIGHT_MODE_WARN,
+            )
+    return recon_preflight_errors
+
+
 def _execute_full_reconciliation(
     context: dg.AssetExecutionContext,
     mssql_target_dso: MSSQLResource,
@@ -2138,49 +2212,7 @@ def _execute_full_reconciliation(
     with mssql_target_dso.get_connection() as conn:
         cursor = conn.cursor()
         try:
-            # QR -> SFI join-gap guard BEFORE any DELETE. Reconciliation rebuilds
-            # from all current Questionnaire_item, so a gap here means QR items
-            # whose SFI Questionnaire_item is genuinely missing/version-skewed —
-            # the build INNER JOIN would silently drop them and the per-batch
-            # DELETE would make that permanent. In 'fail' (default) this aborts
-            # the whole rebuild before touching the store.
-            recon_preflight_stats: dict[str, int] = {}
-            recon_preflight_errors: list[str] = []
-            if preflight_mode == _QR_PREFLIGHT_MODE_SKIP:
-                context.log.info(
-                    "Reconciliation QR -> SFI gap check skipped (%s=%s).",
-                    _QR_PREFLIGHT_MODE_ENV,
-                    _QR_PREFLIGHT_MODE_SKIP,
-                )
-            else:
-                cursor.execute(_build_reconciliation_qr_gap_sql())
-                gap_row = _fetch_single_row_result(
-                    cursor, result_name="reconciliation QR -> SFI gap"
-                )
-                recon_preflight_stats = {
-                    "qri_total": int(gap_row[0] or 0),
-                    "qri_sfi_joinable": int(gap_row[1] or 0),
-                    "qri_without_link_id": int(gap_row[2] or 0),
-                }
-                recon_preflight_errors = _validate_qr_preflight_stats(recon_preflight_stats)
-                context.log.info(
-                    "Reconciliation QR -> SFI gap: %d QRI rows, %d SFI-joinable.",
-                    recon_preflight_stats["qri_total"],
-                    recon_preflight_stats["qri_sfi_joinable"],
-                )
-                if recon_preflight_errors:
-                    message = "Reconciliation QR -> SFI gap check found issues: " + "; ".join(
-                        recon_preflight_errors
-                    )
-                    if preflight_mode == _QR_PREFLIGHT_MODE_FAIL:
-                        conn.rollback()
-                        raise RuntimeError(message)
-                    context.log.warning(
-                        "%s. Continuing because %s=%s.",
-                        message,
-                        _QR_PREFLIGHT_MODE_ENV,
-                        _QR_PREFLIGHT_MODE_WARN,
-                    )
+            recon_preflight_errors = _reconciliation_gap_guard(cursor, conn, context)
 
             high_water = _source_high_water(cursor)
             next_checkpoint = _next_checkpoint(dfm, high_water)
@@ -2197,35 +2229,15 @@ def _execute_full_reconciliation(
                 batch_size,
             )
 
-            lock_sql = f"""
-                DECLARE @lock_result INT;
-                EXEC @lock_result = sys.sp_getapplock
-                    @Resource = N'{_REFRESH_LOCK_NAME}',
-                    @LockMode = N'Exclusive',
-                    @LockOwner = N'Session',
-                    @LockTimeout = 0;
-                SELECT @lock_result AS lock_result;
-            """
-            cursor.execute(lock_sql)
-            lock_row = _fetch_single_row_result(cursor, result_name="applock acquire")
-            if int(lock_row[0]) < 0:
-                raise RuntimeError("Could not acquire SFI_datapoint_store refresh lock")
-
-            try:
-                totals, backfill_metadata = _apply_with_backfill_handling(
-                    cursor,
-                    conn,
-                    context,
-                    total_resources=total_resources,
-                    batch_size=batch_size,
-                    build_batch_sql=_build_reconciliation_batch_sql,
-                    numbered_table="#reconcile_resources",
-                )
-            finally:
-                cursor.execute(
-                    f"EXEC sys.sp_releaseapplock "
-                    f"@Resource = N'{_REFRESH_LOCK_NAME}', @LockOwner = N'Session';"
-                )
+            totals, backfill_metadata = _apply_under_refresh_lock(
+                cursor,
+                conn,
+                context,
+                total_resources=total_resources,
+                batch_size=batch_size,
+                build_batch_sql=_build_reconciliation_batch_sql,
+                numbered_table="#reconcile_resources",
+            )
             deleted_total = totals.deleted
             inserted_total = totals.inserted
             batch_num = totals.batches
@@ -2275,6 +2287,277 @@ def _execute_full_reconciliation(
             cursor.close()
 
 
+class RebuildSlice(NamedTuple):
+    first_partition: int
+    last_partition: int
+    resources: int
+
+
+def plan_rebuild_slices(
+    partition_counts: list[tuple[int, int]], *, min_resources: int, done_through: int | None
+) -> list[RebuildSlice]:
+    """Group the partitions after ``done_through`` into consecutive slices of at least
+    ``min_resources`` resources; the last slice holds what is left."""
+    slices: list[RebuildSlice] = []
+    first: int | None = None
+    last = 0
+    resources = 0
+    for partition, count in sorted(partition_counts):
+        if done_through is not None and partition <= done_through:
+            continue
+        if first is None:
+            first = partition
+        last = partition
+        resources += count
+        if resources >= min_resources:
+            slices.append(RebuildSlice(first, last, resources))
+            first, resources = None, 0
+    if first is not None:
+        slices.append(RebuildSlice(first, last, resources))
+    return slices
+
+
+def _build_rebuild_resources_sql() -> str:
+    """Build SQL that fills the rebuild's resource list with the source resources and the store
+    partition of their source date."""
+    return f"""
+        SET NOCOUNT ON;
+
+        TRUNCATE TABLE {_REBUILD_RESOURCES_TABLE};
+
+        WITH source_resources AS (
+            SELECT
+                CAST(N'Observation' AS NVARCHAR(50)) AS source_resource,
+                so.[observation_id] AS source_resource_id
+            FROM [fhir].[Observation] AS so
+            WHERE so.[element_system] = N'urn:dk:ifdb:sfi'
+
+            UNION
+
+            SELECT
+                CAST(N'QuestionnaireResponse' AS NVARCHAR(50)) AS source_resource,
+                sq.[qr_id] AS source_resource_id
+            FROM [fhir].[QuestionnaireResponse] AS sq
+
+            UNION
+
+            SELECT
+                CAST(N'QuestionnaireResponse' AS NVARCHAR(50)) AS source_resource,
+                si.[qr_id] AS source_resource_id
+            FROM [fhir].[QuestionnaireResponse_item] AS si
+        )
+        INSERT INTO {_REBUILD_RESOURCES_TABLE} WITH (TABLOCK)
+            ([partition_number], [source_resource], [source_resource_id])
+        SELECT
+            {_part.partition_number_expr("d.dt")},
+            c.[source_resource],
+            c.[source_resource_id]
+        FROM source_resources AS c
+        {_part.source_date_join_sql("c")}
+        WHERE c.[source_resource_id] IS NOT NULL;
+    """
+
+
+_REBUILD_RESOURCES_LISTED_SQL = f"""
+    SELECT CASE WHEN EXISTS (SELECT 1 FROM {_REBUILD_RESOURCES_TABLE}) THEN 1 ELSE 0 END;
+"""
+
+
+def _build_rebuild_partition_counts_sql(after_partition: int | None) -> str:
+    """Build SQL that counts the listed resources per partition after ``after_partition``."""
+    remaining = (
+        "" if after_partition is None else f"WHERE [partition_number] > {int(after_partition)}"
+    )
+    return f"""
+        SELECT [partition_number], COUNT_BIG(*)
+        FROM {_REBUILD_RESOURCES_TABLE}
+        {remaining}
+        GROUP BY [partition_number]
+        ORDER BY [partition_number];
+    """
+
+
+def _build_rebuild_slice_sql(first_partition: int, last_partition: int) -> str:
+    """Build SQL that puts one slice's resources in #changed_resources."""
+    return f"""
+        SET NOCOUNT ON;
+
+        IF OBJECT_ID(N'tempdb..#changed_resources') IS NOT NULL
+            DROP TABLE #changed_resources;
+
+        SELECT
+            r.[source_resource],
+            r.[source_resource_id],
+            CAST(NULL AS DATETIME2(0)) AS changed_at
+        INTO #changed_resources
+        FROM {_REBUILD_RESOURCES_TABLE} AS r
+        WHERE r.[partition_number] BETWEEN {int(first_partition)} AND {int(last_partition)};
+    """
+
+
+def slices_within_budget(resources_done: int, max_resources: int | None) -> bool:
+    """May another slice start? The first always may; later ones while the run is under budget."""
+    return max_resources is None or resources_done == 0 or resources_done < max_resources
+
+
+def _execute_sliced_rebuild(
+    context: dg.AssetExecutionContext,
+    mssql_target_dso: MSSQLResource,
+    dfm: DfmManager,
+    *,
+    max_resources: int | None = None,
+) -> _RefreshOutcome:
+    """Rebuild an emptied store one slice of partitions at a time.
+
+    Each slice is in the store and recorded before the next one starts, so a rerun continues
+    after the last recorded slice and ends on the checkpoint the first run read. With a resource
+    budget the run stops between slices and returns no checkpoint until the last slice is in.
+    The first run lists the resources once; later runs read their slices from that list.
+    """
+    start_ms = time.monotonic_ns() // 1_000_000
+    batch_size = _reconciliation_batch_size(context)
+
+    with mssql_target_dso.get_connection() as conn:
+        cursor = conn.cursor()
+        try:
+            done = dfm.get_checkpoint(STORE_DFM_SCHEMA, STORE_DFM_TABLE, scope=REBUILD_DONE_SCOPE)
+            done_through = int(done) if done else None
+            # The gap check reads every QR item; it guards the rebuild once, before the first slice.
+            preflight_errors = (
+                _reconciliation_gap_guard(cursor, conn, context) if done_through is None else []
+            )
+
+            next_checkpoint = _parse_checkpoint(
+                dfm.get_checkpoint(STORE_DFM_SCHEMA, STORE_DFM_TABLE, scope=REBUILD_START_SCOPE)
+            )
+            if next_checkpoint is None:
+                next_checkpoint = _next_checkpoint(dfm, _source_high_water(cursor))
+                if next_checkpoint is not None:
+                    dfm.set_checkpoint(
+                        STORE_DFM_SCHEMA,
+                        STORE_DFM_TABLE,
+                        value=_format_stamp(next_checkpoint),
+                        mode="full_load",
+                        scope=REBUILD_START_SCOPE,
+                    )
+
+            listed = False
+            if done_through is not None:
+                cursor.execute(_REBUILD_RESOURCES_LISTED_SQL)
+                listed = bool(cursor.fetchone()[0])
+            if not listed:
+                cursor.execute(_build_rebuild_resources_sql())
+                conn.commit()
+            cursor.execute(_build_rebuild_partition_counts_sql(done_through))
+            partition_counts = [(int(p), int(n)) for p, n in cursor.fetchall()]
+            conn.commit()
+            slices = plan_rebuild_slices(
+                partition_counts,
+                min_resources=_REBUILD_SLICE_MIN_RESOURCES,
+                done_through=done_through,
+            )
+            context.log.info(
+                "Rebuild in slices of %s: %d resources in %d partitions; %d slices left%s.",
+                _STORE_TABLE,
+                sum(count for _, count in partition_counts),
+                len(partition_counts),
+                len(slices),
+                f", continuing after partition {done_through}" if done_through else "",
+            )
+
+            cursor.execute(_build_sfi_props_pivot_sql())
+            deleted_total = inserted_total = batch_num = finished = resources_done = 0
+            for number, piece in enumerate(slices, start=1):
+                if not slices_within_budget(resources_done, max_resources):
+                    context.log.info(
+                        "Budget of %d resources reached after %d: %d of %d slices left "
+                        "for the next run.",
+                        max_resources or 0,
+                        resources_done,
+                        len(slices) - finished,
+                        len(slices),
+                    )
+                    break
+                cursor.execute(
+                    _build_rebuild_slice_sql(piece.first_partition, piece.last_partition)
+                )
+                cursor.execute(_build_number_changed_resources_sql())
+                number_row = _fetch_single_row_result(cursor, result_name="number slice resources")
+                context.log.info(
+                    "Slice %d/%d: partitions %d-%d, %d resources.",
+                    number,
+                    len(slices),
+                    piece.first_partition,
+                    piece.last_partition,
+                    piece.resources,
+                )
+                totals, _ = _apply_under_refresh_lock(
+                    cursor,
+                    conn,
+                    context,
+                    total_resources=int(number_row[0]),
+                    batch_size=batch_size,
+                    build_batch_sql=_build_inline_batch_apply_sql,
+                    numbered_table="#changed_numbered",
+                )
+                conn.commit()
+                dfm.set_checkpoint(
+                    STORE_DFM_SCHEMA,
+                    STORE_DFM_TABLE,
+                    value=str(piece.last_partition),
+                    mode="full_load",
+                    scope=REBUILD_DONE_SCOPE,
+                )
+                deleted_total += totals.deleted
+                inserted_total += totals.inserted
+                batch_num += totals.batches
+                finished += 1
+                resources_done += piece.resources
+
+            slices_left = len(slices) - finished
+            if slices_left == 0:
+                cursor.execute(f"TRUNCATE TABLE {_REBUILD_RESOURCES_TABLE}")
+            cursor.execute(f"SELECT COUNT_BIG(*) FROM {_STORE_TABLE}")
+            row_count = int(cursor.fetchone()[0])
+            conn.commit()
+            duration_ms = (time.monotonic_ns() // 1_000_000) - start_ms
+            context.log.info(
+                "Rebuild in slices of %s %s: %d slices, %d batches, %d deleted, "
+                "%d inserted, %d total rows (%dms)",
+                _STORE_TABLE,
+                "completed" if slices_left == 0 else f"paused with {slices_left} slices left",
+                finished,
+                batch_num,
+                deleted_total,
+                inserted_total,
+                row_count,
+                duration_ms,
+            )
+            result: dg.MaterializeResult = dg.MaterializeResult(
+                metadata={
+                    "target_table": dg.MetadataValue.text("fhir.SFI_datapoint_store"),
+                    "row_count": dg.MetadataValue.int(row_count),
+                    "source_view": dg.MetadataValue.text("fhir.SFI_datapoint_build"),
+                    "refresh_mode": dg.MetadataValue.text("rebuild_in_slices"),
+                    "qr_preflight_errors": dg.MetadataValue.text("; ".join(preflight_errors)),
+                    "slices": dg.MetadataValue.int(finished),
+                    "slices_left": dg.MetadataValue.int(slices_left),
+                    "continued_after_partition": dg.MetadataValue.int(done_through or 0),
+                    "resource_list_reused": dg.MetadataValue.bool(listed),
+                    "reconciliation_batches": dg.MetadataValue.int(batch_num),
+                    "deleted_rows": dg.MetadataValue.int(deleted_total),
+                    "inserted_rows": dg.MetadataValue.int(inserted_total),
+                    "batch_size": dg.MetadataValue.int(batch_size),
+                    "duration_ms": dg.MetadataValue.int(int(duration_ms)),
+                }
+            )
+            return _RefreshOutcome(
+                result, next_checkpoint if slices_left == 0 else None, inserted_total
+            )
+        finally:
+            cursor.close()
+
+
 def _backfill_metadata_values(values: dict[str, Any]) -> dict[str, Any]:
     """Backfill-metadata som Dagster-metadataværdier (bool/int/float/tekst)."""
     out: dict[str, Any] = {}
@@ -2295,16 +2578,21 @@ def _refresh_sfi_datapoint_store(
     mssql_target_dso: MSSQLResource,
     mssql_source_staging: MSSQLResource,
     config: RunModeConfig,
+    *,
+    in_slices: bool = False,
+    max_resources: int | None = None,
 ) -> dg.MaterializeResult:
     """Refresh the store under its DFM run; full_load or a missing checkpoint rebuilds it."""
     if config.mode not in ("delta", "full_load"):
         raise ValueError(f"mode {config.mode!r} is not supported; use 'delta' or 'full_load'")
     dfm = DfmManager(mssql_source_staging, context)
-    # Uden aftagere står storen stille; afstemningen (full_load) genopbygger den bagefter.
-    if config.mode == "delta" and sfi_consumers_absent(context, dfm):
+    # Uden aftagere, og mens storen genopbygges i portioner, står den daglige opfriskning stille.
+    if config.mode == "delta" and (
+        sfi_consumers_absent(context, dfm) or sfi_store_rebuild_pending(dfm)
+    ):
         context.log.warning(
-            "%s: the refresh is paused while the SFI chain runs without consumers; "
-            "the store and its checkpoint are untouched.",
+            "%s: the refresh is paused while the SFI chain runs without consumers or the "
+            "store is rebuilt in portions; the store and its checkpoint are untouched.",
             _STORE_TABLE,
         )
         return dg.MaterializeResult(metadata={"paused": dg.MetadataValue.bool(True)})
@@ -2319,7 +2607,11 @@ def _refresh_sfi_datapoint_store(
     )
     try:
         checkpoint = _parse_checkpoint(run_ctx.checkpoint)
-        if config.mode == "full_load" or checkpoint is None:
+        if in_slices:
+            outcome = _execute_sliced_rebuild(
+                context, mssql_target_dso, dfm, max_resources=max_resources
+            )
+        elif config.mode == "full_load" or checkpoint is None:
             context.log.info(
                 "%s: batched reconciliation (%s).",
                 _STORE_TABLE,
@@ -2387,8 +2679,31 @@ def dso_reconcile_sfi_datapoint_store(
     mssql_target_dso: MSSQLResource,
     mssql_source_staging: MSSQLResource,
 ) -> dg.MaterializeResult:
+    return reconcile_sfi_datapoint_store(context, mssql_target_dso, mssql_source_staging)
+
+
+def reconcile_sfi_datapoint_store(
+    context: dg.AssetExecutionContext,
+    mssql_target_dso: MSSQLResource,
+    mssql_source_staging: MSSQLResource,
+    *,
+    in_slices: bool = False,
+    max_resources: int | None = None,
+) -> dg.MaterializeResult:
+    """Rebuild the whole store in batches and set its checkpoint when done.
+
+    ``in_slices`` is for a store that was emptied first: it rebuilds partition slice by slice
+    and continues an interrupted rebuild instead of starting over. ``max_resources`` stops
+    it between slices once that many resources are in; metadata ``slices_left`` says whether
+    the rebuild is done.
+    """
     return _refresh_sfi_datapoint_store(
-        context, mssql_target_dso, mssql_source_staging, RunModeConfig(mode="full_load")
+        context,
+        mssql_target_dso,
+        mssql_source_staging,
+        RunModeConfig(mode="full_load"),
+        in_slices=in_slices,
+        max_resources=max_resources,
     )
 
 

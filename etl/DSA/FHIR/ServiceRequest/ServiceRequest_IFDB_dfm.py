@@ -25,6 +25,7 @@ key" selection is unchanged.
 """
 
 import re
+from collections.abc import Mapping, Sequence
 from typing import Any
 
 import dagster as dg
@@ -34,6 +35,7 @@ from core.resources import (
     FHIRDatabaseResource,
     MSSQLResource,
 )
+from DSA.ConceptMap.shak_to_sor.shak_to_sor import RELATIONSHIP_DIRECT
 from DSA.FHIR.Condition.Condition_IFDB_PasDiagnose_dfm import PAS_DIAGNOSE_REFERENCE_CONFIGS
 from DSA.FHIR.utils.code_normalization import (
     normalize_sks_coding_code,
@@ -49,22 +51,26 @@ from DSA.FHIR.utils.ifdb.fhir_posting import (
 )
 from DSA.FHIR.utils.ifdb.patient_cpr_fallback import build_patient_cpr_fallback
 from DSA.FHIR.utils.ifdb.posting_config import TAG_CHUNK_SIZE, TAG_MAX_WORKERS
-from DSA.FHIR.utils.ifdb.ris_ydelse_xml import (
-    extract_ris_row_fields,
-    extract_ris_services_from_xml,
-    str_or_none,
+from DSA.FHIR.utils.ifdb.ris_ydelse_archive import (
+    XML_UNPACK_ASSET,
+    load_ris_xml_from_archive,
+    ris_xml_unpack_bound,
 )
-from DSA.FHIR.utils.ifdb.transforms import is_true_flag as _is_true_flag
 from DSA.FHIR.utils.ifdb.transforms import (
+    ifdb_datetime_to_fhir,
     normalize_oracle_id,
-    parse_clob_datetime_safe,
     parse_xml_compact_datetime_safe,
 )
+from DSA.FHIR.utils.ifdb.transforms import is_true_flag as _is_true_flag
+from DSA.FHIR.utils.ifdb.xml_archive_guard import capped_read_bound
 from DSA.FHIR.utils.reference_resolver import (
     NestedReferenceFieldConfig,
     ReferenceFieldConfig,
     batch_resolve_references,
 )
+from DSI.oracle.ifdb_xml.read_switch import RIS_YDELSE, reads_archive
+from DSI.oracle.ifdb_xml.ris_ydelse_codec import InlineRisYdelseXml, RisYdelseXml
+from DSI.oracle.ifdb_xml.ris_ydelse_parser import str_or_none
 from fhir.resources.R4B.codeableconcept import CodeableConcept
 from fhir.resources.R4B.coding import Coding
 from fhir.resources.R4B.condition import Condition
@@ -127,16 +133,18 @@ SERVICE_REQUEST_REFERENCE_CONFIGS = [
     ),
 ]
 
+EPISODE_OF_CARE_EXTENSION_REFERENCE_CONFIG = NestedReferenceFieldConfig(
+    field_path="extension.valueReference",
+    identifier_system_to_type={
+        SYSTEM_IFDB_EPISODE_OF_CARE_ID: "EpisodeOfCare",
+    },
+    extension_url=EXTENSION_EPISODE_OF_CARE,
+    is_required=False,
+    description="EpisodeOfCare reference from extension",
+)
+
 SERVICE_REQUEST_NESTED_REFERENCE_CONFIGS = [
-    NestedReferenceFieldConfig(
-        field_path="extension.valueReference",
-        identifier_system_to_type={
-            SYSTEM_IFDB_EPISODE_OF_CARE_ID: "EpisodeOfCare",
-        },
-        extension_url=EXTENSION_EPISODE_OF_CARE,
-        is_required=False,
-        description="EpisodeOfCare reference from extension",
-    ),
+    EPISODE_OF_CARE_EXTENSION_REFERENCE_CONFIG,
     NestedReferenceFieldConfig(
         field_path="performer",
         identifier_system_to_type={
@@ -182,7 +190,7 @@ def _add_identifier_part(parts: list[Extension], key: str, system: str, value: A
 
 
 def _add_datetime_part(parts: list[Extension], key: str, value: Any) -> None:
-    dt = parse_clob_datetime_safe(value)
+    dt = ifdb_datetime_to_fhir(value)
     if dt:
         parts.append(Extension.construct(url=key, valueDateTime=dt))
 
@@ -334,6 +342,15 @@ def _map_ris_priority(value: Any) -> str | None:
     return None
 
 
+def _episode_of_care_extension(episode_id: str) -> Extension:
+    return Extension(
+        url=EXTENSION_EPISODE_OF_CARE,
+        valueReference=Reference(
+            identifier=Identifier(system=SYSTEM_IFDB_EPISODE_OF_CARE_ID, value=episode_id)
+        ),
+    )
+
+
 def _build_ris_referral_condition(
     row: dict[str, Any],
     xml_fields: dict[str, Any],
@@ -341,6 +358,7 @@ def _build_ris_referral_condition(
     source_id: str,
     patient_value: str | None,
     encounter_value: Any,
+    episode_id: str | None,
 ) -> Condition | None:
     """Build a standalone referral-indication Condition from RIS XML diagnose block."""
     raw = str_or_none(xml_fields.get("diagnose_kode"))
@@ -348,7 +366,7 @@ def _build_ris_referral_condition(
         return None
 
     deleted_int = int(_is_true_flag(row.get("SLETTET")))
-    modtidspunkt = parse_clob_datetime_safe(row.get("MODTIDSPUNKT"))
+    modtidspunkt = ifdb_datetime_to_fhir(row.get("MODTIDSPUNKT"))
 
     code_codings: list[Coding] = []
     sks_d = to_sks_diagnosis_code(raw)
@@ -365,6 +383,8 @@ def _build_ris_referral_condition(
         )
 
     extensions: list[Extension] = [build_is_deleted_extension(deleted_int)]
+    if episode_id:
+        extensions.append(_episode_of_care_extension(episode_id))
     if modtidspunkt:
         extensions.append(
             Extension.construct(url=EXTENSION_MODTIDSPUNKT, valueDateTime=modtidspunkt)
@@ -557,6 +577,63 @@ def _build_henvisning_source_meta(
     ]
 
 
+# Only codes of this shape are echoed in logs; anything else from the XML is counted.
+_SHAK_SHAPE = re.compile(r"\d{4}[0-9A-Z]{0,4}")
+
+
+def _load_shak_to_sor(mssql: MSSQLResource) -> dict[str, str]:
+    """Normalised SHAK code -> SOR code for the direct mappings in conceptmap.SHAKToSOR.
+
+    Raises dg.Failure when the table holds no usable direct mapping, so a run never posts
+    the RIS orders without requester and then advances the checkpoint past them.
+    """
+    with mssql.get_connection() as conn:
+        cursor = conn.cursor()
+        try:
+            cursor.execute(
+                "SELECT [source_code], [target_code], [relationship] FROM [conceptmap].[SHAKToSOR]"
+            )
+            rows = cursor.fetchall()
+        finally:
+            cursor.close()
+
+    shak_to_sor: dict[str, str] = {}
+    conflicting: set[str] = set()
+    indirect = unusable = 0
+    for source_code, target_code, relationship in rows:
+        if relationship != RELATIONSHIP_DIRECT:
+            indirect += 1
+            continue
+        shak = shak_identifier_value(source_code)
+        sor = str_or_none(target_code)
+        if not shak or not sor:
+            unusable += 1
+            continue
+        if shak_to_sor.setdefault(shak, sor) != sor:
+            conflicting.add(shak)
+    for shak in conflicting:
+        del shak_to_sor[shak]
+    logger = dg.get_dagster_logger()
+    if indirect or unusable:
+        logger.info(
+            f"SHAK -> SOR mappings not used for the RIS requester: {indirect} indirect, "
+            f"{unusable} without a normalisable SHAK or a SOR code"
+        )
+    if conflicting:
+        logger.warning(
+            f"{len(conflicting)} SHAK codes map to more than one SOR code after normalisation "
+            f"and are left without requester: {sorted(conflicting)[:20]}"
+        )
+    if not shak_to_sor:
+        raise dg.Failure(
+            description=(
+                "No usable direct mappings in conceptmap.SHAKToSOR - materialise "
+                "cm_shak_to_sor before posting RIS requests, which take their requester from it."
+            )
+        )
+    return shak_to_sor
+
+
 def _compose_shak(org: dict[str, Any] | None) -> str | None:
     """Compose a SHAK identifier value from an XML org block's institution+afdeling.
 
@@ -607,7 +684,11 @@ def _build_ris_source_meta(
     kontakt = xml_fields.get("kontakt") or {}
     if kontakt:
         kontakt_parts: list[Extension] = []
-        _add_string_part(kontakt_parts, "starttidspunkt", kontakt.get("starttidspunkt"))
+        _add_string_part(
+            kontakt_parts,
+            "starttidspunkt",
+            parse_xml_compact_datetime_safe(kontakt.get("starttidspunkt")),
+        )
         _add_string_part(kontakt_parts, "type", kontakt.get("type"))
         _add_string_part(kontakt_parts, "henvisningsmaade", kontakt.get("henvisningsmaade"))
         _add_string_part(kontakt_parts, "afslutningsmaade", kontakt.get("afslutningsmaade"))
@@ -625,10 +706,8 @@ def _build_ris_source_meta(
         if kontakt_parts:
             parts.append(Extension.construct(url="kontakt", extension=kontakt_parts))
 
-    # SHAK identifiers for the ordering (rekvirent -> requester) and performing
-    # (producent -> performer) units, composed from XML institution+afdeling.
-    # Carried as typed identifiers (no SOR in the XML) for later afterburner
-    # resolution into real Organization references.
+    # SHAK identifiers for the ordering (rekvirent) and performing (producent)
+    # units, composed from XML institution+afdeling; the XML carries no SOR.
     _add_identifier_part(
         parts, "rekvirentShak", SYSTEM_SHAK, _compose_shak(xml_fields.get("rekvirent"))
     )
@@ -659,7 +738,7 @@ def _latest_history_by_henvisning(
 
 
 def _history_sort_key(row: dict[str, Any]) -> tuple[int, str]:
-    dt = parse_clob_datetime_safe(row.get("BESLUT_TIDSPUNKT")) or ""
+    dt = ifdb_datetime_to_fhir(row.get("BESLUT_TIDSPUNKT")) or ""
     try:
         ordning = int(normalize_oracle_id(row.get("ORDNING")) or 0)
     except (TypeError, ValueError):
@@ -691,7 +770,7 @@ def _refinfo_by_episode(refinfo_rows: list[dict[str, Any]]) -> dict[str, dict[st
 
 
 def _refinfo_sort_key(row: dict[str, Any]) -> str:
-    return parse_clob_datetime_safe(row.get("REFERRAL_DATE")) or ""
+    return ifdb_datetime_to_fhir(row.get("REFERRAL_DATE")) or ""
 
 
 # Columns are a subset of HENVISNING_HISTORIK_COLUMNS / REFERRALINFORMATION_
@@ -844,7 +923,7 @@ def _transform_henvisning_to_service_requests(
                     ),
                 )
             )
-        modtidspunkt = parse_clob_datetime_safe(row.get("MODTIDSPUNKT"))
+        modtidspunkt = ifdb_datetime_to_fhir(row.get("MODTIDSPUNKT"))
         if modtidspunkt:
             extensions.append(
                 Extension.construct(url=EXTENSION_MODTIDSPUNKT, valueDateTime=modtidspunkt)
@@ -914,7 +993,7 @@ def _transform_henvisning_to_service_requests(
         # Modtagelse, afsendelse og administrativ lukning bevares derimod som
         # kildefelter: de dokumenterer hverken oprettelse eller udførelse, og
         # FHIR har ingen plads til dem, der ikke ville være et misbrug.
-        henvisning_authored_on = parse_clob_datetime_safe(row.get("HENVISNINGSDATO"))
+        henvisning_authored_on = ifdb_datetime_to_fhir(row.get("HENVISNINGSDATO"))
 
         requests.append(
             ServiceRequest(
@@ -977,20 +1056,30 @@ def _build_ris_order_details(service_group: dict[str, Any]) -> list[CodeableConc
 def _transform_ris_ydelse_to_service_requests(
     rows: list[dict[str, Any]],
     context: dg.AssetExecutionContext,
+    ris_xml: Sequence[RisYdelseXml | InlineRisYdelseXml] | None = None,
+    *,
+    shak_to_sor: Mapping[str, str],
 ) -> tuple[list[ServiceRequest], list[Condition]]:
+    """``ris_xml``: the unpacked XML per row (same order as ``rows``), read from
+    the archive when the read switch says archive. Without it the row's XML is parsed
+    here; the result is the same.
+    """
+    if ris_xml is not None and len(ris_xml) != len(rows):
+        raise ValueError(f"ris_xml has {len(ris_xml)} records for {len(rows)} rows")
     requests: list[ServiceRequest] = []
     referral_conditions: list[Condition] = []
     unmapped_states: dict[str, int] = {}
+    unmapped_requester_shak: dict[str, int] = {}
 
-    for row in rows:
+    for idx, row in enumerate(rows):
         objekt_id = row.get("OBJEKT_ID")
         patient_id = row.get("PATIENT_ID")
         source_id = normalize_oracle_id(objekt_id)
         if not source_id or not patient_id:
             continue
 
-        service_groups = extract_ris_services_from_xml(
-            row.get("XML"),
+        xml_source = ris_xml[idx] if ris_xml is not None else InlineRisYdelseXml(row.get("XML"))
+        service_groups = xml_source.services(
             objekt_id=objekt_id,
             context=context,
             strict_source_validation=False,
@@ -1000,9 +1089,9 @@ def _transform_ris_ydelse_to_service_requests(
 
         # Row-invariant clinical fields that live ONLY in the XML (no source
         # column carries them): diagnose -> referral Condition + reasonReference,
-        # rekvisition/start -> authoredOn, prioritet -> priority, kontakt
-        # context. (rekvirent -> requester is deferred to the SHAK/SOR branch.)
-        xml_fields = extract_ris_row_fields(row.get("XML"), objekt_id=objekt_id, context=context)
+        # rekvisition/start -> authoredOn, prioritet -> priority, rekvirent SHAK ->
+        # requester via SOR, kontakt context.
+        xml_fields = xml_source.row_fields(objekt_id=objekt_id, context=context)
 
         status = _map_ris_status(row)
         if status == "unknown":
@@ -1018,9 +1107,9 @@ def _transform_ris_ydelse_to_service_requests(
         # still built fresh per resource below, because reference resolution
         # mutates them in place.
         patient_value = normalize_oracle_id(patient_id)
-        modtidspunkt = parse_clob_datetime_safe(row.get("MODTIDSPUNKT"))
-        period_start = parse_clob_datetime_safe(row.get("PERIOD_START"))
-        period_end = parse_clob_datetime_safe(row.get("PERIOD_END"))
+        modtidspunkt = ifdb_datetime_to_fhir(row.get("MODTIDSPUNKT"))
+        period_start = ifdb_datetime_to_fhir(row.get("PERIOD_START"))
+        period_end = ifdb_datetime_to_fhir(row.get("PERIOD_END"))
         occurrence_period = (
             Period(start=period_start, end=period_end) if (period_start or period_end) else None
         )
@@ -1041,29 +1130,26 @@ def _transform_ris_ydelse_to_service_requests(
             source_id=source_id,
             patient_value=patient_value,
             encounter_value=encounter_value,
+            episode_id=episode_id,
         )
         reason_reference = _ris_referral_reason_reference(source_id) if referral_condition else None
         if referral_condition:
             referral_conditions.append(referral_condition)
         authored_on = parse_xml_compact_datetime_safe(xml_fields.get("rekvisition_start"))
         priority = _map_ris_priority(xml_fields.get("prioritet"))
+        requester_shak = _compose_shak(xml_fields.get("rekvirent"))
+        requester_sor = shak_to_sor.get(requester_shak) if requester_shak else None
+        if requester_shak and not requester_sor:
+            unmapped_requester_shak[requester_shak] = (
+                unmapped_requester_shak.get(requester_shak, 0) + 1
+            )
 
         for group in service_groups:
             element_nummer = int(group.get("element_nummer") or 1)
             identifier_value = f"{source_id}:{element_nummer}"
             extensions: list[Extension] = [build_is_deleted_extension(deleted_int)]
             if episode_id:
-                extensions.append(
-                    Extension(
-                        url=EXTENSION_EPISODE_OF_CARE,
-                        valueReference=Reference(
-                            identifier=Identifier(
-                                system=SYSTEM_IFDB_EPISODE_OF_CARE_ID,
-                                value=episode_id,
-                            )
-                        ),
-                    )
-                )
+                extensions.append(_episode_of_care_extension(episode_id))
             if modtidspunkt:
                 extensions.append(
                     Extension.construct(url=EXTENSION_MODTIDSPUNKT, valueDateTime=modtidspunkt)
@@ -1088,6 +1174,11 @@ def _transform_ris_ydelse_to_service_requests(
                     orderDetail=_build_ris_order_details(group) if ris_code else None,
                     reasonReference=reason_reference,
                     authoredOn=authored_on,
+                    requester=_reference_by_raw_identifier(
+                        resource_type="Organization",
+                        system=SYSTEM_SOR,
+                        value=requester_sor,
+                    ),
                     subject=Reference(
                         identifier=Identifier(
                             system=SYSTEM_IFDB_PATIENT_ID,
@@ -1107,6 +1198,18 @@ def _transform_ris_ydelse_to_service_requests(
 
     if unmapped_states:
         context.log.info("Unmapped RIS_YDELSE states preserved as unknown: %s", unmapped_states)
+    if unmapped_requester_shak:
+        shaped = {k: n for k, n in unmapped_requester_shak.items() if _SHAK_SHAPE.fullmatch(k)}
+        top = sorted(shaped.items(), key=lambda kv: -kv[1])[:20]
+        context.log.info(
+            "%d RIS rows with a rekvirent SHAK code absent from conceptmap.SHAKToSOR "
+            "(%d distinct codes, %d rows not shaped like SHAK; no requester set); "
+            "most frequent: %s",
+            sum(unmapped_requester_shak.values()),
+            len(unmapped_requester_shak),
+            sum(unmapped_requester_shak.values()) - sum(shaped.values()),
+            top,
+        )
     return requests, referral_conditions
 
 
@@ -1203,6 +1306,7 @@ def _post_service_requests_to_fhir(
             resource_type="Condition",
             preferred_id_systems=[SYSTEM_IFDB_RIS_YDELSE_DIAGNOSE],
             reference_configs=PAS_DIAGNOSE_REFERENCE_CONFIGS,
+            nested_reference_configs=[EPISODE_OF_CARE_EXTENSION_REFERENCE_CONFIG],
             reference_fallback_fn=reference_fallback_fn,
             logger=logger,
         )
@@ -1396,6 +1500,9 @@ def _process_ris_batch(
     mssql: MSSQLResource,
     fhir_database: FHIRDatabaseResource,
     reference_fallback_fn: Any | None,
+    shak_to_sor: Mapping[str, str],
+    *,
+    read_xml_from_archive: bool = False,
 ) -> tuple[int, int]:
     """Transform + post one batch of RIS-ydelser. Returns (posted, failed).
 
@@ -1405,7 +1512,10 @@ def _process_ris_batch(
     (otherwise the skipped ServiceRequests would be lost until next touch).
     """
     service_requests, referral_conditions = _transform_ris_ydelse_to_service_requests(
-        batch, context
+        batch,
+        context,
+        ris_xml=load_ris_xml_from_archive(batch, mssql) if read_xml_from_archive else None,
+        shak_to_sor=shak_to_sor,
     )
     if not service_requests and not referral_conditions:
         return 0, 0
@@ -1430,14 +1540,18 @@ def _stream_archive_batches(
     config: RunModeConfig,
     process_batch: Any,
     label: str,
+    delta_upper_bound: str | None = None,
 ) -> tuple[int, int, int, int]:
     """Stream one archive table in batches through ``process_batch``.
 
+    ``delta_upper_bound`` caps a delta read (inclusive, on dw_timestamp_update).
     Returns ``(fetched, posted, failed, batch_count)``.
     """
     # include_deleted=True so retracted rows are tomb-stoned (isDeleted
     # extension updated) rather than left active in the FHIR server.
-    query = build_fhir_archive_query(table, checkpoint, config, include_deleted=True)
+    query = build_fhir_archive_query(
+        table, checkpoint, config, include_deleted=True, delta_upper_bound=delta_upper_bound
+    )
     context.log.info(f"Querying {table} (mode={config.mode})")
 
     fetched = 0
@@ -1486,9 +1600,11 @@ def _stream_archive_batches(
         "arc_henvisning_historik_ifdb",
         "arc_referralinformation_ifdb",
         "arc_ris_ydelse_ifdb",
+        XML_UNPACK_ASSET,
         "fhir_server_patient_dfm",
         "fhir_server_encounter_dfm",
         "fhir_server_eoc_dfm",
+        "cm_shak_to_sor",
     ],
     tags={TAG_CHUNK_SIZE: "400", TAG_MAX_WORKERS: "8"},
     description=(
@@ -1520,6 +1636,17 @@ def fhir_server_service_request_dfm(
     patient_cpr_fallback = build_patient_cpr_fallback(mssql_target_staging, fhir_database)
 
     try:
+        # Loaded before anything is posted: an empty map fails the run up front instead of
+        # after the whole referral stream has been reposted.
+        shak_to_sor = _load_shak_to_sor(mssql_target_staging)
+        context.log.info(f"Loaded {len(shak_to_sor)} SHAK -> SOR mappings for RIS requester")
+
+        # With the read switch on archive, the RIS stream reads the parsed XML from
+        # the unpacked archive. Its delta read never goes past the unpack checkpoint,
+        # and the shared checkpoint below is capped at it too; henvisning rows read
+        # past it are read again by the next run (an idempotent upsert).
+        read_archive = reads_archive(dfm, RIS_YDELSE)
+        unpack_bound = ris_xml_unpack_bound(dfm, config, read_archive)
         henvisning_fetched, henvisning_posted, henvisning_failed, henvisning_batches = (
             _stream_archive_batches(
                 context,
@@ -1541,9 +1668,16 @@ def fhir_server_service_request_dfm(
             run_ctx.checkpoint,
             config,
             lambda batch: _process_ris_batch(
-                context, batch, mssql_target_staging, fhir_database, patient_cpr_fallback
+                context,
+                batch,
+                mssql_target_staging,
+                fhir_database,
+                patient_cpr_fallback,
+                shak_to_sor,
+                read_xml_from_archive=read_archive,
             ),
             label="ris_ydelse",
+            delta_upper_bound=unpack_bound,
         )
 
         total_fetched = henvisning_fetched + ris_fetched
@@ -1567,7 +1701,12 @@ def fhir_server_service_request_dfm(
             )
 
         new_checkpoint = advance_fhir_checkpoint(
-            dfm, run_ctx, "ServiceRequest", config, total_fetched
+            dfm,
+            run_ctx,
+            "ServiceRequest",
+            config,
+            total_fetched,
+            read_bound=capped_read_bound(run_ctx.started_at, unpack_bound, run_ctx.checkpoint),
         )
 
         dfm.complete_dfm_run(

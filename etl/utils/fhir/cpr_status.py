@@ -30,6 +30,9 @@ CPR_STATUS_KNOWN = frozenset(CPR_STATUS_MEANING)
 CPR_STATUS_ACTIVE = frozenset(k for k, v in CPR_STATUS_MEANING.items() if v.startswith("aktiv"))
 CPR_STATUS_INACTIVE = CPR_STATUS_KNOWN - CPR_STATUS_ACTIVE
 CPR_STATUS_DECEASED = frozenset({"90"})
+# The number itself is no longer valid: annulled, deleted as a duplicate, or replaced.
+CPR_STATUS_NUMBER_RETIRED = frozenset({"30", "50", "60"})
+CPR_STATUS_NUMBER_IN_USE = CPR_STATUS_KNOWN - CPR_STATUS_NUMBER_RETIRED
 
 
 def normalize_cpr_status(value: object) -> str | None:
@@ -48,6 +51,11 @@ def normalize_cpr_status(value: object) -> str | None:
 def is_deceased(value: object) -> bool:
     """Dead according to the register's status code (90)."""
     return normalize_cpr_status(value) in CPR_STATUS_DECEASED
+
+
+def number_in_use(value: object) -> bool:
+    """The register still uses the number. No code or an unknown code counts as not in use."""
+    return normalize_cpr_status(value) in CPR_STATUS_NUMBER_IN_USE
 
 
 def is_active(value: object) -> bool:

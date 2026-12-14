@@ -4,7 +4,7 @@
 # This file is part of Healthpipe. See the LICENSE file in the project
 # root for the full AGPL-3.0 license text.
 
-"""Unit tests for sydax_archive job + asset registration."""
+"""Unit tests for the sydax_archive asset registration."""
 
 import sys
 from unittest.mock import MagicMock
@@ -16,15 +16,14 @@ if "mssql_python" not in sys.modules:
 
 import pytest
 from DSI.mssql.archive.sydax_archive_configs import sydax_archive_assets
-from jobs.sydax_archive_job import sydax_archive_job
+from DSI.mssql.extract.sydax_extract_configs import SYDAX_DFM_EXTRACT_CONFIGS
 
 pytestmark = pytest.mark.unit
 
 
-def test_sydax_archive_assets_has_21():
-    # 17 SydAX base tables + 4 budget tables (budgetpost, budgetmodel,
-    # budgetpoststatus, budgetbeloebtype) migrated to DFM/archive in #28688.
-    assert len(sydax_archive_assets) == 21
+def test_every_sydax_extract_has_an_archive_asset():
+    assert SYDAX_DFM_EXTRACT_CONFIGS, "no SydAX extract configs found"
+    assert len(sydax_archive_assets) == len(SYDAX_DFM_EXTRACT_CONFIGS)
 
 
 def test_all_assets_are_in_group():
@@ -33,8 +32,3 @@ def test_all_assets_are_in_group():
         # decorator. Inspect via the assets_def metadata.
         group_names = {spec.group_name for spec in asset.specs}
         assert group_names == {"sydax_archive"}, asset.key
-
-
-def test_job_selects_sydax_archive_group():
-    # Lightweight check that the job exists and is named correctly.
-    assert sydax_archive_job.name == "sydax_archive_job"

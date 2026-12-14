@@ -12,9 +12,9 @@ and the winner supplies all its elements in the group. Lists follow the canonica
 sources. A field without an owner, a field the source does not own, and two contributions from
 the same source are hard failures.
 
-After the merge the builder lifts the municipality of residence onto Patient. For a person with
-name and address protection it instead replaces name and addresses with the standard texts and
-leaves out the municipality; the municipality per address period is returned beside the
+After the merge the builder lifts the municipality and parish of residence onto Patient. For a
+person with name and address protection it instead replaces name and addresses with the standard
+texts and leaves out both; the municipality per address period is returned beside the
 resource, for the staging table ``ref.BeskyttetPatientKommune`` only.
 """
 
@@ -42,9 +42,12 @@ from fhir.resources.R4B.extension import Extension
 from fhir.resources.R4B.humanname import HumanName
 from fhir.resources.R4B.patient import Patient
 from utils.fhir.fhir_extensions import (
+    EXTENSION_ADDRESS_PARISH,
     EXTENSION_ADDRESS_PROTECTION,
     EXTENSION_DK_MUNICIPALITY_CODES,
     EXTENSION_RESIDENCE_MUNICIPALITY,
+    EXTENSION_RESIDENCE_PARISH,
+    EXTENSION_SPOUSE_IDENTIFIER,
 )
 from utils.fhir.identifier_systems import SYSTEM_DK_MUNICIPALITY_CODES
 from utils.fhir.protection import ADDRESS_PROTECTED_TEXT, NAME_PROTECTED_TEXT
@@ -94,6 +97,20 @@ def _residence_municipality(addresses: Sequence[Address]) -> str | None:
     return _municipality_code(current[-1])
 
 
+def _residence_parish(addresses: Sequence[Address]) -> Extension | None:
+    """The current address's parish, as the address carries it."""
+    current = [a for a in addresses if a.use != "old"]
+    if not current:
+        return None
+    for extension in current[-1].extension or []:
+        if extension.url == EXTENSION_ADDRESS_PARISH and extension.valueCodeableConcept:
+            return Extension(
+                url=EXTENSION_RESIDENCE_PARISH,
+                valueCodeableConcept=extension.valueCodeableConcept,
+            )
+    return None
+
+
 def _is_protected(extensions: Sequence[Extension]) -> bool:
     return any(e.url == EXTENSION_ADDRESS_PROTECTION and e.valueBoolean is True for e in extensions)
 
@@ -134,8 +151,8 @@ def municipality_periods(addresses: Sequence[Address]) -> tuple[MunicipalityPeri
 
 
 def shield(felter: dict) -> dict:
-    """Municipality of residence on Patient; if protected, name and addresses as standard text
-    and no municipality."""
+    """Municipality and parish of residence on Patient; if protected, name and addresses as
+    standard text, neither of the two and no spouse."""
     felter = dict(felter)
     extensions = list(felter.get("extension") or [])
     if _is_protected(extensions):
@@ -143,8 +160,11 @@ def shield(felter: dict) -> dict:
             HumanName(use=USE_OFFICIAL, family=NAME_PROTECTED_TEXT, text=NAME_PROTECTED_TEXT)
         ]
         felter["address"] = [Address(use="home", line=[ADDRESS_PROTECTED_TEXT])]
+        # The spouse's own record usually carries the shared address.
+        felter["extension"] = [e for e in extensions if e.url != EXTENSION_SPOUSE_IDENTIFIER]
         return felter
-    code = _residence_municipality(felter.get("address") or [])
+    addresses = felter.get("address") or []
+    code = _residence_municipality(addresses)
     if code:
         extensions.append(
             Extension(
@@ -154,16 +174,38 @@ def shield(felter: dict) -> dict:
                 ),
             )
         )
+    parish = _residence_parish(addresses)
+    if parish is not None:
+        extensions.append(parish)
+    if code or parish is not None:
         felter["extension"] = extensions
     return felter
 
 
 @dataclass(frozen=True)
 class BuiltPatient:
-    """The resource to write and, for a protected person, its municipality per address period."""
+    """The resource to write, a protected person's municipality per address period, and the
+    spouse's personal number for the person's RelatedPerson."""
 
     patient: Patient
     protected_periods: tuple[MunicipalityPeriod, ...] | None
+    spouse_cpr: str | None = None
+
+
+def _without_spouse(felter: dict) -> tuple[dict, str | None]:
+    """The fields without the spouse extension, and the spouse's personal number."""
+    extensions = felter.get("extension") or []
+    spouse = next(
+        (
+            e.valueIdentifier.value
+            for e in extensions
+            if e.url == EXTENSION_SPOUSE_IDENTIFIER and e.valueIdentifier is not None
+        ),
+        None,
+    )
+    felter = dict(felter)
+    felter["extension"] = [e for e in extensions if e.url != EXTENSION_SPOUSE_IDENTIFIER] or None
+    return felter, spouse
 
 
 def build_with_periods(
@@ -176,12 +218,13 @@ def build_with_periods(
         if _is_protected(felter.get("extension") or [])
         else None
     )
+    shielded, spouse = _without_spouse(shield(felter))
     patient = apply_provenance(
         PATIENT_OWNERSHIP,
-        Patient(**shield(felter)),
+        Patient(**shielded),
         [*(b.source for b in bidrag), *bevarede_kilder],
     )
-    return BuiltPatient(patient=patient, protected_periods=periods)
+    return BuiltPatient(patient=patient, protected_periods=periods, spouse_cpr=spouse)
 
 
 def build(bidrag: Sequence[Contribution], bevarede_kilder: Iterable[str] = ()) -> Patient:

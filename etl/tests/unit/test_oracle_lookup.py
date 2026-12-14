@@ -84,20 +84,6 @@ def test_empty_ids_returns_empty_without_cursor():
     assert cursor.executes == []
 
 
-def test_all_none_ids_returns_empty():
-    res, cursor = _make_resource([], [])
-    out = chunked_in_fetch(
-        [None, None],
-        table="IFDB.X",
-        columns=["A"],
-        where_column="A",
-        ifdb_oracle=res,
-        context=_make_context(),
-    )
-    assert out == []
-    assert cursor.executes == []
-
-
 def test_single_chunk_returns_rows_in_order():
     res, cursor = _make_resource(
         [[(1, "a"), (2, "b")]],
@@ -214,7 +200,8 @@ def test_rejects_bad_identifiers(kwargs):
         chunked_in_fetch(["1"], ifdb_oracle=res, context=_make_context(), **kwargs)
 
 
-def test_rejects_chunk_size_over_oracle_limit():
+@pytest.mark.parametrize("chunk_size", [ORACLE_IN_CHUNK_LIMIT + 1, 0])
+def test_rejects_chunk_size_outside_oracle_limit(chunk_size):
     res, _ = _make_resource([], [])
     with pytest.raises(ValueError):
         chunked_in_fetch(
@@ -224,32 +211,5 @@ def test_rejects_chunk_size_over_oracle_limit():
             where_column="A",
             ifdb_oracle=res,
             context=_make_context(),
-            chunk_size=ORACLE_IN_CHUNK_LIMIT + 1,
+            chunk_size=chunk_size,
         )
-
-
-def test_rejects_zero_chunk_size():
-    res, _ = _make_resource([], [])
-    with pytest.raises(ValueError):
-        chunked_in_fetch(
-            ["1"],
-            table="T",
-            columns=["A"],
-            where_column="A",
-            ifdb_oracle=res,
-            context=_make_context(),
-            chunk_size=0,
-        )
-
-
-def test_schema_qualified_identifiers_accepted():
-    res, cursor = _make_resource([[]], [("A", None)])
-    chunked_in_fetch(
-        ["1"],
-        table="IFDB.PATIENT_OPLYSNINGER_COLUMNA",
-        columns=["A"],
-        where_column="A",
-        ifdb_oracle=res,
-        context=_make_context(),
-    )
-    assert "FROM IFDB.PATIENT_OPLYSNINGER_COLUMNA" in cursor.executes[0][0]

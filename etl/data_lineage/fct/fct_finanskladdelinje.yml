@@ -15,24 +15,24 @@ dso_lineage:
     - sydax: [Finans.Finanskladdelinje, Finans.Finanskladde, Finans.Finanskonto, Finans.FinanskontoOmkostningssted, Finans.OmkostningsstedHierarki, Finans.Finanstransaktionstype]
 
   Columns:
-    dw_ek_Finanskladdelinje: { Type: PK, DataType: INT }
-    bk_ref_ledgertrans_id:    { DataType: NVARCHAR(100), Source: [sydax.Finans.Finanskladdelinje.ref_LedgertransId] }
+    dw_ek_Finanskladdelinje: { Type: PK, DataType: INT, Description: "Nøgle til finanskladdelinjen; samme nøgle som i dim.Finanskladdelinje." }
+    bk_ref_ledgertrans_id:    { DataType: NVARCHAR(100), Source: [sydax.Finans.Finanskladdelinje.ref_LedgertransId], Description: "Linjens id i SydAX; identificerer finanskladdelinjen entydigt." }
 
-    dw_ek_Finanskladde:     { Type: FK, DataType: INT, FK-Target: dim.Finanskladde, Source: [sydax.Finans.Finanskladdelinje.ref_LedgerjournaltableId] }
-    dw_ek_Kontoplan:        { Type: FK, DataType: INT, FK-Target: dim.Kontoplan, Source: [sydax.Finans.Finanskladdelinje.FinanskontoId] }
-    dw_ek_Okosted:          { Type: FK, DataType: INT, FK-Target: dim.Okosted, Source: [sydax.Finans.OmkostningsstedHierarki.nummer1..nummer20], Expr: "Dybeste ikke-NULL niveau (nummer20..nummer1) → map.Okosted via clean_code_Okosted" }
+    dw_ek_Finanskladde:     { Type: FK, DataType: INT, FK-Target: dim.Finanskladde, Source: [sydax.Finans.Finanskladde.ref_LedgerjournaltableId], Description: "Nøgle til den finanskladde, linjen hører til." }
+    dw_ek_Kontoplan:        { Type: FK, DataType: INT, FK-Target: dim.Kontoplan, Source: [sydax.Finans.Finanskladdelinje.FinanskontoId], Description: "Nøgle til den finanskonto, linjen er bogført på." }
+    dw_ek_Okosted:          { Type: FK, DataType: INT, FK-Target: dim.Okosted, Source: [sydax.Finans.OmkostningsstedHierarki.nummer1..nummer20], Expr: "Dybeste ikke-NULL niveau (nummer20..nummer1) → map.Okosted via clean_code_Okosted", Description: "Nøgle til linjens omkostningssted; det dybeste udfyldte niveau i hierarkiet." }
 
-    dw_ek_Dato_linje:       { Type: FK, DataType: INT, Source: [sydax.Finans.Finanskladdelinje.dato] }
-    dato_tid_linje:           { DataType: DATETIME2, Source: [sydax.Finans.Finanskladdelinje.dato] }
-    dw_ek_Dato_oprettet:    { Type: FK, DataType: INT, Source: [sydax.Finans.Finanskladdelinje.CreatedOn] }
-    dato_tid_oprettet:        { DataType: DATETIME2, Source: [sydax.Finans.Finanskladdelinje.CreatedOn] }
+    dw_ek_Dato_linje:       { Type: FK, DataType: INT, Source: [sydax.Finans.Finanskladdelinje.dato], Description: "Linjens dato." }
+    dato_tid_linje:           { DataType: DATETIME2, Source: [sydax.Finans.Finanskladdelinje.dato], Description: "Linjens tidspunkt." }
+    dw_ek_Dato_oprettet:    { Type: FK, DataType: INT, Source: [sydax.Finans.Finanskladdelinje.CreatedOn], Description: "Datoen, hvor linjen blev oprettet." }
+    dato_tid_oprettet:        { DataType: DATETIME2, Source: [sydax.Finans.Finanskladdelinje.CreatedOn], Description: "Tidspunktet, hvor linjen blev oprettet." }
 
-    dw_haendelsestidspunkt: { DataType: DATETIME2, Source: [sydax.Finans.Finanskladdelinje.CreatedOn] }
+    dw_haendelsestidspunkt: { DataType: DATETIME2, Source: [sydax.Finans.Finanskladdelinje.CreatedOn], Description: "Tidspunktet, hvor linjen blev oprettet." }
 
-    debet:   { Type: Measure, DataType: DECIMAL(30,12), Source: [sydax.Finans.Finanskladdelinje.Debet] }
-    kredit:  { Type: Measure, DataType: DECIMAL(30,12), Source: [sydax.Finans.Finanskladdelinje.Kredit] }
+    debet:   { Type: Measure, DataType: DECIMAL(30,12), Source: [sydax.Finans.Finanskladdelinje.Debet], Description: "Debetbeløbet på linjen." }
+    kredit:  { Type: Measure, DataType: DECIMAL(30,12), Source: [sydax.Finans.Finanskladdelinje.Kredit], Description: "Kreditbeløbet på linjen." }
     dw_timestamp_insert:     { Type: Audit, DataType: DATETIME2(0), Expr: "SYSUTCDATETIME() ved første INSERT" }
     dw_timestamp_update:     { Type: Audit, DataType: DATETIME2(0), Expr: "SYSUTCDATETIME() ved INSERT (= dw_timestamp_insert) og ved hver UPDATE" }
 
   Notes:
-    - "SOR organisation for reporting: opløses via conceptmap.OkostedToSOR (vw_okosted_to_sor: dw_ek_Okosted → dw_ek_Organisation_target). fct.Finanskladdelinje has no dw_ek_Organisation column."
+    - "SOR-organisation til rapportering fås via conceptmap.OkostedToSOR (dw_ek_Okosted til dw_ek_Organisation_target). fct.Finanskladdelinje har ingen dw_ek_Organisation-kolonne."

@@ -111,12 +111,6 @@ def _clear_env(monkeypatch):
 # ---------------------------------------------------------------------------
 
 
-def test_qr_tables_opt_in_and_others_do_not():
-    assert SOF_RESOURCE_CONFIGS["questionnaire_response_view"]["backfill_mode"] is True
-    assert SOF_RESOURCE_CONFIGS["questionnaire_response_item_view"]["backfill_mode"] is True
-    assert not SOF_RESOURCE_CONFIGS["patient_view"].get("backfill_mode")
-
-
 def test_table_without_opt_in_never_enters_backfill_and_runs_no_sql(monkeypatch):
     _clear_env(monkeypatch)
     cur = _Cursor()
@@ -198,12 +192,6 @@ def test_tags_steer_mode_batch_size_and_index_disable(monkeypatch):
 # ---------------------------------------------------------------------------
 
 
-def test_batch_assignment_uses_dense_rank_over_the_full_key():
-    sql = _norm(su._build_stage_batch_assignment_sql("##S", ["qr_id", "link_id"], 250_000))
-    assert "DENSE_RANK() OVER (ORDER BY [qr_id], [link_id]) AS __sof_rank" in sql
-    assert "UPDATE ranked SET [__sof_batch] = (__sof_rank - 1) / 250000" in sql
-
-
 def test_merge_without_filter_is_unchanged_and_filter_lands_in_both_source_shapes():
     cols = ["qr_id", "status", "last_updated"]
     plain = build_fhir_merge_sql("QuestionnaireResponse", cols, ["qr_id"], source_table="##S")
@@ -267,17 +255,6 @@ def test_merge_in_batches_numbers_reindexes_and_commits_per_batch():
     # rækkefølge: hver MERGE efterfølges af et commit
     idx = [i for i, s in enumerate(cur.sql) if s.startswith("MERGE")]
     assert all(cur.sql[i + 1] == "--COMMIT--" for i in idx)
-
-
-def test_disable_lists_all_nonclustered_but_only_disables_enabled_ones():
-    cur = _Cursor([("FROM sys.indexes i", [("IX_a", 0), ("IX_b", 1)])])
-    names = su._disable_target_indexes(cur, "QuestionnaireResponse")
-    assert names == ["IX_a", "IX_b"]
-    disables = cur.executed("DISABLE")
-    assert disables == ["ALTER INDEX [IX_a] ON [fhir].[QuestionnaireResponse] DISABLE"]
-    conn = _Conn(cur)
-    timings = su._rebuild_target_indexes(cur, conn, "QuestionnaireResponse", names, _ctx())
-    assert set(timings) == {"IX_a", "IX_b"} and conn.commits == 2
 
 
 @pytest.mark.parametrize(

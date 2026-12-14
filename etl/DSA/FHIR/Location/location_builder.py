@@ -15,9 +15,8 @@ from DSA.FHIR.Location.location_ownership import (
     SOURCE_BOM_IFDB,
     SOURCE_IFDB,
 )
-from DSA.FHIR.utils.fhir_utils import fhir_datetime
 from DSA.FHIR.utils.field_ownership import Contribution, apply_provenance, assemble
-from DSA.FHIR.utils.ifdb.transforms import normalize_oracle_id, parse_clob_datetime
+from DSA.FHIR.utils.ifdb.transforms import ifdb_datetime_to_fhir, normalize_oracle_id
 from fhir.resources.R4B.codeableconcept import CodeableConcept
 from fhir.resources.R4B.coding import Coding
 from fhir.resources.R4B.extension import Extension
@@ -81,16 +80,8 @@ def sor_contribution(row: Mapping[str, Any], parent_sor_map: Mapping[str, str]) 
             identifier=Identifier(system=SYSTEM_SOR, value=parent_sor_map[parent_oid]),
         )
 
-    period_start = None
-    period_end = None
-    if row.get("GYLDIG_FRA_DATOTID"):
-        parsed = parse_clob_datetime(row["GYLDIG_FRA_DATOTID"]) or row["GYLDIG_FRA_DATOTID"]
-        if parsed:
-            period_start = fhir_datetime(parsed)
-    if row.get("GYLDIG_TIL_DATOTID"):
-        parsed = parse_clob_datetime(row["GYLDIG_TIL_DATOTID"]) or row["GYLDIG_TIL_DATOTID"]
-        if parsed:
-            period_end = fhir_datetime(parsed)
+    period_start = ifdb_datetime_to_fhir(row.get("GYLDIG_FRA_DATOTID"))
+    period_end = ifdb_datetime_to_fhir(row.get("GYLDIG_TIL_DATOTID"))
 
     # R4B Location has no native validity-period field; carry it on an extension.
     extensions: list[Extension] = []

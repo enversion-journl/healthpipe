@@ -16,41 +16,41 @@ dso_lineage:
     - kmd_uddata: [fact.SpendAnalysisLines, dimension.UNSPSC, dimension.Invoice]
 
   Columns:
-    dw_ek_Fakturalinje: { Type: PK, DataType: INT, FK-Target: dim.Fakturalinje }
-    clean_code_Fakturalinje: { DataType: NVARCHAR(500), Expr: "FakturaMetadata_CleanCode + '_' + FakturaHeader_CleanCode + '_' + COALESCE(FakturaLines_CleanCode, 'NULL')" }
-    bk_faktura_lines:        { DataType: NVARCHAR(500), Source: [mysupply.dbo.statistic_invoice_line.id], Expr: "CAST(id AS NVARCHAR(500))" }
-    bk_faktura_header:       { DataType: NVARCHAR(500), Source: [mysupply.dbo.statistic_invoice_header.id], Expr: "CAST(id AS NVARCHAR(500))" }
-    bk_faktura_metadata:     { DataType: NVARCHAR(500), Source: [mysupply.dbo.metadata.id], Expr: "CAST(id AS NVARCHAR(500))" }
+    dw_ek_Fakturalinje: { Type: PK, DataType: INT, FK-Target: dim.Fakturalinje, Description: "Nøgle til fakturalinjen; samme nøgle som i dim.Fakturalinje." }
+    clean_code_Fakturalinje: { DataType: NVARCHAR(500), Expr: "FakturaMetadata_CleanCode + '_' + FakturaHeader_CleanCode + '_' + COALESCE(FakturaLines_CleanCode, 'NULL')", Description: "Forretningsnøgle, der identificerer fakturalinjen entydigt; dannet af id på metadata, fakturahoved og fakturalinje." }
+    bk_faktura_lines:        { DataType: NVARCHAR(500), Source: [mysupply.dbo.statistic_invoice_line.id], Expr: "CAST(id AS NVARCHAR(500))", Description: "Fakturalinjens id i MySupply." }
+    bk_faktura_header:       { DataType: NVARCHAR(500), Source: [mysupply.dbo.statistic_invoice_header.id], Expr: "CAST(id AS NVARCHAR(500))", Description: "Fakturahovedets id i MySupply." }
+    bk_faktura_metadata:     { DataType: NVARCHAR(500), Source: [mysupply.dbo.metadata.id], Expr: "CAST(id AS NVARCHAR(500))", Description: "Id på fakturaens metadata i MySupply." }
 
-    dw_ek_Kreditor:     { Type: FK, DataType: INT, Source: [mysupply.dbo.statistic_invoice_header.FakturaUdstederCVRNummer, mysupply.dbo.metadata.LeverandorCVR] }
-    dw_ek_Leverandoervare:         { Type: FK, DataType: INT, Source: [mysupply.dbo.statistic_invoice_header.FakturaUdstederCVRNummer, mysupply.dbo.statistic_invoice_line.Item_FakturaUdstederVareNr] }
-    dw_ek_Faktura:      { Type: FK, DataType: INT, FK-Target: dim.Faktura, Source: [mysupply.dbo.metadata.id, mysupply.dbo.statistic_invoice_header.id] }
-    dw_ek_EAN_regningsmodtager: { Type: FK, DataType: INT, Source: [mysupply.dbo.statistic_invoice_header.RegningsModtagerID] }
+    dw_ek_Kreditor:     { Type: FK, DataType: INT, Source: [mysupply.dbo.statistic_invoice_header.FakturaUdstederCVRNummer, mysupply.dbo.metadata.LeverandorCVR], Description: "Nøgle til kreditoren, der har udstedt fakturaen." }
+    dw_ek_Leverandoervare:         { Type: FK, DataType: INT, Source: [mysupply.dbo.statistic_invoice_header.FakturaUdstederCVRNummer, mysupply.dbo.statistic_invoice_line.Item_FakturaUdstederVareNr], Description: "Nøgle til den leverandørvare, fakturalinjen er for." }
+    dw_ek_Faktura:      { Type: FK, DataType: INT, FK-Target: dim.Faktura, Source: [mysupply.dbo.metadata.id, mysupply.dbo.statistic_invoice_header.id], Description: "Nøgle til fakturaen, linjen hører til; samme nøgle som i dim.Faktura." }
+    dw_ek_EAN_regningsmodtager: { Type: FK, DataType: INT, Source: [mysupply.dbo.statistic_invoice_header.RegningsModtagerID], Description: "Nøgle til EAN-nummeret på fakturaens regningsmodtager." }
 
     dw_ek_UNSPSC:       {Type: FK, DataType: INT, FK-Target: dim.UNSPSC, Source: [kmd_uddata.fact.SpendAnalysisLines.DW_SK_UNSPSC, kmd_uddata.dimension.UNSPSC.UNSPSCClassID], Description: "ref lookup bygges uafhængigt; dw_ek_UNSPSC påsættes i apply-pass efter fct.Fakturalinje load." }
 
-    dw_ek_Dato_faktura:     { Type: FK, DataType: INT, Source: [mysupply.dbo.statistic_invoice_header.FakturaDato] }
-    dato_tid_faktura:        { DataType: DATETIME2, Source: [mysupply.dbo.statistic_invoice_header.FakturaDato] }
-    dw_ek_Dato_ordre:       { Type: FK, DataType: INT, Source: [mysupply.dbo.statistic_invoice_header.OrdreDato] }
-    dato_tid_ordre:           { DataType: DATETIME2, Source: [mysupply.dbo.statistic_invoice_header.OrdreDato] }
-    dw_ek_Dato_betaling:    { Type: FK, DataType: INT, Source: [mysupply.dbo.statistic_invoice_header.BetalingsDato] }
-    dato_tid_betaling:        { DataType: DATETIME2, Source: [mysupply.dbo.statistic_invoice_header.BetalingsDato] }
-    dw_ek_Dato_modtagelse:  { Type: FK, DataType: INT, Expr: "hardcoded -1 (UKENDT)" }
-    dato_tid_modtagelse:      { DataType: DATETIME2, Expr: "hardcoded NULL (UKENDT, mirrors dw_ek_Dato_modtagelse)" }
+    dw_ek_Dato_faktura:     { Type: FK, DataType: INT, Source: [mysupply.dbo.statistic_invoice_header.FakturaDato], Description: "Fakturadatoen." }
+    dato_tid_faktura:        { DataType: DATETIME2, Source: [mysupply.dbo.statistic_invoice_header.FakturaDato], Description: "Fakturaens tidspunkt." }
+    dw_ek_Dato_ordre:       { Type: FK, DataType: INT, Source: [mysupply.dbo.statistic_invoice_header.OrdreDato], Description: "Ordredatoen." }
+    dato_tid_ordre:           { DataType: DATETIME2, Source: [mysupply.dbo.statistic_invoice_header.OrdreDato], Description: "Ordrens tidspunkt." }
+    dw_ek_Dato_betaling:    { Type: FK, DataType: INT, Source: [mysupply.dbo.statistic_invoice_header.BetalingsDato], Description: "Betalingsdatoen." }
+    dato_tid_betaling:        { DataType: DATETIME2, Source: [mysupply.dbo.statistic_invoice_header.BetalingsDato], Description: "Betalingens tidspunkt." }
+    dw_ek_Dato_modtagelse:  { Type: FK, DataType: INT, Expr: "hardcoded -1 (UKENDT)", Description: "Altid -1 (ukendt dato); kilden har ikke en modtagelsesdato." }
+    dato_tid_modtagelse:      { DataType: DATETIME2, Expr: "hardcoded NULL (UKENDT, mirrors dw_ek_Dato_modtagelse)", Description: "Altid tom; kilden har ikke et modtagelsestidspunkt." }
 
-    faktura_nr:              { DataType: NVARCHAR(100), Source: [mysupply.dbo.statistic_invoice_header.FakturaNr] }
-    antal_enheder_faktureret: { Type: Measure, DataType: DECIMAL(18,4), Source: [mysupply.dbo.statistic_invoice_line.AntalEnhederFaktureret] }
-    linje_beloeb:            { Type: Measure, DataType: DECIMAL(18,4), Source: [mysupply.dbo.statistic_invoice_line.LinjeBeloeb] }
-    enheds_pris:             { Type: Measure, DataType: DECIMAL(18,4), Source: [mysupply.dbo.statistic_invoice_line.BasePrice_EnhedsPris] }
+    faktura_nr:              { DataType: NVARCHAR(100), Source: [mysupply.dbo.statistic_invoice_header.FakturaNr], Description: "Fakturaens nummer." }
+    antal_enheder_faktureret: { Type: Measure, DataType: DECIMAL(18,4), Source: [mysupply.dbo.statistic_invoice_line.AntalEnhederFaktureret], Description: "Antal enheder, der er faktureret på linjen." }
+    linje_beloeb:            { Type: Measure, DataType: DECIMAL(18,4), Source: [mysupply.dbo.statistic_invoice_line.LinjeBeløb], Description: "Fakturalinjens beløb." }
+    enheds_pris:             { Type: Measure, DataType: DECIMAL(18,4), Source: [mysupply.dbo.statistic_invoice_line.BasePrice_EnhedsPris], Description: "Pris pr. enhed på fakturalinjen." }
 
-    valutakode_linje:      { DataType: NVARCHAR(10), Source: [mysupply.dbo.statistic_invoice_line.LinjeBeloeb_Valuta] }
-    valutakode_enhedspris: { DataType: NVARCHAR(10), Source: [mysupply.dbo.statistic_invoice_line.BasePrice_EnhedsPris_Valuta] }
-    valutakode_faktura:    { DataType: NVARCHAR(10), Source: [mysupply.dbo.statistic_invoice_header.FakturaValutaKode] }
+    valutakode_linje:      { DataType: NVARCHAR(10), Source: [mysupply.dbo.statistic_invoice_line.LinjeBeløb_Valuta], Description: "Valutakoden på linjebeløbet." }
+    valutakode_enhedspris: { DataType: NVARCHAR(10), Source: [mysupply.dbo.statistic_invoice_line.BasePrice_EnhedsPris_Valuta], Description: "Valutakoden på enhedsprisen." }
+    valutakode_faktura:    { DataType: NVARCHAR(10), Source: [mysupply.dbo.statistic_invoice_header.FakturaValutaKode], Description: "Valutakoden på fakturaen." }
 
-    gebyr_beloeb: { Type: Measure, DataType: DECIMAL(18,4), Source: [mysupply.dbo.statistic_invoice_line_allowance_charge.FakturaUdstederGebyrKategoriTotal], Expr: "SUM af gebyrer pr. linje (FakturaUdstederGebyrKategoriIndikering <> 'false'); 0 hvis linjen ingen gebyr-rækker har; detaljer ligger '#'-konkateneret på dim.Fakturalinje. FORTEGN: gemt verbatim fra kilden, ingen fortegnsnormalisering (i praksis positiv magnitude) — LÆGGES TIL i totaler." }
-    rabatbeloeb: { Type: Measure, DataType: DECIMAL(18,4), Source: [mysupply.dbo.statistic_invoice_line_allowance_charge.FakturaUdstederGebyrKategoriTotal], Expr: "SUM af rabatter pr. linje (FakturaUdstederGebyrKategoriIndikering = 'false'); 0 hvis linjen ingen gebyr-rækker har; detaljer ligger '#'-konkateneret på dim.Fakturalinje. FORTEGN: gemt verbatim fra kilden, ingen fortegnsnormalisering (i praksis positiv magnitude) — TRÆKKES FRA i totaler. Rapport-total = grundbeløb + gebyr_beloeb − rabatbeloeb." }
+    gebyr_beloeb: { Type: Measure, DataType: DECIMAL(18,4), Source: [mysupply.dbo.statistic_invoice_line_allowance_charge.FakturaUdstederGebyrKategoriTotal], Expr: "SUM af gebyrer pr. linje (FakturaUdstederGebyrKategoriIndikering <> 'false'); 0 hvis linjen ingen gebyr-rækker har; detaljer ligger '#'-konkateneret på dim.Fakturalinje. FORTEGN: gemt verbatim fra kilden, ingen fortegnsnormalisering (i praksis positiv magnitude) — LÆGGES TIL i totaler.", Description: "Samlede gebyrer og tillæg på fakturalinjen som positivt beløb, der lægges til totalen; 0 hvis der ingen er." }
+    rabatbeloeb: { Type: Measure, DataType: DECIMAL(18,4), Source: [mysupply.dbo.statistic_invoice_line_allowance_charge.FakturaUdstederGebyrKategoriTotal], Expr: "SUM af rabatter pr. linje (FakturaUdstederGebyrKategoriIndikering = 'false'); 0 hvis linjen ingen gebyr-rækker har; detaljer ligger '#'-konkateneret på dim.Fakturalinje. FORTEGN: gemt verbatim fra kilden, ingen fortegnsnormalisering (i praksis positiv magnitude) — TRÆKKES FRA i totaler. Rapport-total = grundbeløb + gebyr_beloeb − rabatbeloeb.", Description: "Samlede rabatter på fakturalinjen som positivt beløb, der trækkes fra totalen; 0 hvis der ingen er." }
 
     dw_timestamp_insert: { Type: Audit, DataType: DATETIME2(0), Expr: "SYSUTCDATETIME() ved første INSERT" }
     dw_timestamp_update: { Type: Audit, DataType: DATETIME2(0), Expr: "SYSUTCDATETIME() ved UPDATE (NULL indtil første opdatering)" }
   Notes:
-    - "Transaktionsdimension: dw_ek_fakturalinje er en delt nøgle med dim.Fakturalinje (begge sourced fra map.Fakturalinje via clean_code_Fakturalinje)."
+    - "Transaktionsdimension: dw_ek_Fakturalinje er en delt nøgle med dim.Fakturalinje."

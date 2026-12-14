@@ -22,7 +22,7 @@ SCHEDULE_DEFAULT_STATUS = get_schedule_default_status()
 # Clinical SKS/SOR CodeSystem refresh -> DSO + FHIR terminology server.
 # Weekly (not daily) because the content-complete SOR PUT is ~70 MB. The job is
 # unpartitioned, so a plain ScheduleDefinition is sufficient. Runs Sunday 04:00,
-# clear of the daily org (01:00) and erp (02:00) jobs.
+# when the daily org (21:00), erp (23:00) and IFDB (23:00) jobs have normally finished.
 fhir_codesystem_weekly_schedule = dg.ScheduleDefinition(
     job=fhir_codesystem_job,
     cron_schedule="0 4 * * 0",  # 04:00 every Sunday

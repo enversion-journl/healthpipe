@@ -35,15 +35,14 @@ def _write_delivery(agg_dir, hai_type: str, delivery: str):
 
 
 class TestDetectionIsOffForDeliberateReloads:
-    def test_on_for_a_normal_scheduled_run(self):
-        assert haiba.detection_enabled(None, False) is True
+    """Detection on a pinned or forced run would skip the delivery the operator wants re-read."""
 
-    def test_off_when_a_delivery_is_pinned(self):
-        """Detection on a pinned run would skip the pinned delivery itself."""
-        assert haiba.detection_enabled(date(2025, 12, 27), False) is False
-
-    def test_off_when_the_operator_forces_a_reload(self):
-        assert haiba.detection_enabled(None, True) is False
+    @pytest.mark.parametrize(
+        ("pinned", "force_reload", "expected"),
+        [(None, False, True), (date(2025, 12, 27), False, False), (None, True, False)],
+    )
+    def test_detection_enabled(self, pinned, force_reload, expected):
+        assert haiba.detection_enabled(pinned, force_reload) is expected
 
 
 class TestPendingTypes:

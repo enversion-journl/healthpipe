@@ -34,12 +34,21 @@ def _tom_lookup() -> ResolvedRefLookup:
     return ResolvedRefLookup(patient={}, encounter={}, episode={}, observation={})
 
 
-def test_samme_noegle_i_samme_chunk_giver_samme_id():
-    r = _tom_lookup()
-    assert r.questionnaire_response_id("42") == r.questionnaire_response_id("42")
-    assert r.procedure_id("42") == r.procedure_id("42")
-    assert r.observation_id_sfi("42", 7) == r.observation_id_sfi("42", 7)
-    assert r.xml_condition_id("42", 3) == r.xml_condition_id("42", 3)
+@pytest.mark.parametrize(
+    ("metode", "noegle", "anden_noegle"),
+    [
+        ("questionnaire_response_id", ("42",), ("43",)),
+        ("procedure_id", ("100-delop-1",), ("100-delop-2",)),
+        ("observation_id_sfi", ("100", 7), ("100", 8)),
+        ("xml_condition_id", ("42", 3), ("42", 4)),
+        ("questionnaire_id", ("Model", "v1"), ("Model", "v2")),
+    ],
+)
+def test_samme_noegle_giver_samme_id_og_en_anden_noegle_et_nyt(metode, noegle, anden_noegle):
+    mint = getattr(_tom_lookup(), metode)
+    first = mint(*noegle)
+    assert mint(*noegle) == first
+    assert mint(*anden_noegle) != first
 
 
 def test_frigivelse_toemmer_raekke_memoerne_og_beholder_questionnaire():
@@ -63,6 +72,7 @@ def test_flettede_chunk_opslag_frigives_men_partitionens_opslag_bevares():
         episode={},
         observation={(SYSTEM_IFDB_AKTIVITETSRESULTAT_SFI, "gammel#sfi#1"): "obs-fra-start"},
         procedure={(SYSTEM_IFDB_AKTIVITETSRESULTAT_PROCEDURE, "gammel"): "proc-fra-start"},
+        questionnaire_response={(SYSTEM_IFDB_AKTIVITETSRESULTAT, "gammel"): "qr-fra-start"},
     )
     lookups = r.lookups_by_resource_type()
     assert (
@@ -89,19 +99,5 @@ def test_flettede_chunk_opslag_frigives_men_partitionens_opslag_bevares():
     # partitionens opslag fra før chunk-løkken bevares
     assert r.observation_id_sfi("gammel", 1) == "obs-fra-start"
     assert r.procedure_id("gammel") == "proc-fra-start"
-    assert r.release_chunk_scoped_ids() == 0
-
-
-def test_eksisterende_ressourcer_paavirkes_ikke_af_frigivelse():
-    r = ResolvedRefLookup(
-        patient={},
-        encounter={},
-        episode={},
-        observation={},
-        procedure={(SYSTEM_IFDB_AKTIVITETSRESULTAT_PROCEDURE, "42"): "proc-uuid"},
-        questionnaire_response={(SYSTEM_IFDB_AKTIVITETSRESULTAT, "42"): "qr-uuid"},
-    )
-    r.release_chunk_scoped_ids()
-    assert r.procedure_id("42") == "proc-uuid"
-    assert r.questionnaire_response_id("42") == "qr-uuid"
+    assert r.questionnaire_response_id("gammel") == "qr-fra-start"
     assert r.release_chunk_scoped_ids() == 0

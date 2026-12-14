@@ -16,7 +16,8 @@ Output fields:
 - display: Omkostningsstedtekst
 - parent_code: Parent OKOSTED code from hierarchy
 - level: Hierarchy level (computed from hierarchy traversal depth, root=1)
-- aktiv: Active status from codesystem properties
+- aktiv: Active status: the node's own 'aktiv' property; a node without one is active when a
+  descendant's own row is active and not deleted; a gone code (no properties) is inactive
 - nummer: Raw SydAX nummer from codesystem properties (None if missing)
 """
 
@@ -51,11 +52,28 @@ def _compute_levels(hierarchy_lookup: dict[str, str]) -> dict[str, int]:
 _TRUE_VALUES = frozenset({"1", "true", "yes", "ja"})
 
 
-def _parse_aktiv(value: str | None) -> bool:
-    """Parse the 'aktiv' property value to a bool. Missing/empty defaults to True (active)."""
-    if not value:
-        return True
-    return value.strip().lower() in _TRUE_VALUES
+def _is_true(value: str | None) -> bool:
+    """Parse a codesystem boolean property value; missing or empty is False."""
+    return value is not None and value.strip().lower() in _TRUE_VALUES
+
+
+def _codes_with_active_descendant(
+    hierarchy_lookup: dict[str, str], properties_lookup: dict[str, dict[str, str]]
+) -> set[str]:
+    """Codes that have a descendant whose own row is active and not deleted, at any depth."""
+    reached: set[str] = set()
+    for code, properties in properties_lookup.items():
+        if not _is_true(properties.get("aktiv")) or _is_true(properties.get("slettet")):
+            continue
+        current = code
+        visited = {code}
+        while current in hierarchy_lookup:
+            current = hierarchy_lookup[current]
+            if current in visited:
+                break
+            visited.add(current)
+            reached.add(current)
+    return reached
 
 
 def build_stg_entries(
@@ -66,16 +84,23 @@ def build_stg_entries(
     """Build stg_Okosted entries from concepts, hierarchy and properties lookups.
 
     Pure mapping, no DB access -- kept separate from the asset so it can be
-    unit tested directly.
+    unit tested directly. `aktiv_source` says where each status came from:
+    'own' (own aktiv property), 'descendants' (derived from descendants) or 'gone' (gone code).
     """
     levels = _compute_levels(hierarchy_lookup)
+    with_active_descendant = _codes_with_active_descendant(hierarchy_lookup, properties_lookup)
 
     entries = []
     for code, display in concepts:
         display_val = display if display else None
 
         properties = properties_lookup.get(code, {})
-        aktiv = _parse_aktiv(properties.get("aktiv"))
+        if properties.get("aktiv"):
+            aktiv, aktiv_source = _is_true(properties["aktiv"]), "own"
+        elif properties:
+            aktiv, aktiv_source = code in with_active_descendant, "descendants"
+        else:
+            aktiv, aktiv_source = False, "gone"
 
         parent_code = hierarchy_lookup.get(code)
 
@@ -86,6 +111,7 @@ def build_stg_entries(
                 "parent_code": parent_code,
                 "level": levels.get(code, 1),
                 "aktiv": aktiv,
+                "aktiv_source": aktiv_source,
                 "nummer": properties.get("nummer"),
             }
         )
@@ -111,7 +137,9 @@ def _build_properties_lookup(cursor) -> dict[str, dict[str, str]]:
     group_name="okosted_staging",
     description=(
         "Okosted staging from codesystem tables. Reads codesystem.okosted_* "
-        "to produce staging entries for the standalone dim.Okosted dimension."
+        "to produce staging entries for the standalone dim.Okosted dimension. "
+        "Status: own aktiv property; a node without one is active when a descendant's own row "
+        "is active and not deleted; a gone code is inactive."
     ),
 )
 def stg_Okosted(
@@ -133,10 +161,13 @@ def stg_Okosted(
     entries = build_stg_entries(concepts, hierarchy_lookup, properties_lookup)
 
     aktiv_count = sum(1 for e in entries if e["aktiv"])
+    derived_count = sum(1 for e in entries if e["aktiv_source"] == "descendants")
+    gone_count = sum(1 for e in entries if e["aktiv_source"] == "gone")
     nummer_miss_count = sum(1 for e in entries if e["nummer"] is None)
     context.log.info(
         f"Built {len(entries)} Okosted staging entries "
-        f"({aktiv_count} active, {len(entries) - aktiv_count} inactive)"
+        f"({aktiv_count} active, {len(entries) - aktiv_count} inactive; "
+        f"{derived_count} status from descendants, {gone_count} gone codes set inactive)"
     )
     if nummer_miss_count:
         context.log.warning(
@@ -144,6 +175,12 @@ def stg_Okosted(
             "Gone codes (concepts whose properties were deleted) legitimately miss it; "
             "any other miss points at a source data gap."
         )
-    context.add_output_metadata({"nummer_miss_count": nummer_miss_count})
+    context.add_output_metadata(
+        {
+            "nummer_miss_count": nummer_miss_count,
+            "aktiv_from_descendants_count": derived_count,
+            "gone_code_inactive_count": gone_count,
+        }
+    )
 
     return entries

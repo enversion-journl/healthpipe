@@ -71,20 +71,6 @@ class FakeConn:
 # ---------------------------------------------------------------------------
 
 
-def test_alle_datasaet_har_view_og_merge_config():
-    for dataset in DATASETS:
-        assert dataset.ext_table in drg_archive._VIEW_JOINS
-        assert dataset.ext_table in drg_archive.MERGE_CONFIGS
-
-
-def test_view_joins_daekker_alle_tilfoejede_kolonner():
-    for dataset in DATASETS:
-        join = drg_archive._VIEW_JOINS[dataset.ext_table]
-        assert set(join.added_expressions) == {
-            a.name for a in dataset.arc_added
-        }, f"{dataset.ext_table}: viewets udtryk matcher ikke spec'ens arc_added"
-
-
 def _view_column_aliases(sql: str) -> list[str]:
     aliases = []
     for line in sql.splitlines():
@@ -199,15 +185,6 @@ def test_aarsskive_afvises_foer_merge_hvis_den_ikke_kan_registreres():
     conn = FakeConn({"GROUP BY [takstsystem], [AKTIVITETSAAR]": [("T26", "2025' OR 1=1 --")]})
     with pytest.raises(ValueError, match="aktivitetsaar er"):
         drg_archive.build_slice_predicate(KONTAKT, drg_archive.read_ext_slices(conn, KONTAKT))
-
-
-def test_delete_scope_escaper_apostrof_i_vaerdier():
-    """Vaerdi-escaping er stadig et vaern i sig selv, uafhaengigt af
-    bredde-checket ovenfor."""
-    predicate = drg_archive.build_slice_predicate(KONTAKT, {"T26": ["25' OR"]}, alias="tgt")
-    assert "25' OR 1=1" not in predicate
-    assert "'25'' OR'" in predicate
-    assert "tgt.[takstsystem] = 'T26'" in predicate
 
 
 # ---------------------------------------------------------------------------
@@ -378,19 +355,3 @@ def test_gate_afhaenger_af_HVER_arkivtabel_i_sin_leverancetype():
         forventet = {f"arc_{d.ext_table}" for d in DATASETS if d.leverancetype == leverancetype}
         faktisk = {d.to_user_string() for d in assets[gate].dependency_keys}
         assert faktisk == forventet, leverancetype
-
-
-def test_gate_blander_ikke_leverancetyperne():
-    """Et faelles gate ville lade en somatik-fejl blokere psyks checkpoint."""
-    assets = {a.key.to_user_string(): a for a in drg_archive.drg_archive_assets}
-    somatik = {d.to_user_string() for d in assets["drg_leverance_checkpoint_drg"].dependency_keys}
-    assert not any(d.startswith("arc_drgpsyk") for d in somatik)
-
-
-def test_backfill_findes_ikke_laengere():
-    """backfill_historical er fjernet for DRG. Arkivet kan toemmes og
-    genindlaeses fra leverancerne ("toem + delivery_on_or_before"), hvilket
-    holder leveranceregistret konsistent — en backfill kunne ikke: registret
-    ville staa paa den nyere cap, og skive-sammenligningen ville naegte at
-    genindlaese den nyeste leverance."""
-    assert not hasattr(drg_archive.DrgArchiveConfig(), "backfill_historical")

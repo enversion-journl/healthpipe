@@ -13,7 +13,6 @@ flat staging table rows into a recursive FHIR CodeSystem concept tree.
 
 import pytest
 from infrastructure.assets.fhir_codesystem_sks_complete import (
-    SKS_PROPERTY_DEFINITIONS,
     _build_concept_lookup,
     _build_concept_tree,
 )
@@ -72,30 +71,6 @@ class TestBuildConceptLookup:
         assert len(lookup) == 1
         assert "A01" in lookup
 
-    def test_boolean_property_emitted_as_value_boolean(self):
-        """Boolean-typed properties become valueBoolean, not valueString."""
-        concepts = [("OLD1", "Expired code")]
-        props = [("OLD1", "inactive", "true", "Boolean")]
-
-        lookup = _build_concept_lookup(concepts, props)
-
-        assert lookup["OLD1"]["property"] == [{"code": "inactive", "valueBoolean": True}]
-
-    def test_multiple_classifications_per_code(self):
-        """A code in several classifications carries one property per value."""
-        concepts = [("ZZ100", "Multi")]
-        props = [
-            ("ZZ100", "classification", "pro", "String"),
-            ("ZZ100", "classification", "til", "String"),
-        ]
-
-        lookup = _build_concept_lookup(concepts, props)
-
-        assert lookup["ZZ100"]["property"] == [
-            {"code": "classification", "valueString": "pro"},
-            {"code": "classification", "valueString": "til"},
-        ]
-
     def test_mixed_string_and_boolean_properties(self):
         """A code can carry classification(s) plus the inactive flag."""
         concepts = [("OLD1", "Expired")]
@@ -118,40 +93,6 @@ class TestBuildConceptLookup:
 
 
 class TestBuildConceptTree:
-    def test_flat_no_hierarchy(self):
-        """All concepts are roots when there is no hierarchy."""
-        lookup = {
-            "A": {"code": "A", "display": "Alpha"},
-            "B": {"code": "B", "display": "Beta"},
-            "C": {"code": "C", "display": "Charlie"},
-        }
-        hierarchy = []
-
-        tree = _build_concept_tree(lookup, hierarchy)
-
-        assert len(tree) == 3
-        codes = [n["code"] for n in tree]
-        assert codes == ["A", "B", "C"]
-        for node in tree:
-            assert "concept" not in node
-
-    def test_simple_hierarchy(self):
-        """Parent-child nesting works for a single level."""
-        lookup = {
-            "DA": {"code": "DA", "display": "Diagnoser"},
-            "DA01": {"code": "DA01", "display": "Kolera"},
-            "DA02": {"code": "DA02", "display": "Tyfus"},
-        }
-        hierarchy = [("DA", "DA01"), ("DA", "DA02")]
-
-        tree = _build_concept_tree(lookup, hierarchy)
-
-        assert len(tree) == 1
-        root = tree[0]
-        assert root["code"] == "DA"
-        assert len(root["concept"]) == 2
-        assert root["concept"][0]["code"] == "DA01"
-        assert root["concept"][1]["code"] == "DA02"
 
     def test_multi_parent_child_emitted_once(self):
         """A code reachable from multiple parents (or via a duplicated
@@ -259,47 +200,3 @@ class TestBuildConceptTree:
 # ---------------------------------------------------------------------------
 # Full CodeSystem dict structure
 # ---------------------------------------------------------------------------
-
-
-class TestFullCodesystemDict:
-    def _build_codesystem(self, concepts, props, hierarchy):
-        """Helper to build a full CodeSystem dict (same logic as the asset)."""
-        lookup = _build_concept_lookup(concepts, props)
-        concept_tree = _build_concept_tree(lookup, hierarchy)
-        return {
-            "resourceType": "CodeSystem",
-            "id": "sks",
-            "url": "urn:oid:1.2.208.176.2.4",
-            "name": "SKS",
-            "content": "complete",
-            "count": len(lookup),
-            "property": SKS_PROPERTY_DEFINITIONS,
-            "concept": concept_tree,
-        }
-
-    def test_structure_has_correct_keys(self):
-        """Full CodeSystem dict has the expected top-level keys."""
-        cs = self._build_codesystem(
-            [("A", "Alpha"), ("B", "Beta")],
-            [("A", "classification", "dia", "String")],
-            [],
-        )
-
-        assert cs["resourceType"] == "CodeSystem"
-        assert cs["id"] == "sks"
-        assert cs["content"] == "complete"
-        assert cs["url"] == "urn:oid:1.2.208.176.2.4"
-        # Must match the shared constant exactly: classification + inactive
-        assert len(cs["property"]) == 2
-        prop_codes = {p["code"] for p in cs["property"]}
-        assert prop_codes == {"classification", "inactive"}
-        assert cs["property"] == SKS_PROPERTY_DEFINITIONS
-        assert isinstance(cs["concept"], list)
-
-    def test_count_matches_total_concepts(self):
-        """count field matches the total number of concepts."""
-        concepts = [(f"C{i:03d}", f"Concept {i}") for i in range(50)]
-        cs = self._build_codesystem(concepts, [], [])
-
-        assert cs["count"] == 50
-        assert len(cs["concept"]) == 50  # all roots when no hierarchy

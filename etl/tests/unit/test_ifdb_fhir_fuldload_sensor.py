@@ -4,13 +4,13 @@
 # This file is part of Healthpipe. See the LICENSE file in the project
 # root for the full AGPL-3.0 license text.
 
-"""The sensor that starts the full load after the morning chain.
+"""The sensor that starts the full load after the daily chain.
 
 Bugs these tests catch:
 - a second full load starts while one is still running, so two runs take the same window
-- a dead run left in STARTED blocks the sensor every morning
-- the request lacks koer_indtil, so the full load runs into the next morning's chain
-- a re-evaluated tick for the same morning run starts the full load twice
+- a dead run left in STARTED blocks the sensor every day
+- the request lacks koer_indtil, so the full load runs into the next daily chain
+- a re-evaluated tick for the same daily run starts the full load twice
 - the sensor is stopped after a release, so the full load stops until someone switches it on
 - the sensor switches on by itself on a feature location
 """
@@ -21,8 +21,7 @@ from unittest.mock import MagicMock
 
 import dagster as dg
 import pytest
-from DSA.SQL.dfm.ifdb_fhir_fuldload import ifdb_fhir_fuldload_job
-from jobs.ifdb_dfm_jobs import ifdb_dfm_daily_job
+from schedules.ifdb_fhir_fuldload_schedules import FULDLOAD_STOP
 from sensors import ifdb_fhir_fuldload_sensor as module
 
 pytestmark = pytest.mark.unit
@@ -56,31 +55,12 @@ def test_a_run_older_than_a_day_does_not_count_as_active():
     assert created_after > datetime.now(UTC) - timedelta(hours=25)
 
 
-def test_a_successful_morning_chain_starts_one_full_load_with_the_time_budget():
+def test_a_successful_daily_chain_starts_one_full_load_with_the_time_budget():
     result = module.evaluate(_context("daily-42"), fuldload_job_name="ifdb_fhir_fuldload_job")
 
     assert isinstance(result, dg.RunRequest)
     assert result.job_name == "ifdb_fhir_fuldload_job"
     assert result.run_key == "ifdb_fhir_fuldload:daily-42"
     config = result.run_config["ops"]["ifdb_fhir_fuldload"]["config"]
-    assert config["koer_indtil"] == "05:30"
+    assert config["koer_indtil"] == FULDLOAD_STOP
     assert config["max_vinduer"] > 1
-
-
-@pytest.mark.parametrize(
-    ("location", "postfix", "expected"),
-    [
-        ("development", "", dg.DefaultSensorStatus.RUNNING),
-        ("1-1-1", "release-1-1-1", dg.DefaultSensorStatus.RUNNING),
-        ("feature-x", "feature-x", dg.DefaultSensorStatus.STOPPED),
-    ],
-)
-def test_the_sensor_runs_by_default_only_on_long_lived_locations(
-    monkeypatch, location, postfix, expected
-):
-    monkeypatch.setenv("DAGSTER_CODE_LOCATION_NAME", location)
-    monkeypatch.setenv("DAGSTER_BRANCH_POSTFIX", postfix)
-    sensor = module.build_ifdb_fhir_fuldload_sensor(ifdb_dfm_daily_job, ifdb_fhir_fuldload_job)
-
-    assert sensor.default_status == expected
-    assert sensor.job_name == "ifdb_fhir_fuldload_job"

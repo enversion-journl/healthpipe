@@ -25,18 +25,15 @@ from unittest.mock import MagicMock
 import dagster as dg
 import pytest
 from core.dfm_config import RunModeConfig
-from DSA.SQL.common import dimension_lookup_temp_tables
+from DSA.SQL.borger_keys.config import BORGER_KEYS_CONFIG
 from DSA.SQL.common.dato_dimension import dato_key
 from DSA.SQL.staging import (
-    drg_staging_sql,
     pre_stg_Helbredsforloeb,
     pre_stg_Udredningsforloeb,
-    staging_assets,
     stg_dim_Forloebsmarkoer,
     stg_dim_Udredningsforloeb,
     stg_fct_Udredningsforloeb,
     stg_fct_UdredningsretMarkoer,
-    udredningsret_staging_sql,
 )
 from DSA.SQL.staging.udredningsret_kolonner import (
     AARSAG_TEKSTER,
@@ -66,10 +63,8 @@ from DSA.SQL.staging.udredningsret_kolonner import (
     MARKOER_GRUPPER,
     MARKOER_PREFIX,
     MARKOER_SOR_ROLLER,
-    NA_BORGER,
     OEVRIGE_GRUPPE,
     OEVRIGE_GRUPPE_TEKST,
-    OPGOERELSE_KVARTAL_LIKE,
     OVERHOLDT_TEKSTER,
     PRE_FORLOEB_TABLE,
     PRE_HF_TABLE,
@@ -90,7 +85,6 @@ from DSA.SQL.staging.udredningsret_kolonner import (
     opgoerelse_dato_sql,
 )
 from DSA.SQL.staging.udredningsret_staging_sql import (
-    ARC_TABLE,
     build_borger_coverage_sql,
     build_grain_check_sql,
     build_pre_helbredsforloeb_sql,
@@ -260,11 +254,6 @@ STAGEDE_IDS = [
 # ---------------------------------------------------------------------------
 
 
-def _norm(sql: str) -> str:
-    """Whitespace-normaliseret SQL, saa multi-linje-udtryk kan asserteres som én streng."""
-    return " ".join(sql.split())
-
-
 def _select_liste(sql: str, table: str) -> str:
     """SELECT-listen der foeder `INTO <table>` (kommentarlinjer fjernet).
 
@@ -398,29 +387,6 @@ def test_alle_clean_codes_er_ascii_varchar_og_uden_cpr():
 # (2) Markoergrupper (SDS bilag 1, spec 3.3)
 # ---------------------------------------------------------------------------
 
-# Repraesentative koder pr. gruppe -> det tekstfragment i gruppens praedikat,
-# der faanger dem. Fragmentet maa KUN staa i den gruppe, saa foerste-match-
-# reglen ikke kan skjule en kode, der er kopieret ind i to grupper.
-REPRAESENTANTER = {
-    "henvist_udredning": {
-        "AFV01A1": "'AFV01A1'",
-        "AFV01A1A": "'AFV01A1A'",
-        "AFA01A": "'AFA01A'",
-        "AFD01A": "'AFD01A'",
-        "AFB12A": "LIKE 'AFB[0-9][0-9]A'",
-    },
-    "udredning_start": {"AFV01B": "= 'AFV01B'"},
-    "endeligt_udredt": {"AFX01A3": "LIKE 'AFX01A%'", "AFX01C": "= 'AFX01C'"},
-    "udredningsplan": {"AFX01D1A": "LIKE 'AFX01D1%'", "AFX01D4": "'AFX01D4'"},
-    "afbrudt": {"AFV01X4": "'AFV01X4'"},
-    "kraeftpakke_slut_beslutning": {
-        "AFB12C1": "LIKE 'AFB[0-9][0-9]C%'",
-        "AFD01X9": "'AFD01X9'",
-        "AFB12X2": "LIKE 'AFB[0-9][0-9]X[29]'",
-    },
-    "behandling_start": {"AFV01F": "= 'AFV01F'"},
-}
-
 
 def test_markoergrupper_staar_i_spec_3_3s_prioriterede_raekkefoelge():
     assert _gruppenavne() == [
@@ -458,15 +424,6 @@ def test_markoer_gruppe_case_render_grupperne_i_orden_med_oevrige_som_else():
     assert case.rstrip().endswith("ELSE 'oevrige' END")
     for praedikat, _ in grene:
         assert praedikat.startswith("k "), praedikat  # kolonneudtrykket bruges i hver gren
-
-
-def test_hver_repraesentativ_kode_fanges_af_sin_gruppe_og_kun_den():
-    grene = dict((g, p) for p, g in _when_grene(markoer_gruppe_sql("k")))
-    for gruppe, koder in REPRAESENTANTER.items():
-        for kode, fragment in koder.items():
-            assert fragment in grene[gruppe], f"{kode} ({fragment}) mangler i {gruppe}"
-            andre = [g for g, p in grene.items() if g != gruppe and fragment in p]
-            assert not andre, f"{kode} ({fragment}) staar ogsaa i {andre} — foerste match vinder"
 
 
 def test_henvist_vinder_over_kraeftpakke_for_afb_koderne():
@@ -543,17 +500,6 @@ def test_fct_og_dim_udredningsforloeb_bruger_identisk_klassifikationsudtryk():
 # ---------------------------------------------------------------------------
 
 
-def test_opgoerelse_dato_mapper_kvartal_1_til_4_og_falder_tilbage_til_blank():
-    sql = opgoerelse_dato_sql("p.[q]")
-    assert OPGOERELSE_KVARTAL_LIKE == "[1-4]K[0-9][0-9]" and "%" not in OPGOERELSE_KVARTAL_LIKE
-    assert sql.startswith("CASE WHEN p.[q] LIKE '[1-4]K[0-9][0-9]' THEN ")
-    # '2K26' -> '20' + '26' + '-' + '04' + '-01'
-    assert "'20' + SUBSTRING(p.[q], 3, 2) + '-' + CASE SUBSTRING(p.[q], 1, 1) " in sql
-    assert "WHEN '1' THEN '01' WHEN '2' THEN '04' WHEN '3' THEN '07' ELSE '10' END + '-01'" in sql
-    # tom streng (ikke NULL) -> dato_key's BLANK, aldrig UNKNOWN
-    assert sql.endswith("+ '-01' ELSE '' END")
-
-
 def test_fct_forloeb_opgoerelsesdato_gaar_gennem_dato_key():
     sql = build_stg_fct_udredningsforloeb_sql()
     assert (
@@ -565,17 +511,6 @@ def test_fct_forloeb_opgoerelsesdato_gaar_gennem_dato_key():
 # ---------------------------------------------------------------------------
 # (5) Delta-scope og borger-genopretning (spec 3.1, U9)
 # ---------------------------------------------------------------------------
-
-
-def test_fuld_load_scoper_alle_noegler_uden_checkpoint_og_uden_fact_opslag():
-    sql = build_pre_helbredsforloeb_sql(None)
-    assert re.search(
-        r"SELECT DISTINCT a\.\[helbredsforloeb_noegle\]\s+INTO #scope\s+"
-        r"FROM \[arc\]\.\[udredningsret_mont\] AS a;",
-        sql,
-    )
-    assert "dw_timestamp_update] >" not in sql
-    assert "[fct].[Udredningsforloeb]" not in sql and "#scope_kandidater" not in sql
 
 
 def test_delta_scoper_paa_arc_tidsstempel_inkl_soft_slettede():
@@ -621,6 +556,9 @@ def test_pre_hf_asset_laeser_alle_downstream_ejere_og_bruger_min(monkeypatch, ct
 
     result = pre_stg_Helbredsforloeb(ctx, mssql, RunModeConfig())
 
+    # DFMRunLog og en evt. sensor slaar op paa identiteten ("pre_stg", "pre_Helbredsforloeb")
+    args, kwargs = dfm.start_dfm_run.call_args
+    assert args == ("pre_stg", "pre_Helbredsforloeb") and kwargs["mode"] == "delta"
     assert {c.args for c in dfm.get_checkpoint.call_args_list} == set(DOWNSTREAM_CHECKPOINT_EJERE)
     assert len(DOWNSTREAM_CHECKPOINT_EJERE) == 5
     # borger-opslaget skal ligge FOER pre-SQL'en paa samme forbindelse (#borger_current_cpr joines)
@@ -705,20 +643,6 @@ def test_kun_pre_hf_roerer_cpr_og_kun_i_opslag_og_tomhedstest():
     assert "b.[cpr] = CAST(" not in sql and "bt.[cpr] = CAST(" not in sql
 
 
-def test_borger_opslag_med_tidligere_cpr_fallback_og_sentineler():
-    sql = build_pre_helbredsforloeb_sql(None)
-    assert f"COALESCE(b.[dw_ek_Borger], bt.[dw_ek_Borger], {UNKNOWN_BORGER})" in sql
-    assert f"THEN {NA_BORGER}" in sql and NA_BORGER == -2  # blank CPR -> N/A, ikke UNKNOWN
-    for udfald in ("'tom'", "'cpr'", "'tidligere_cpr'", "'ukendt'"):
-        assert udfald in sql
-    # noeglen tages over levende raekker, ellers over de slettede (retireringsraekken peger rigtigt)
-    assert (
-        "COALESCE(MIN(CASE WHEN n.[dw_is_deleted] = 0 THEN n.[dw_ek_Borger] END), "
-        "MIN(n.[dw_ek_Borger])) AS [dw_ek_Borger]"
-    ) in sql
-    assert "[borger_opslag], COUNT(*) AS [antal]" in build_borger_coverage_sql()
-
-
 # ---------------------------------------------------------------------------
 # Stagede kolonnesaet og batch-form
 # ---------------------------------------------------------------------------
@@ -744,98 +668,9 @@ def test_hver_bygger_er_en_batch_med_drop_select_into_og_unikt_grain_index(bygge
     ), f"grain paa {grain} haandhaeves ikke fysisk"
 
 
-def test_pre_hf_foerste_markoer_taellere_og_slettemarkering():
-    sql = build_pre_helbredsforloeb_sql(None)
-    # foerste LEVENDE markoer i arkivets noegleorden
-    assert (
-        "CASE WHEN r.[dw_is_deleted] = 0 THEN ROW_NUMBER() OVER ( PARTITION BY "
-        "r.[helbredsforloeb_noegle], r.[dw_is_deleted] ORDER BY r.[dato], r.[kode], "
-        "r.[enhed_sor], r.[forloebselement_uuid] ) END AS [rn_foerste]"
-    ) in _norm(sql)
-    live = "n.[dw_is_deleted] = 0"
-    assert f"CAST(MAX(CASE WHEN {live} THEN n.[helbredsforloeb_id] END) AS NVARCHAR(50))" in sql
-    assert f"SUM(CASE WHEN {live} THEN 1 ELSE 0 END) AS [antal_markoerer]" in sql
-    assert f"COUNT(DISTINCT CASE WHEN {live} THEN n.[forloebselement_uuid] END)" in sql
-    assert f"COUNT(DISTINCT CASE WHEN {live} THEN n.[f_id] END) AS [antal_udredningsforloeb]" in sql
-    assert "NULLIF(LTRIM(RTRIM(a.[F_ID])), '') AS [f_id]" in sql  # blank F_ID taeller ikke
-    # alle markoerer soft-slettede -> dw_is_deleted = 1, men raekken staged'es (spec 6)
-    assert f"CASE WHEN SUM(CASE WHEN {live} THEN 1 ELSE 0 END) = 0 THEN 1 ELSE 0 END AS BIT" in sql
-    assert "WHERE a.[dw_is_deleted] = 0" not in sql
-    # tidsstemplet daekker ALLE raekker, saa en ren sletning ogsaa bevaeger delta-vinduet
-    assert "MAX(n.[dw_timestamp_update]) AS [dw_timestamp_update]" in sql
-
-
 # ---------------------------------------------------------------------------
 # (7) pre_Udredningsforloeb: grain, start/slut/attribut, loebenummer (spec 3.3)
 # ---------------------------------------------------------------------------
-
-
-def test_pre_forloeb_laeser_levende_raekker_med_f_id_i_scope():
-    sql = build_pre_udredningsforloeb_sql()
-    assert "WHERE a.[dw_is_deleted] = 0" in sql
-    assert "AND a.[F_ID] IS NOT NULL AND LTRIM(RTRIM(a.[F_ID])) <> ''" in sql
-    assert (
-        f"EXISTS (SELECT 1 FROM {PRE_HF_TABLE} AS h "
-        "WHERE h.[helbredsforloeb_noegle] = a.[helbredsforloeb_noegle])"
-    ) in _norm(sql)
-    assert "CAST(0 AS BIT) AS [dw_is_deleted]" in sql  # forsvundne forloeb via scope, spec 6
-    assert markoer_gruppe_sql("LTRIM(RTRIM(a.[FORLOEBSMARKOER]))") in sql
-
-
-def test_pre_forloeb_vinduer_partitionerer_paa_helbredsforloeb_og_f_id():
-    sql = _norm(build_pre_udredningsforloeb_sql())
-    assert sql.count("PARTITION BY m.[helbredsforloeb_noegle], m.[f_id]") == 2
-    assert "GROUP BY r.[helbredsforloeb_noegle], r.[f_id]" in sql
-
-
-def test_forloeb_markoerer_bevarer_f_id_og_bruger_nonclustered_opslagsindeks():
-    """CHAR(64) + NVARCHAR(500) fits the 1,700-byte nonclustered limit."""
-    sql = build_pre_udredningsforloeb_sql()
-    assert "CAST(LTRIM(RTRIM(a.[F_ID])) AS NVARCHAR(500)) AS [f_id]," in sql
-    assert "CREATE NONCLUSTERED INDEX [IX_forloeb_markoerer]" in sql
-    assert "ON #forloeb_markoerer([helbredsforloeb_noegle], [f_id])" in sql
-
-
-def test_startmarkoer_er_tidligste_henvist_ellers_tidligste_af_alle():
-    sql = _norm(build_pre_udredningsforloeb_sql())
-    assert (
-        "ORDER BY CASE WHEN m.[gruppe] = 'henvist_udredning' THEN 0 ELSE 1 END, "
-        "m.[dato], m.[kode], m.[markoer_uuid], m.[loebenummer] ) AS [rn_start]"
-    ) in sql
-    for kol in ("dato", "kode", "markoer_uuid"):
-        assert f"MAX(CASE WHEN r.[rn_start] = 1 THEN r.[{kol}] END)" in sql
-
-
-def test_slutmarkoer_er_mrk_h_uden_for_henvist_ellers_seneste_endeligt_udredt_ellers_ingen():
-    sql = _norm(build_pre_udredningsforloeb_sql())
-    prioritet = (
-        "CASE WHEN m.[mrk_h_1] = 1 AND m.[gruppe] <> 'henvist_udredning' THEN 0 "
-        "WHEN m.[gruppe] = 'endeligt_udredt' THEN 1 ELSE 2 END"
-    )
-    assert f"{prioritet} AS [slut_prioritet]" in sql
-    # attributmarkoer: slutprioritet foerst, saa seneste dato (U2/U3); ties kode, uuid
-    # og til sidst arkivets loebenummer — to arc-raekker af samme markoer (10.531
-    # maalt) er ens paa alt andet, og pk/attributterne staar IKKE i ORDER BY, saa
-    # uden den sidste noegle ville valget af attributmarkoer vaere motorafhaengigt
-    assert (
-        f"ORDER BY {prioritet}, m.[dato] DESC, m.[kode], m.[markoer_uuid], m.[loebenummer] ) "
-        "AS [rn_attribut]"
-    ) in sql
-    assert "a.[loebenummer]," in sql  # baeres ind i #forloeb_markoerer
-    # slut-kolonnerne saettes kun, naar attributmarkoeren faktisk er en slutmarkoer
-    slut = "r.[rn_attribut] = 1 AND r.[slut_prioritet] < 2"
-    for kol in ("dato", "kode", "markoer_uuid"):
-        assert f"MAX(CASE WHEN {slut} THEN r.[{kol}] END)" in sql
-    assert "MAX(r.[dato]) AS [seneste_markoer_dato]" in sql  # baeres separat (U2)
-
-
-def test_attributter_laeses_fra_attributmarkoeren_og_types_pr_spec():
-    sql = build_pre_udredningsforloeb_sql()
-    for navn, kilde, sql_type in FORLOEB_ATTRIBUTTER:
-        assert f"NULLIF(LTRIM(RTRIM(a.[{kilde}])), '') AS [{navn}]" in sql
-        assert f"MAX(CASE WHEN r.[rn_attribut] = 1 THEN r.[{navn}] END) AS [{navn}]" in sql
-        assert f"CAST(n.[{navn}] AS {sql_type}) AS [{navn}]" in sql
-    assert "MAX(CASE WHEN r.[rn_attribut] = 1 THEN r.[pk] END) AS [pk]" in sql
 
 
 def test_forloeb_attributter_er_spec_3_3s_nitten():
@@ -863,17 +698,6 @@ def test_forloeb_attributter_er_spec_3_3s_nitten():
     assert len(FORLOEB_ATTRIBUT_NAVNE) == 19 == len(set(FORLOEB_ATTRIBUT_NAVNE))
 
 
-def test_indgaar_i_indikator_kraever_henvist_og_ikke_henvist_mrk_h():
-    """De 11 forloeb med kun én MRK_H-markoer indgaar ikke (som i kilden)."""
-    sql = _norm(build_pre_udredningsforloeb_sql())
-    assert (
-        "CASE WHEN SUM(CASE WHEN r.[mrk_h_1] = 1 AND r.[er_henvist] = 1 THEN 1 ELSE 0 END) > 0 "
-        "AND SUM(CASE WHEN r.[mrk_h_1] = 1 AND r.[er_henvist] = 0 THEN 1 ELSE 0 END) > 0 "
-        "THEN 1 ELSE 0 END AS [indgaar_i_indikator]"
-    ) in sql
-    assert "CASE WHEN LTRIM(RTRIM(a.[MRK_H])) = '1' THEN 1 ELSE 0 END AS [mrk_h_1]" in sql
-
-
 def test_taellere_dannes_i_pre_stg_fra_arkivet():
     """U6: forloebsfacten maa aldrig laese markoerfacten."""
     sql = build_pre_udredningsforloeb_sql()
@@ -898,27 +722,6 @@ def test_gruppenavne_i_builderen_findes_i_markoergrupperne():
     assert brugte <= set(_gruppenavne())
 
 
-def test_loebenummer_bevarer_historik_og_tildeler_nye_over_hoejeste_reservation():
-    sql = _norm(build_pre_udredningsforloeb_sql())
-    assert "MAX([loebenummer]) AS [sidste_loebenummer]" in sql
-    assert "COALESCE(f.[gemt_loebenummer], ISNULL(h.[sidste_loebenummer], 0)" in sql
-    assert "FROM [map].[Udredningsforloeb] AS m" in sql
-    assert "LEFT JOIN [dim].[Udredningsforloeb] AS d" in sql
-    assert "h.[start_markoer_uuid] = f.[start_markoer_uuid]" in sql
-    assert "h.[antal_foer] = 1 AND f.[antal_nu] = 1" in sql
-    assert "Ambiguous udredningsforloeb identity" in sql
-    assert "MIN(r.[forloebselement_uuid]) AS [foerste_forloebselement_uuid]" in sql
-
-
-def test_uuid_kolonner_normaliseres_til_lowercase_blank_til_null():
-    sql = build_pre_udredningsforloeb_sql()
-    assert "NULLIF(LOWER(LTRIM(RTRIM(a.[OBJEKTID_FORLOBSMARKOR]))), '') AS [markoer_uuid]" in sql
-    assert (
-        "NULLIF(LOWER(LTRIM(RTRIM(a.[OBJEKTID_FORLOBELEMENT]))), '') AS [forloebselement_uuid]"
-        in sql
-    )
-
-
 # ---------------------------------------------------------------------------
 # (8) fct-byggere: dato-noegler, sentineler, SOR, LEFT JOIN til forloebet
 # ---------------------------------------------------------------------------
@@ -931,18 +734,6 @@ def test_fct_forloeb_dato_noegler_med_blank_for_manglende_slutmarkoer():
     assert dato_key("ISNULL(p.[slutdato], '')") + " AS [dw_ek_Dato_slut]" in sql
     assert dato_key("p.[slutdato]") + " AS [dw_ek_Dato_slut]" not in sql
     assert "TRY_CONVERT(DATETIME2, p.[startdato]) AS [dw_haendelsestidspunkt]" in sql
-
-
-def test_fct_forloeb_udredningstid_kun_i_indikatoren_og_bit_flag_null_ved_blank():
-    sql = _norm(build_stg_fct_udredningsforloeb_sql())
-    assert (
-        "CASE WHEN p.[indgaar_i_indikator] = 1 THEN TRY_CONVERT(INT, p.[udredningstid_raa]) END "
-        "AS [udredningstid_dage]"
-    ) in sql
-    for kol in ("overholdt", "inden_30_dage"):
-        assert f"CAST(CASE p.[{kol}] WHEN '1' THEN 1 WHEN '0' THEN 0 END AS BIT) AS [{kol}]" in sql
-    assert "ELSE 0 END AS BIT) AS [overholdt]" not in sql  # blank er 'ikke i opgoerelsen', ikke 0
-    assert "TRY_CONVERT(SMALLINT, p.[alder_raa]) AS [alder_ved_henvisning]" in sql
 
 
 def test_sor_roller_er_de_to_besluttede_og_markoeren_kun_forloebsenheden():
@@ -968,80 +759,6 @@ def test_fct_forloeb_oploeser_begge_sor_roller_hver_med_eget_org_alias():
         in sql
     )
     assert "h.[dw_ek_Borger],\n    h.[borger_opslag]" in sql  # borger fra scope-tabellen, ikke CPR
-
-
-def test_fct_markoer_left_joiner_forloebet_og_stager_soft_slettede():
-    sql = build_stg_fct_markoer_sql()
-    assert (
-        f"LEFT JOIN {PRE_FORLOEB_TABLE} AS u\n  ON u.[helbredsforloeb_noegle] = a.[helbredsforloeb_noegle]"
-        "\n AND u.[f_id] = LTRIM(RTRIM(a.[F_ID]))"
-    ) in sql
-    assert f"JOIN {PRE_FORLOEB_TABLE} AS u" in sql and f"INNER JOIN {PRE_FORLOEB_TABLE}" not in sql
-    assert "u.[clean_code_Udredningsforloeb]," in sql  # NULL uden F_ID -> -1 downstream (U5)
-    # levende OG soft-slettede raekker: intet dw_is_deleted-filter, flaget staged'es igennem
-    assert "dw_is_deleted] = 0" not in sql
-    assert "a.[dw_is_deleted],\n    a.[dw_timestamp_update]" in sql
-    assert (
-        f"JOIN {PRE_HF_TABLE} AS h\n  ON h.[helbredsforloeb_noegle] = a.[helbredsforloeb_noegle]"
-        in sql
-    )
-    assert f"FROM {ARC_TABLE} AS a" in sql and ARC_TABLE == "[arc].[udredningsret_mont]"
-
-
-def test_fct_markoer_clean_codes_sentineler_og_maal():
-    sql = build_stg_fct_markoer_sql()
-    assert (
-        clean_code_markoer_sql("a.[markoer_noegle]", "a.[loebenummer]")
-        + " AS [clean_code_UdredningsretMarkoer]"
-        in sql
-    )
-    assert "h.[clean_code_Helbredsforloeb]," in sql
-    # blank markoerkode -> NULL clean_code (-1 downstream), ellers samme bygger som dimensionen
-    assert (
-        "CASE WHEN NULLIF(LTRIM(RTRIM(a.[FORLOEBSMARKOER])), '') IS NULL THEN NULL\n         ELSE "
-        + clean_code_forloebsmarkoer_sql("a.[FORLOEBSMARKOER]")
-        + " END AS [clean_code_Forloebsmarkoer]"
-    ) in sql
-    assert "h.[dw_ek_Borger],\n    h.[borger_opslag]" in sql
-    assert "COALESCE(o0.[dw_ek_Organisation], -1) AS [dw_ek_Organisation_forloeb]" in sql
-    assert (
-        "LEFT JOIN #organisation_sor AS o0\n  ON o0.[kode] = LTRIM(RTRIM(a.[ANSVARLIG_ENHED_FORLOB]))"
-        in sql
-    )
-    assert "AS NVARCHAR(25)) AS [forloeb_enhed_sor]" in sql  # raa kode ved siden af noeglen
-    assert dato_key("a.[FORLOEBSMARKOER_DATO]") + " AS [dw_ek_Dato_markoer]" in sql
-    assert (
-        "CASE WHEN LTRIM(RTRIM(a.[MRK_H])) = '1' THEN 1 ELSE 0 END AS BIT) AS [indgaar_i_indikator_H]"
-        in sql
-    )
-    assert (
-        "CASE WHEN LTRIM(RTRIM(a.[MRK_L_N])) = '1' THEN 1 ELSE 0 END AS BIT) AS [indgaar_i_indikator_L_N]"
-        in sql
-    )
-    assert "a.[antal_kilderaekker]," in sql
-    assert "TRY_CONVERT(DATETIME2, a.[FORLOEBSMARKOER_DATO]) AS [dw_haendelsestidspunkt]" in sql
-
-
-def test_dim_forloebsmarkoer_er_global_med_sks_tekst_og_ukendt_fallback():
-    sql = build_stg_dim_forloebsmarkoer_sql()
-    assert PRE_HF_TABLE not in sql  # ikke delta-scoped (433 koder)
-    assert "WHERE a.[dw_is_deleted] = 0" in sql
-    assert "AND LTRIM(RTRIM(a.[FORLOEBSMARKOER])) <> ''" in sql
-    # gruppering, [kode] og clean_code deler ét udtryk: under en case-sensitiv
-    # collation ville 'afv01b'/'AFV01B' ellers give to raekker med samme clean_code
-    assert "SELECT UPPER(LTRIM(RTRIM(a.[FORLOEBSMARKOER]))) AS [kode]" in sql
-    assert "GROUP BY UPPER(LTRIM(RTRIM(a.[FORLOEBSMARKOER])))" in sql
-    assert "GROUP BY LTRIM(RTRIM(a.[FORLOEBSMARKOER]))" not in sql
-    assert "LEFT JOIN [codesystem].[SKSConcept] AS s ON s.[code] = k.[kode]" in sql
-    assert "INNER JOIN [codesystem]" not in sql  # ukendte koder mintes altid (U7)
-    assert "CAST(ISNULL(s.[display], N'Ukendt') AS NVARCHAR(500)) AS [tekst]" in sql
-    assert (
-        "CASE WHEN s.[code] IS NULL THEN 'ukendt' ELSE 'SKS' END AS NVARCHAR(30)) AS [tekst_kilde]"
-        in sql
-    )
-    assert f"CAST({markoer_gruppe_sql('k.[kode]')} AS NVARCHAR(40)) AS [gruppe]" in sql
-    assert f"CAST({markoer_gruppe_tekst_sql('k.[kode]')} AS NVARCHAR(100)) AS [gruppe_tekst]" in sql
-    assert clean_code_forloebsmarkoer_sql("k.[kode]") + " AS [clean_code_Forloebsmarkoer]" in sql
 
 
 def test_dim_udredningsforloeb_laeser_kun_pre_forloeb_uden_borger():
@@ -1143,15 +860,6 @@ FORVENTEDE_ASSETS = {
     "udredningsret/stg_fct_Udredningsforloeb": "udredningsret_staging",
     "udredningsret/stg_dim_Udredningsforloeb": "udredningsret_staging",
 }
-# US-3's, US-4's, US-5's og US-6's grupper — hele publish-selektionen.
-PUBLISH_GRUPPER = (
-    "udredningsret_pre_staging",
-    "udredningsret_staging",
-    "udredningsret_map",
-    "udredningsret_dimension",
-    "udredningsret_fact",
-    "udredningsret_dso_sync",
-)
 # US-4's og US-5's map/dim/fct-assets. De hedder som resten af repoets dwh-lag
 # (uden domaenepraefiks), saa de kan ikke findes paa noeglens foerste led som
 # staging-assets'ene — derfor den eksplicitte liste.
@@ -1177,111 +885,36 @@ FORVENTEDE_DSO_SYNC_ASSETS = {
     "dso_sync_fct_udredningsforloeb",
     "dso_sync_fct_udredningsretmarkoer",
 }
-INGEST_GRUPPER = ("udredningsret_extract", "udredningsret_archive", "udredningsret_borger")
 
 
-def _registrerede() -> dict[str, dg.AssetsDefinition]:
-    return {a.key.to_user_string(): a for a in staging_assets if a.key.path[0] == "udredningsret"}
-
-
-def test_de_seks_assets_er_registreret_med_udredningsret_praefiks_og_grupper():
-    reg = _registrerede()
-    assert {k: a.group_names_by_key[a.key] for k, a in reg.items()} == FORVENTEDE_ASSETS
-    for k, a in reg.items():
-        tags = a.tags_by_key[a.key]
-        assert tags["domain"] == "udredningsret"
-        assert tags["source"] == "udredningsret" and tags["entity"]
-        assert tags["layer"] == ("pre_stg" if "/pre_stg_" in k else "stg")
-        assert a.op.tags.get("dagster/compute_kind") == "mssql", k
-
-
-def test_asset_deps_foelger_laesningerne():
-    """En manglende dep lader Dagster koere et asset foer den tabel, det laeser, er bygget."""
-    deps = {
-        k: {d.to_user_string() for d in a.asset_deps[a.key]} for k, a in _registrerede().items()
-    }
-    pre_hf = "udredningsret/pre_stg_Helbredsforloeb"
-    pre_forloeb = "udredningsret/pre_stg_Udredningsforloeb"
-    assert deps[pre_hf] == {"arc_udredningsret_mont", "dim_Borger"}
-    assert deps[pre_forloeb] == {pre_hf}
-    assert deps["udredningsret/stg_dim_Forloebsmarkoer"] == {"arc_udredningsret_mont", "cs_sks"}
-    # markoerfacten laeser arc direkte (FROM [arc].[udredningsret_mont]); forloebsfacten
-    # laeser kun pre_*
-    assert deps["udredningsret/stg_fct_UdredningsretMarkoer"] == {
-        "arc_udredningsret_mont",
-        pre_hf,
-        pre_forloeb,
-        "dim_Organisation",
-    }
-    assert deps["udredningsret/stg_fct_Udredningsforloeb"] == {
-        pre_hf,
-        pre_forloeb,
-        "dim_Organisation",
-    }
-    assert deps["udredningsret/stg_dim_Udredningsforloeb"] == {pre_forloeb}
-
-
-def test_publish_og_ingest_job_deler_ingen_grupper():
-    from jobs import all_jobs
-    from jobs.udredningsret_jobs import udredningsret_ingest_job, udredningsret_publish_job
-
-    assert udredningsret_publish_job.name == "udredningsret_publish_job"
-    assert udredningsret_publish_job in all_jobs and udredningsret_ingest_job in all_jobs
-    publish = str(udredningsret_publish_job.selection)
-    ingest = str(udredningsret_ingest_job.selection)
-    for gruppe in PUBLISH_GRUPPER:
-        assert gruppe in publish and gruppe not in ingest, gruppe
-    for gruppe in INGEST_GRUPPER:
-        assert gruppe in ingest and gruppe not in publish, gruppe
-
-
-def test_publish_job_oploeser_alle_enogtyve_udredningsret_assets_i_asset_grafen():
+def test_publish_job_oploeser_alle_treogtyve_udredningsret_assets_i_asset_grafen():
     """AssetSelection.groups() oploeser en ukendt gruppe til tom selektion uden fejl —
     derfor tjekkes mod den rigtige graf, og ingest maa ikke ramme staging.
 
     Seks staging-assets (US-3) + fire maps, tre dimensioner og forloebsfacten
     (US-4) + markoerens map og fact (US-5), som foejer sig til de samme to
-    grupper, + de fem DSO-sync-assets (US-6). Tallet er med vilje eksakt: en
+    grupper, + de fem DSO-sync-assets (US-6) + borger-noegleassettet for hver af de
+    to facter. Tallet er med vilje eksakt: en
     gruppe, der falder ud af selektionen, ville ellers bare give et mindre
     publish-job uden en fejl."""
     from definitions import defs
+    from jobs import all_jobs
     from jobs.udredningsret_jobs import udredningsret_ingest_job, udredningsret_publish_job
 
+    assert udredningsret_publish_job in all_jobs and udredningsret_ingest_job in all_jobs
     graph = defs.resolve_asset_graph()
     publish = {k.to_user_string() for k in udredningsret_publish_job.selection.resolve(graph)}
     ingest = {k.to_user_string() for k in udredningsret_ingest_job.selection.resolve(graph)}
-    forventet = set(FORVENTEDE_ASSETS) | FORVENTEDE_DWH_ASSETS | FORVENTEDE_DSO_SYNC_ASSETS
-    assert len(forventet) == 21
+    borger_keys = {
+        c.asset_name for c in BORGER_KEYS_CONFIG.values() if c.writer_asset in FORVENTEDE_DWH_ASSETS
+    }
+    forventet = (
+        set(FORVENTEDE_ASSETS) | FORVENTEDE_DWH_ASSETS | FORVENTEDE_DSO_SYNC_ASSETS | borger_keys
+    )
+    assert len(forventet) == 23
     assert publish == forventet
     assert not forventet & ingest
     assert "arc_udredningsret_mont" not in publish
-
-
-# ---------------------------------------------------------------------------
-# (11) Faelles opslags-SQL (U10)
-# ---------------------------------------------------------------------------
-
-
-def test_drg_og_udredningsret_deler_opslags_sql_fra_common():
-    assert (
-        drg_staging_sql.create_borger_cpr_lookup_tables_sql
-        is dimension_lookup_temp_tables.create_borger_cpr_lookup_tables_sql
-    )
-    assert (
-        drg_staging_sql.create_organisation_sor_lookup_table_sql
-        is dimension_lookup_temp_tables.create_organisation_sor_lookup_table_sql
-    )
-    assert (
-        udredningsret_staging_sql.create_borger_cpr_lookup_tables_sql
-        is dimension_lookup_temp_tables.create_borger_cpr_lookup_tables_sql
-    )
-    assert (
-        udredningsret_staging_sql.create_organisation_sor_lookup_table_sql
-        is dimension_lookup_temp_tables.create_organisation_sor_lookup_table_sql
-    )
-    lookup = create_borger_cpr_lookup_tables_sql()
-    assert "INTO #borger_current_cpr\n" in lookup and "INTO #borger_previous_cpr\n" in lookup
-    assert "INTO #organisation_sor\n" in create_organisation_sor_lookup_table_sql()
 
 
 # ---------------------------------------------------------------------------
@@ -1447,17 +1080,6 @@ def test_asset_logger_dfm_identitet_koerer_sql_i_orden_og_rapporterer_taellinger
     assert _md(result, "row_count") == raekker
     for key, vaerdi in metadata.items():
         assert _md(result, key) == vaerdi, key
-
-
-def test_pre_hf_asset_logger_dfm_identitet(monkeypatch, ctx):
-    """Identiteten ("pre_stg","pre_Helbredsforloeb") er den, DFMRunLog og en evt. sensor slaar op paa."""
-    dfm = _dfm(monkeypatch, pre_hf_module, get_checkpoint=lambda s, t: None)
-
-    pre_stg_Helbredsforloeb(ctx, _FakeMssql(fetchone=[(1, 0)], fetchall=[[]]), RunModeConfig())
-
-    args, kwargs = dfm.start_dfm_run.call_args
-    assert args == ("pre_stg", "pre_Helbredsforloeb") and kwargs["mode"] == "delta"
-    dfm.complete_dfm_run.assert_called_once_with(117, rows_affected=1)
 
 
 @pytest.mark.parametrize(

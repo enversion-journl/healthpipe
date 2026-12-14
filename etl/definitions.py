@@ -16,6 +16,7 @@ Structure:
 Multi-deployment support:
 - Set DAGSTER_BRANCH_POSTFIX env var to deploy feature branches
 - Only applies when value starts with "feature" (e.g., feature-patient-validation)
+  and the code location is not "development"
 - Each feature branch gets unique asset/job names with postfix to avoid collisions
 - Example: DAGSTER_BRANCH_POSTFIX=feature-123 -> assets get "_feature_123" suffix
 """
@@ -34,6 +35,7 @@ from pathlib import Path
 from typing import Any, cast
 
 import dagster as dg
+from dagster._core.storage.dagster_run import FINISHED_STATUSES
 from dotenv import load_dotenv
 
 project_root = Path(__file__).parent.parent
@@ -119,6 +121,7 @@ from core.resources import (
     mssql_defs,
     os2mo_defs,
 )
+from core.step_peak_rss import with_step_peak_rss_hooks
 
 # Data Quality checks (grain consistency, deleted-resource reconciliation)
 from data_quality import all_assets as data_quality_assets
@@ -134,7 +137,12 @@ from dqa.remediation.patient_delete_propagation import (
 )
 from dqa.remediation.replay import dqa_remediation_replay, dqa_remediation_replay_job
 from dqa.reporting.summary import dqa_summary
-from dqa.sensors import DQA_AFTER_ETL_SENSOR_SPECS, build_dqa_after_etl_sensor
+from dqa.sensors import (
+    DQA_AFTER_ETL_SENSOR_SPECS,
+    DQA_ARC_REMEDIATION_SENSOR_SPECS,
+    build_dqa_after_etl_sensor,
+    build_dqa_arc_remediation_sensor,
+)
 
 # DSA CodeSystem and ConceptMap assets (persistent FHIR tables)
 from DSA.CodeSystem import all_assets as codesystem_dsa_assets
@@ -147,6 +155,7 @@ from DSA.ConceptMap import all_assets as conceptmap_dsa_assets
 from DSA.FHIR.assets import all_assets as fhir_assets
 
 # DSA SQL — DFM operational assets
+from DSA.SQL.borger_keys import borger_keys_assets
 from DSA.SQL.bridge import all_assets as bridge_assets
 
 # DW Data Quality Checks
@@ -218,6 +227,9 @@ from DSO.load.refresh_sfi_datapoint import all_sfi_datapoint_refresh_assets
 
 # Kontakten for SFI-kæden uden aftagere (fuldindlæsning, før nogen læser data)
 from DSO.load.sfi_consumers_absent import (
+    sfi_consumers_absent_end,
+    sfi_consumers_absent_finish,
+    sfi_consumers_absent_finish_job,
     sfi_consumers_absent_start,
     sfi_consumers_absent_start_job,
 )
@@ -232,6 +244,7 @@ from infrastructure.assets.security_ad_assets import all_security_ad_assets
 # =============================================================================
 from jobs import all_jobs
 from schedules import all_schedules
+from schedules.ifdb_dfm_schedules import DAILY_START_HOUR
 from sensors import all_sensors
 from sensors.completion_marker_sensor import (
     BASISMODEL_DAILY_MARKER,
@@ -240,14 +253,17 @@ from sensors.completion_marker_sensor import (
 from sensors.cpr_backlog_sensor import build_cpr_backlog_sensor
 from sensors.drg_publish_sensor import build_drg_publish_sensor
 from sensors.drg_queue_sensor import build_drg_queue_failure_sensor, build_drg_queue_sensor
+from sensors.dwh_borger_keys_sensor import build_dwh_borger_keys_sensor
 from sensors.haiba_publish_sensor import build_haiba_publish_sensor
 from sensors.ifdb_fhir_fuldload_sensor import build_ifdb_fhir_fuldload_sensor
+from sensors.ifdb_xml_history_sensor import build_ifdb_xml_history_sensor
 from sensors.os2mo_delivery_sensor import build_os2mo_delivery_sensor
 from sensors.release_infrastructure_sensor import (
     build_release_infrastructure_failure_sensor,
     build_release_infrastructure_sensor,
     gate_schedules_on_release_infrastructure,
 )
+from sensors.sfi_consumers_absent_finish_sensor import build_sfi_consumers_absent_finish_sensor
 from sensors.udredningsret_publish_sensor import build_udredningsret_publish_sensor
 
 # Source assets (unchanged - still in sources/)
@@ -309,6 +325,7 @@ all_assets = [
     *ref_assets,
     *cpr_dsa_assets,
     *fct_assets,
+    *borger_keys_assets,
     # DSA SQL — dev-only assets (e.g. faktura table reset)
     *dev_assets,
     # DSA CodeSystem and ConceptMap (persistent FHIR tables)
@@ -384,7 +401,7 @@ all_assets = [
     dqa_summary,
     # DQA remediation: operator-triggered replay of queued dangling references
     dqa_remediation_replay,
-    # DQA remediation: operator-triggered replay + soft-delete of queued arc keys
+    # DQA remediation: replay + soft-delete of queued arc keys (sensor or operator)
     dqa_arc_remediation,
     # DQA remediation: operator-triggered soft-delete of flat rows deleted on the FHIR server
     dqa_fhir_server_cleanup,
@@ -396,6 +413,8 @@ all_assets = [
     sfi_genkoersel_verifikation,
     # Kontakten for SFI-kæden uden aftagere
     sfi_consumers_absent_start,
+    sfi_consumers_absent_end,
+    sfi_consumers_absent_finish,
     # Fuldindlæsning af IFDB -> FHIR-kæden, ét vindue ad gangen
     ifdb_backfill_window_reconciliation,
     ifdb_fhir_fuldload,
@@ -462,7 +481,8 @@ if missing_share_vars := missing_resource_env_vars(file_shares):
     )
 
 # Apply branch postfixes for multi-deployment support
-# When DAGSTER_BRANCH_POSTFIX starts with "feature", all assets/jobs/schedules get postfixed
+# When DAGSTER_BRANCH_POSTFIX starts with "feature" and the code location is not "development",
+# all assets/jobs/schedules get postfixed
 # to avoid name collisions between feature branch deployments
 #
 # Step 1: Build key replacement map from all assets (original key -> postfixed key)
@@ -477,7 +497,7 @@ if key_replacements:
     )
 
 # Step 2: Apply postfixes to assets using the key replacement map
-postfixed_assets = postfix_assets(all_assets, key_replacements)
+postfixed_assets = with_step_peak_rss_hooks(postfix_assets(all_assets, key_replacements))
 
 # Step 3: Apply postfixes to jobs, passing the key replacement map
 # This ensures job selections (AssetSelection.assets()) reference postfixed keys
@@ -493,6 +513,7 @@ postfixed_jobs = postfix_jobs(
         sfi_genkoersel_nulstilling_job,
         sfi_genkoersel_verifikation_job,
         sfi_consumers_absent_start_job,
+        sfi_consumers_absent_finish_job,
         ifdb_fhir_fuldload_job,
         sfi_store_layout_benchmark_job,
         sof_merge_benchmark_job,
@@ -560,18 +581,31 @@ haiba_publish_sensor = build_haiba_publish_sensor(
     publish_job=_haiba_publish_job,
 )
 
-# Full load sensor: start the IFDB → FHIR full load as soon as the morning chain has
-# succeeded, so it has the day as well as the night before its 05:30 stop.
+# Full load sensor: start the IFDB → FHIR full load as soon as the daily chain has
+# succeeded, so it has the rest of the night and the day before its stop.
 ifdb_fhir_fuldload_sensor = build_ifdb_fhir_fuldload_sensor(
     daily_job=_ifdb_dfm_daily_job,
     fuldload_job=_postfixed_job_by_name[_pfx("ifdb_fhir_fuldload_job")],
 )
 
+# History unpack: keeps ifdb_xml_history_job running until the XML history is complete.
+ifdb_xml_history_sensor = build_ifdb_xml_history_sensor(
+    _postfixed_job_by_name[_pfx("ifdb_xml_history_job")]
+)
+
+# Way back from the full load: the store rebuild, one bounded portion after the other.
+sfi_consumers_absent_finish_sensor = build_sfi_consumers_absent_finish_sensor(
+    _postfixed_job_by_name[_pfx("sfi_consumers_absent_finish_job")]
+)
+
 # Completion marker: the datamart code location runs in another Dagster instance
-# and polls meta.CompletionMarker to start its load after the nightly job.
+# and polls meta.CompletionMarker to start its load after the nightly job and the
+# midnight refresh of dim.Dato.
 completion_marker_sensor = build_completion_marker_sensor(
     monitored_job=_ifdb_dfm_daily_job,
     marker_name=BASISMODEL_DAILY_MARKER,
+    dato_job=_postfixed_job_by_name[_pfx("dim_dato_daily_job")],
+    night_start_hour=DAILY_START_HOUR,
 )
 
 # OS2mo delivery sensor: deliver the codesystems once organisation_cs_job has
@@ -581,26 +615,45 @@ os2mo_delivery_sensor = build_os2mo_delivery_sensor(
     delivery_job=_postfixed_job_by_name[_pfx("os2mo_codesystem_export_job")],
 )
 
-# DRG publish sensor: same reason as HAIBA — the unknown-CPR stubs the DRG
-# ingest queue posts to Aidbox only have a dw_ek_Borger once the SOF+Borger
-# chain has minted them. Ungated: the publish is delta, so a night without a
-# delivery is a no-op, and running nightly re-resolves dw_ek_Borger = -1.
-_drg_publish_job = _postfixed_job_by_name[_pfx("drg_publish_job")]
-drg_publish_sensor = build_drg_publish_sensor(
+# DWH borger-keys sensor: dw_sk_Borger on the fct/dm tables follows dim.Borger every night,
+# not only on the nights a source publishes.
+_dwh_borger_keys_job = _postfixed_job_by_name[_pfx("dwh_borger_keys_job")]
+dwh_borger_keys_sensor = build_dwh_borger_keys_sensor(
     borger_chain_job=_ifdb_dfm_daily_job,
-    publish_job=_drg_publish_job,
+    borger_keys_job=_dwh_borger_keys_job,
 )
 
-# Udredningsret publish sensor: same shape and same reason — stub patients
+# DRG publish sensor: same reason as HAIBA — the unknown-CPR stubs the DRG
+# ingest queue posts to Aidbox only have a dw_ek_Borger once the SOF+Borger
+# chain has minted them. It listens on dwh_borger_keys_job, which runs after that
+# chain and writes the same fact, on every status a run ends in: a failed or cancelled
+# borger-keys run must not hold the publish back. Not gated on a delivery: the publish is
+# delta, so a night without one is a no-op, and running nightly re-resolves
+# dw_ek_Borger = -1. Skips while a DRG ingest queue is in progress.
+_drg_publish_job = _postfixed_job_by_name[_pfx("drg_publish_job")]
+drg_publish_sensors = [
+    build_drg_publish_sensor(
+        monitored_job=_dwh_borger_keys_job, publish_job=_drg_publish_job, run_status=status
+    )
+    for status in FINISHED_STATUSES
+]
+
+# Udredningsret publish sensor: same shape and same reason as DRG — stub patients
 # created by udredningsret_ingest_job only have a dw_ek_Borger once the SOF+Borger
-# chain has minted them, so the DSA rebuild and the DSO sync wait for it. Gated on
-# meta.UdredningsretLeverance's delivery watermark, so a night without a new SDS
-# delivery does not re-stage 8.2M archive rows.
+# chain has minted them, so the DSA rebuild and the DSO sync wait for it. It listens on
+# dwh_borger_keys_job, which runs after that chain and writes the same facts, on every
+# status a run ends in: a failed or cancelled borger-keys run must not hold a new delivery
+# back. Gated on meta.UdredningsretLeverance's delivery watermark, so a night without a
+# new SDS delivery does not re-stage 8.2M archive rows.
 _udredningsret_publish_job = _postfixed_job_by_name[_pfx("udredningsret_publish_job")]
-udredningsret_publish_sensor = build_udredningsret_publish_sensor(
-    borger_chain_job=_ifdb_dfm_daily_job,
-    publish_job=_udredningsret_publish_job,
-)
+udredningsret_publish_sensors = [
+    build_udredningsret_publish_sensor(
+        monitored_job=_dwh_borger_keys_job,
+        publish_job=_udredningsret_publish_job,
+        run_status=status,
+    )
+    for status in FINISHED_STATUSES
+]
 
 # DQA post-ETL sensors: run a track's DQA job after the ETL that feeds it
 # succeeds. Built here so they reference the (postfixed) job objects. Skip a
@@ -640,6 +693,25 @@ for _spec in DQA_AFTER_ETL_SENSOR_SPECS:
             )
         )
 
+# DQA arc remediation sensors: remediate every entity of an auto_remediation arc
+# source after each weekly check that its post-ETL sensor started. Indexed directly:
+# a missing job must fail at load.
+dqa_arc_remediation_sensors = [
+    build_dqa_arc_remediation_sensor(
+        name=_spec["name"],
+        trigger=_spec["trigger"],
+        monitored_job=_postfixed_job_by_name[_pfx(_spec["monitored"])],
+        remediation_job=_postfixed_job_by_name[_pfx(dqa_arc_remediation_job.name)],
+        entities=_spec["entities"],
+        description=(
+            f"After {_spec['monitored']} succeeds (started by {_spec['trigger']}, not "
+            f"re-executed): run {dqa_arc_remediation_job.name} for each of its "
+            f"{len(_spec['entities'])} entities."
+        ),
+    )
+    for _spec in DQA_ARC_REMEDIATION_SENSOR_SPECS
+]
+
 # CPR backlog sensor: one more ingest run per successful ingest while deliveries
 # are still waiting on the share, so a backlog is caught up in order.
 cpr_backlog_sensor = build_cpr_backlog_sensor(_postfixed_job_by_name[_pfx("cpr_ingest_job")])
@@ -675,16 +747,20 @@ postfixed_sensors = [
     *all_sensors,
     haiba_publish_sensor,
     ifdb_fhir_fuldload_sensor,
+    ifdb_xml_history_sensor,
+    sfi_consumers_absent_finish_sensor,
     completion_marker_sensor,
     os2mo_delivery_sensor,
     cpr_backlog_sensor,
-    drg_publish_sensor,
+    *drg_publish_sensors,
     drg_queue_sensor,
     drg_queue_failure_sensor,
-    udredningsret_publish_sensor,
+    *udredningsret_publish_sensors,
+    dwh_borger_keys_sensor,
     release_infrastructure_sensor,
     release_infrastructure_failure_sensor,
     *dqa_after_etl_sensors,
+    *dqa_arc_remediation_sensors,
 ]
 
 defs = dg.Definitions(
@@ -695,5 +771,5 @@ defs = dg.Definitions(
     asset_checks=postfixed_checks,
     sensors=postfixed_sensors,
     # Enable multiprocess execution for parallel asset processing (production performance)
-    executor=dg.multiprocess_executor.configured({"max_concurrent": 8}),
+    executor=dg.multiprocess_executor.configured({"max_concurrent": 16}),
 )

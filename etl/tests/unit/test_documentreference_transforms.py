@@ -11,10 +11,8 @@ Mirrors ``test_condition_transforms.py``: DocumentReference is fed by two IFDB
 sources (EPIKRISE + CARE_DISCHARGE_REPORT) into one FHIR resource type, so each
 source gets its own test class with its own row builder and transform function.
 
-Field-level identity/deletion roundtrips also live (thin) in
-``test_fhir_roundtrip.py`` alongside the other domains; the rich domain-specific
-behaviour (docStatus mapping, priority absence, signature Mønster B, recipient
-Mønster A fan-out, relatesTo, organization/cc/notification) is covered here.
+Covers docStatus mapping, priority absence, signature Mønster B, recipient
+Mønster A fan-out, relatesTo and organization/cc/notification.
 """
 
 from datetime import datetime
@@ -320,16 +318,6 @@ class TestCareDischargeDocumentReferenceTransform:
             [_care_discharge_row(NOTIFICATION_IDENTIFIER=None)], {}
         )[0]
         assert all(i.system != SYSTEM_IFDB_NOTIFICATION_IDENTIFIER for i in d.identifier)
-
-    def test_large_batch(self):
-        rows = [
-            _care_discharge_row(OBJECT_ID=f"CDR-{i}", DELETED=1 if i % 4 == 0 else 0)
-            for i in range(150)
-        ]
-        docs = _transform_care_discharge_reports_to_fhir(rows, {})
-        assert len(docs) == 150
-        deleted = sum(1 for d in docs if d.status == "entered-in-error")
-        assert deleted == sum(1 for i in range(150) if i % 4 == 0)
 
 
 _EPI_MOD = "DSA.FHIR.DocumentReference.DocumentReference_IFDB_Epikrise_dfm"

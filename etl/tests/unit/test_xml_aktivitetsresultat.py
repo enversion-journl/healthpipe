@@ -5,7 +5,7 @@
 # root for the full AGPL-3.0 license text.
 
 """
-Comprehensive unit tests for the Python XML parser (xml_aktivitetsresultat.py).
+Comprehensive unit tests for the Python XML parser (aktivitetsresultat_parser.py).
 
 Tests cover all edge cases from the original C# SSIS ScriptMain:
 - Simple elements at root level
@@ -21,7 +21,7 @@ Tests cover all edge cases from the original C# SSIS ScriptMain:
 
 import pytest
 from DSA.FHIR.utils.code_normalization import split_aktivitettype_kode
-from DSA.FHIR.utils.ifdb.xml_aktivitetsresultat import (
+from DSI.oracle.ifdb_xml.aktivitetsresultat_parser import (
     AktivitetskontekstRow,
     _trim_xml,
     parse_aktivitetsresultat_xml,
@@ -267,24 +267,21 @@ ELEMENT_WITH_CODES_XML = """<Afdelingsydelsesresultat>
 
 
 class TestXmlParserErrorHandling:
-    def test_null_xml(self):
+    def test_unusable_xml_gives_one_error_row(self):
         rows, ctx = parse_aktivitetsresultat_xml(None, aktivitets_id=1)
         assert len(rows) == 1
         assert rows[0].xml_status == -1
         assert rows[0].xml_status_text == "XML Fejl"
         assert rows[0].aktivitets_id == 1
 
-    def test_empty_string_xml(self):
         rows, ctx = parse_aktivitetsresultat_xml("", aktivitets_id=2)
         assert len(rows) == 1
         assert rows[0].xml_status == -1
 
-    def test_whitespace_only_xml(self):
         rows, ctx = parse_aktivitetsresultat_xml("   \n\t  ", aktivitets_id=3)
         assert len(rows) == 1
         assert rows[0].xml_status == -1
 
-    def test_malformed_xml(self):
         rows, ctx = parse_aktivitetsresultat_xml("<bad><xml", aktivitets_id=4)
         assert len(rows) == 1
         assert rows[0].xml_status == -1
@@ -302,13 +299,12 @@ class TestXmlParserErrorHandling:
 
 
 class TestXmlParserSimpleElements:
-    def test_two_root_elements(self):
+    def test_simple_elements(self):
         rows, ctx = parse_aktivitetsresultat_xml(SIMPLE_ELEMENT_XML, aktivitets_id=10)
         assert len(rows) == 2
         assert all(r.xml_status == 1 for r in rows)
         assert all(r.raekke_type == "Element" for r in rows)
 
-    def test_element_values(self):
         rows, _ = parse_aktivitetsresultat_xml(SIMPLE_ELEMENT_XML, aktivitets_id=10)
         assert rows[0].element_navn == "Systolisk"
         assert rows[0].element_ledetekst == "Systolisk blodtryk"
@@ -317,17 +313,14 @@ class TestXmlParserSimpleElements:
         assert rows[0].element_kode == "ZZ3170"
         assert rows[0].element_type == "string"
 
-    def test_element_counters(self):
         rows, _ = parse_aktivitetsresultat_xml(SIMPLE_ELEMENT_XML, aktivitets_id=10)
         assert rows[0].element_nummer == 1
         assert rows[1].element_nummer == 2
 
-    def test_overskrift_propagated(self):
         rows, _ = parse_aktivitetsresultat_xml(SIMPLE_ELEMENT_XML, aktivitets_id=10)
         assert rows[0].overskrift == "Blodtryk"
         assert rows[1].overskrift == "Blodtryk"
 
-    def test_no_klynge_at_root(self):
         rows, _ = parse_aktivitetsresultat_xml(SIMPLE_ELEMENT_XML, aktivitets_id=10)
         assert rows[0].klynge_id is None
         assert rows[0].klynge_niveau == 0
@@ -350,13 +343,12 @@ class TestXmlParserSimpleElements:
 
 
 class TestXmlParserKlyngeSekvens:
-    def test_elements_inside_sekvens(self):
+    def test_klynge_sekvens(self):
         rows, _ = parse_aktivitetsresultat_xml(KLYNGE_SEKVENS_XML, aktivitets_id=20)
         assert len(rows) == 2
         assert rows[0].element_navn == "Temperatur"
         assert rows[1].element_navn == "Puls"
 
-    def test_klynge_metadata(self):
         rows, _ = parse_aktivitetsresultat_xml(KLYNGE_SEKVENS_XML, aktivitets_id=20)
         assert rows[0].klynge_id == 1
         assert rows[0].klynge_niveau == 1
@@ -364,7 +356,6 @@ class TestXmlParserKlyngeSekvens:
         assert rows[0].klynge_ledetekst == "Vitale målinger"
         assert rows[0].klynge_type == "sekvens"
 
-    def test_klynge_hierarki(self):
         rows, _ = parse_aktivitetsresultat_xml(KLYNGE_SEKVENS_XML, aktivitets_id=20)
         assert rows[0].klynge_id_hierarki == "1"
         assert rows[0].hierarki == "Kly1"
@@ -376,12 +367,11 @@ class TestXmlParserKlyngeSekvens:
 
 
 class TestXmlParserKlyngeSelektion:
-    def test_selektion_produces_selektion_row(self):
+    def test_klynge_selektion(self):
         rows, _ = parse_aktivitetsresultat_xml(KLYNGE_SELEKTION_XML, aktivitets_id=21)
         selektion_rows = [r for r in rows if r.raekke_type == "Selektion"]
         assert len(selektion_rows) == 1
 
-    def test_selektion_metadata(self):
         rows, _ = parse_aktivitetsresultat_xml(KLYNGE_SELEKTION_XML, aktivitets_id=21)
         sel = [r for r in rows if r.raekke_type == "Selektion"][0]
         assert sel.klynge_navn == "DiagnoseValg"
@@ -389,7 +379,6 @@ class TestXmlParserKlyngeSelektion:
         assert sel.klynge_valg_ledetekst == "Valgt: Hypertension"
         assert sel.klynge_type == "selektion"
 
-    def test_selektion_plus_child_element(self):
         rows, _ = parse_aktivitetsresultat_xml(KLYNGE_SELEKTION_XML, aktivitets_id=21)
         assert len(rows) == 2  # 1 Selektion + 1 Element
         assert rows[0].raekke_type == "Selektion"
@@ -403,18 +392,16 @@ class TestXmlParserKlyngeSelektion:
 
 
 class TestXmlParserRepetition:
-    def test_repetition_elements(self):
+    def test_repetition(self):
         rows, _ = parse_aktivitetsresultat_xml(REPETITION_XML, aktivitets_id=30)
         assert len(rows) == 4
 
-    def test_repetition_id_increments(self):
         rows, _ = parse_aktivitetsresultat_xml(REPETITION_XML, aktivitets_id=30)
         rep1_rows = [r for r in rows if r.repetition_id == 1]
         rep2_rows = [r for r in rows if r.repetition_id == 2]
         assert len(rep1_rows) == 2
         assert len(rep2_rows) == 2
 
-    def test_repetition_hierarki(self):
         rows, _ = parse_aktivitetsresultat_xml(REPETITION_XML, aktivitets_id=30)
         assert rows[0].hierarki == "Rep1"
         assert rows[0].repetition_niveau == 1
@@ -427,27 +414,24 @@ class TestXmlParserRepetition:
 
 
 class TestXmlParserDeepNesting:
-    def test_deep_nested_element(self):
+    def test_deep_nesting(self):
         rows, _ = parse_aktivitetsresultat_xml(DEEP_NESTING_XML, aktivitets_id=40)
         assert len(rows) == 1
         r = rows[0]
         assert r.element_navn == "DybtElement"
         assert r.element_vaerdi == "NestedValue"
 
-    def test_deep_nesting_levels(self):
         rows, _ = parse_aktivitetsresultat_xml(DEEP_NESTING_XML, aktivitets_id=40)
         r = rows[0]
         assert r.klynge_niveau == 2
         assert r.repetition_niveau == 1
 
-    def test_deep_nesting_hierarki(self):
         rows, _ = parse_aktivitetsresultat_xml(DEEP_NESTING_XML, aktivitets_id=40)
         r = rows[0]
         assert "Kly1" in r.hierarki
         assert "Kly2" in r.hierarki
         assert "Rep1" in r.hierarki
 
-    def test_deep_nesting_klynge_parent(self):
         rows, _ = parse_aktivitetsresultat_xml(DEEP_NESTING_XML, aktivitets_id=40)
         r = rows[0]
         assert r.klynge_parent_id == 1
@@ -479,11 +463,13 @@ PERSONALE_ROLLE_IN_REPETITION_XML = """<Afdelingsydelsesresultat>
 
 class TestXmlParserPersonaleRolle:
     def test_personale_rolle_consumed_at_top_level(self):
-        """PersonaleRolle at top level: consumed but reset before next sibling."""
         rows, _ = parse_aktivitetsresultat_xml(PERSONALE_ROLLE_XML, aktivitets_id=60)
         assert len(rows) == 1
         assert rows[0].element_navn == "Personale"
         assert rows[0].element_ledetekst == "Udførende"
+
+        rows, _ = parse_aktivitetsresultat_xml(PERSONALE_ROLLE_XML, aktivitets_id=60)
+        assert rows[0].element_pers_id == "P12345"
 
     def test_personale_rolle_in_repetition(self):
         """PersonaleRolle inside Repetition: ledetekst override works."""
@@ -492,10 +478,6 @@ class TestXmlParserPersonaleRolle:
         assert rows[0].element_navn == "Personale"
         assert rows[0].element_ledetekst == "Sygeplejerske"
 
-    def test_personale_pers_id(self):
-        rows, _ = parse_aktivitetsresultat_xml(PERSONALE_ROLLE_XML, aktivitets_id=60)
-        assert rows[0].element_pers_id == "P12345"
-
 
 # =============================================================================
 # Unit Tests: Kontekst Parsing
@@ -503,7 +485,7 @@ class TestXmlParserPersonaleRolle:
 
 
 class TestXmlParserKontekst:
-    def test_full_kontekst(self):
+    def test_kontekst(self):
         _, ctx = parse_aktivitetsresultat_xml(FULL_KONTEKST_XML, aktivitets_id=70)
         assert ctx.oprettet_bruger == "OpretBruger"
         assert ctx.oprettet_pers_id == "OP001"
@@ -512,14 +494,12 @@ class TestXmlParserKontekst:
         assert ctx.oprettet_adm_enhed_id == "AE001"
         assert ctx.oprettet_tidsstempel == 1705312200
 
-    def test_aendret_kontekst(self):
         _, ctx = parse_aktivitetsresultat_xml(FULL_KONTEKST_XML, aktivitets_id=70)
         assert ctx.aendret_bruger == "AendretBruger"
         assert ctx.aendret_pers_id == "AE001"
         assert ctx.aendret_rolle == "Sygeplejerske"
         assert ctx.aendret_tidsstempel == 1705413600
 
-    def test_besluttet_kontekst(self):
         _, ctx = parse_aktivitetsresultat_xml(FULL_KONTEKST_XML, aktivitets_id=70)
         assert ctx.besluttet_bruger == "BesluttetBruger"
         assert ctx.besluttet_pers_id == "BE001"
@@ -533,14 +513,13 @@ class TestXmlParserKontekst:
 
 
 class TestXmlParserEmptyResults:
-    def test_no_elements_produces_tom_row(self):
+    def test_no_elements_produces_tom_row_with_overskrift(self):
         rows, _ = parse_aktivitetsresultat_xml(EMPTY_ELEMENTS_XML, aktivitets_id=80)
         assert len(rows) == 1
         assert rows[0].raekke_type == "Tom"
         assert rows[0].xml_status == 0
         assert rows[0].xml_status_text == "Ingen Elementer"
 
-    def test_empty_has_overskrift(self):
         rows, _ = parse_aktivitetsresultat_xml(EMPTY_ELEMENTS_XML, aktivitets_id=80)
         assert rows[0].overskrift == "Tom"
 
@@ -551,12 +530,10 @@ class TestXmlParserEmptyResults:
 
 
 class TestXmlParsertrimReplace:
-    def test_newlines_in_overskrift_removed(self):
+    def test_trim_replace(self):
         rows, _ = parse_aktivitetsresultat_xml(NEWLINE_VALUES_XML, aktivitets_id=90)
         assert rows[0].overskrift == "NewlineTest"
 
-    def test_value_not_trimmed(self):
-        """Element values are NOT trimReplaced in C# (stored raw)."""
         rows, _ = parse_aktivitetsresultat_xml(NEWLINE_VALUES_XML, aktivitets_id=90)
         assert "Linje1" in rows[0].element_vaerdi
         assert "Linje2" in rows[0].element_vaerdi
@@ -568,23 +545,20 @@ class TestXmlParsertrimReplace:
 
 
 class TestXmlParserMixedStructure:
-    def test_mixed_count(self):
+    def test_mixed_structure(self):
         rows, _ = parse_aktivitetsresultat_xml(MIXED_KLYNGE_AND_ELEMENT_XML, aktivitets_id=100)
         assert len(rows) == 3
 
-    def test_top_level_element_no_klynge(self):
         rows, _ = parse_aktivitetsresultat_xml(MIXED_KLYNGE_AND_ELEMENT_XML, aktivitets_id=100)
         top = rows[0]
         assert top.element_navn == "TopElement"
         assert top.klynge_id is None
 
-    def test_grouped_element_has_klynge(self):
         rows, _ = parse_aktivitetsresultat_xml(MIXED_KLYNGE_AND_ELEMENT_XML, aktivitets_id=100)
         grouped = rows[1]
         assert grouped.element_navn == "GruppeElement"
         assert grouped.klynge_id == 1
 
-    def test_bottom_element_after_klynge(self):
         rows, _ = parse_aktivitetsresultat_xml(MIXED_KLYNGE_AND_ELEMENT_XML, aktivitets_id=100)
         bottom = rows[2]
         assert bottom.element_navn == "BundElement"
@@ -597,15 +571,13 @@ class TestXmlParserMixedStructure:
 
 
 class TestXmlParserWhitespace:
-    def test_trimmed_navn(self):
+    def test_whitespace_is_trimmed(self):
         rows, _ = parse_aktivitetsresultat_xml(WHITESPACE_XML, aktivitets_id=110)
         assert rows[0].element_navn == "SpacedNavn"
 
-    def test_trimmed_ledetekst(self):
         rows, _ = parse_aktivitetsresultat_xml(WHITESPACE_XML, aktivitets_id=110)
         assert rows[0].element_ledetekst == "Spaced Label"
 
-    def test_trimmed_overskrift(self):
         rows, _ = parse_aktivitetsresultat_xml(WHITESPACE_XML, aktivitets_id=110)
         assert rows[0].overskrift == "Mellemrum"
 
@@ -616,22 +588,19 @@ class TestXmlParserWhitespace:
 
 
 class TestTrimXml:
-    def test_clean_xml_unchanged(self):
+    def test_trim_xml(self):
         xml = "<Afdelingsydelsesresultat><Element/></Afdelingsydelsesresultat>"
         assert _trim_xml(xml) == xml
 
-    def test_trailing_whitespace_trimmed(self):
         xml = "<Afdelingsydelsesresultat><Element/></Afdelingsydelsesresultat>   \n\t  "
         result = _trim_xml(xml)
         assert result.endswith("</Afdelingsydelsesresultat>")
         assert "\n" not in result.split("</Afdelingsydelsesresultat>")[-1]
 
-    def test_trailing_garbage_trimmed(self):
         xml = "<Afdelingsydelsesresultat><Element/></Afdelingsydelsesresultat>GARBAGE DATA"
         result = _trim_xml(xml)
         assert result == "<Afdelingsydelsesresultat><Element/></Afdelingsydelsesresultat>"
 
-    def test_no_end_tag_returns_original(self):
         xml = "<SomeOtherRoot/>"
         assert _trim_xml(xml) == xml
 
@@ -666,45 +635,22 @@ class TestTrimXml:
 
 
 class TestSplitAktivitettypeKode:
-    def test_none_returns_8_nones(self):
-        result = split_aktivitettype_kode(None)
-        assert result == [None] * 8
-
-    def test_empty_string_returns_8_nones(self):
-        result = split_aktivitettype_kode("")
-        assert result == [None] * 8
-
-    def test_single_level(self):
-        result = split_aktivitettype_kode("ZZ3170")
-        assert result[0] == "ZZ3170"
-        assert all(v is None for v in result[1:])
-
-    def test_three_levels(self):
-        result = split_aktivitettype_kode("DI10.1.2")
-        assert result[0] == "DI10"
-        assert result[1] == "1"
-        assert result[2] == "2"
-        assert all(v is None for v in result[3:])
-
-    def test_eight_levels(self):
-        result = split_aktivitettype_kode("A.B.C.D.E.F.G.H")
-        assert result == ["A", "B", "C", "D", "E", "F", "G", "H"]
-
-    def test_more_than_eight_levels_truncated(self):
-        result = split_aktivitettype_kode("1.2.3.4.5.6.7.8.9.10")
-        assert len(result) == 8
-        assert result[7] == "8"
-
-    def test_sfi_code(self):
-        result = split_aktivitettype_kode("SFI.2.1")
-        assert result[0] == "SFI"
-        assert result[1] == "2"
-        assert result[2] == "1"
-
-    def test_integer_input(self):
-        result = split_aktivitettype_kode(12345)
-        assert result[0] == "12345"
-        assert all(v is None for v in result[1:])
+    @pytest.mark.parametrize(
+        ("kode", "expected_levels"),
+        [
+            (None, []),
+            ("", []),
+            ("ZZ3170", ["ZZ3170"]),
+            ("DI10.1.2", ["DI10", "1", "2"]),
+            ("A.B.C.D.E.F.G.H", ["A", "B", "C", "D", "E", "F", "G", "H"]),
+            ("1.2.3.4.5.6.7.8.9.10", ["1", "2", "3", "4", "5", "6", "7", "8"]),
+            (12345, ["12345"]),
+        ],
+    )
+    def test_split_pads_to_eight_levels(self, kode, expected_levels):
+        assert split_aktivitettype_kode(kode) == expected_levels + [None] * (
+            8 - len(expected_levels)
+        )
 
 
 # =============================================================================
@@ -799,7 +745,7 @@ KLYNGE_SELEKTION_WITH_SELEKTION_WRAPPER_XML = """<Afdelingsydelsesresultat>
 class TestXmlParserSekvensWrapper:
     """Production IFDB XML wraps content in <Sekvens>; parser must recurse into it."""
 
-    def test_element_inside_sekvens_wrapper_is_found(self):
+    def test_element_inside_sekvens_wrapper_is_found_with_klynge_context(self):
         rows, _ = parse_aktivitetsresultat_xml(
             KLYNGE_SEKVENS_WITH_SEKVENS_WRAPPER_XML, aktivitets_id=200
         )
@@ -808,7 +754,6 @@ class TestXmlParserSekvensWrapper:
         assert element_rows[0].element_navn == "SO16ErnaerAppetit"
         assert element_rows[0].element_vaerdi == "Spiser dårligt, har kvalme."
 
-    def test_element_inside_sekvens_keeps_klynge_context(self):
         rows, _ = parse_aktivitetsresultat_xml(
             KLYNGE_SEKVENS_WITH_SEKVENS_WRAPPER_XML, aktivitets_id=200
         )
@@ -832,7 +777,7 @@ class TestXmlParserSekvensWrapper:
 class TestXmlParserSelektionWrapper:
     """<Selektion> container wraps a <Klynge> in some IFDB models."""
 
-    def test_klynge_inside_selektion_wrapper_emits_selektion_row(self):
+    def test_selektion_wrapper(self):
         rows, _ = parse_aktivitetsresultat_xml(
             KLYNGE_SELEKTION_WITH_SELEKTION_WRAPPER_XML, aktivitets_id=202
         )
@@ -840,7 +785,6 @@ class TestXmlParserSelektionWrapper:
         assert len(selektion_rows) == 1
         assert selektion_rows[0].klynge_navn == "VandlTrang"
 
-    def test_element_inside_selektion_wrapper_is_found(self):
         rows, _ = parse_aktivitetsresultat_xml(
             KLYNGE_SELEKTION_WITH_SELEKTION_WRAPPER_XML, aktivitets_id=202
         )

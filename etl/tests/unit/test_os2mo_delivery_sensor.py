@@ -23,14 +23,12 @@ def _context(run_id="run-1"):
     return context
 
 
-def test_a_deployment_without_os2mo_skips(monkeypatch):
-    monkeypatch.setenv("OS2MO_ENABLED", "false")
-    result = evaluate(_context(), delivery_job_name="os2mo_codesystem_export_job")
-    assert isinstance(result, dg.SkipReason)
-
-
-def test_an_unset_flag_also_skips(monkeypatch):
-    monkeypatch.delenv("OS2MO_ENABLED", raising=False)
+@pytest.mark.parametrize("flag", ["false", None], ids=["disabled", "unset"])
+def test_a_deployment_without_os2mo_skips(monkeypatch, flag):
+    if flag is None:
+        monkeypatch.delenv("OS2MO_ENABLED", raising=False)
+    else:
+        monkeypatch.setenv("OS2MO_ENABLED", flag)
     result = evaluate(_context(), delivery_job_name="os2mo_codesystem_export_job")
     assert isinstance(result, dg.SkipReason)
 

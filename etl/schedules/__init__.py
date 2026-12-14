@@ -14,6 +14,7 @@ Structure:
 - sql_schedules.py: SQL ETL schedules (erp, organization)
 - ifdb_dfm_schedules.py: the nightly IFDB -> FHIR pipeline schedule
 - ifdb_fhir_fuldload_schedules.py: det daglige skema for historikkens fuldindlæsning
+- ifdb_xml_history_schedules.py: nightly IFDB XML history unpack (stopped by default)
 """
 
 from schedules.erp_daily_dfm_schedules import erp_daily_dfm_schedule
@@ -30,6 +31,7 @@ from schedules.haiba_schedules import haiba_ingest_daily_schedule
 from schedules.lpr3_schedules import lpr3_freshness_daily_schedule, lpr3_ingest_daily_schedule
 from schedules.ifdb_dfm_schedules import ifdb_dfm_daily_schedule
 from schedules.ifdb_fhir_fuldload_schedules import ifdb_fhir_fuldload_schedule
+from schedules.ifdb_xml_history_schedules import ifdb_xml_history_schedule
 from schedules.linked_server_schedules import linked_server_daily_schedule
 from schedules.security_schedules import security_daily_schedule
 from schedules.practitioner_schedules import practitioner_daily_schedule
@@ -47,6 +49,7 @@ all_schedules = [
     ifdb_dfm_daily_schedule,
     cpr_ingest_daily_schedule,
     ifdb_fhir_fuldload_schedule,
+    ifdb_xml_history_schedule,
     haiba_ingest_daily_schedule,
     lpr3_ingest_daily_schedule,
     lpr3_freshness_daily_schedule,

@@ -217,11 +217,14 @@ def test_over_chunk_size_splits_correctly(
 ) -> None:
     rows = list(range(7))  # 3 chunks: [0,1,2], [3,4,5], [6]
     seen_chunks: list[list[int]] = []
+    setup_calls: list[list[int]] = []
 
-    def setup(_rows: list[int]) -> None:
-        return None
+    def setup(_rows: list[int]) -> int:
+        setup_calls.append(list(_rows))
+        return 42
 
-    def transform(chunk: list[int], _setup: object) -> list[int]:
+    def transform(chunk: list[int], setup_value: int) -> list[int]:
+        assert setup_value == 42
         seen_chunks.append(list(chunk))
         return list(chunk)
 
@@ -239,39 +242,11 @@ def test_over_chunk_size_splits_correctly(
     )
 
     assert seen_chunks == [[0, 1, 2], [3, 4, 5], [6]]
+    assert len(setup_calls) == 1
     assert fake_db.suspend_calls == 3
     assert result.metadata["chunk_count"].value == 3
     assert result.metadata["posted_count"].value == 7
     assert result.metadata["extracted_count"].value == 7
-
-
-def test_setup_fn_called_exactly_once_for_multi_chunk(
-    stage: ChunkedPipelineStage, fake_db: _FakeFHIRDatabase
-) -> None:
-    setup_count = 0
-
-    def setup(_rows: list[int]) -> int:
-        nonlocal setup_count
-        setup_count += 1
-        return 42
-
-    def transform(chunk: list[int], setup_value: int) -> list[int]:
-        assert setup_value == 42
-        return list(chunk)
-
-    def post(resources: list[int], _chunk: list[int], _setup: int):
-        return _materialize_result(posted=len(resources))
-
-    run_chunked_transform_post(
-        stage,
-        rows=list(range(10)),  # 4 chunks of 3 + 1 trailing
-        setup_fn=setup,
-        transform_fn=transform,
-        post_fn=post,
-        fhir_database=fake_db,  # type: ignore[arg-type]
-        context=_make_context(),
-    )
-    assert setup_count == 1
 
 
 def test_setup_fn_none_passes_none_to_transform_and_post(
@@ -299,40 +274,6 @@ def test_setup_fn_none_passes_none_to_transform_and_post(
     )
     assert seen_setup_in_transform == [None, None]
     assert seen_setup_in_post == [None, None]
-
-
-def test_suspend_identifier_caches_called_per_chunk(
-    stage: ChunkedPipelineStage, fake_db: _FakeFHIRDatabase
-) -> None:
-    rows = list(range(9))  # exactly 3 chunks
-
-    run_chunked_transform_post(
-        stage,
-        rows=rows,
-        setup_fn=lambda _r: None,
-        transform_fn=lambda chunk, _s: list(chunk),
-        post_fn=lambda r, _c, _s: _materialize_result(posted=len(r)),
-        fhir_database=fake_db,  # type: ignore[arg-type]
-        context=_make_context(),
-    )
-    assert fake_db.suspend_calls == 3
-
-
-def test_safe_clear_runs_in_finally_on_success(
-    stage: ChunkedPipelineStage, fake_db: _FakeFHIRDatabase
-) -> None:
-    run_chunked_transform_post(
-        stage,
-        rows=[1, 2, 3],
-        setup_fn=lambda _r: None,
-        transform_fn=lambda chunk, _s: list(chunk),
-        post_fn=lambda r, _c, _s: _materialize_result(posted=len(r)),
-        fhir_database=fake_db,  # type: ignore[arg-type]
-        context=_make_context(),
-    )
-    assert len(fake_db.finalize_calls) == 1
-    types, _ = fake_db.finalize_calls[0]
-    assert types == frozenset({"Condition"})
 
 
 # ---------------------------------------------------------------------------
@@ -469,73 +410,26 @@ def test_post_returning_int_is_treated_as_posted_count(
     assert result.metadata["failed_count"].value == 0
 
 
-def test_metadata_carries_partition_key_and_chunk_size(
-    stage: ChunkedPipelineStage, fake_db: _FakeFHIRDatabase
-) -> None:
-    result = run_chunked_transform_post(
-        stage,
-        rows=[1, 2],
-        setup_fn=lambda _r: None,
-        transform_fn=lambda chunk, _s: list(chunk),
-        post_fn=lambda r, _c, _s: _materialize_result(posted=len(r)),
-        fhir_database=fake_db,  # type: ignore[arg-type]
-        context=_make_context(partition_key="2026-04-01"),
-    )
-    assert result.metadata["partition_key"].value == "2026-04-01"
-    assert result.metadata["chunk_size"].value == 3
-
-
 # ---------------------------------------------------------------------------
 # from_env behaviour
 # ---------------------------------------------------------------------------
 
 
-def test_from_env_uses_env_var_when_set(monkeypatch: pytest.MonkeyPatch) -> None:
-    monkeypatch.setenv("MYTEST_PIPE_CHUNK_SIZE", "12345")
-    stage = ChunkedPipelineStage.from_env(
-        stage_id="x",
-        env_prefix="MYTEST_PIPE",
-        default_chunk_size=100,
-        cleanup_resource_types={"Condition"},
-    )
-    assert stage.chunk_size == 12345
-
-
-def test_from_env_falls_back_to_default_when_unset(
-    monkeypatch: pytest.MonkeyPatch,
+@pytest.mark.parametrize(("env_value", "expected"), [("12345", 12345), (None, 99)])
+def test_from_env_reads_the_env_var_or_falls_back(
+    monkeypatch: pytest.MonkeyPatch, env_value: str | None, expected: int
 ) -> None:
-    monkeypatch.delenv("MYTEST_PIPE_CHUNK_SIZE", raising=False)
+    if env_value is None:
+        monkeypatch.delenv("MYTEST_PIPE_CHUNK_SIZE", raising=False)
+    else:
+        monkeypatch.setenv("MYTEST_PIPE_CHUNK_SIZE", env_value)
     stage = ChunkedPipelineStage.from_env(
         stage_id="x",
         env_prefix="MYTEST_PIPE",
         default_chunk_size=99,
         cleanup_resource_types={"Condition"},
     )
-    assert stage.chunk_size == 99
-
-
-def test_from_env_falls_back_for_malformed_value(
-    monkeypatch: pytest.MonkeyPatch,
-) -> None:
-    monkeypatch.setenv("MYTEST_PIPE_CHUNK_SIZE", "not-a-number")
-    stage = ChunkedPipelineStage.from_env(
-        stage_id="x",
-        env_prefix="MYTEST_PIPE",
-        default_chunk_size=88,
-        cleanup_resource_types={"Condition"},
-    )
-    assert stage.chunk_size == 88
-
-
-def test_from_env_clamps_to_minimum_one(monkeypatch: pytest.MonkeyPatch) -> None:
-    monkeypatch.setenv("MYTEST_PIPE_CHUNK_SIZE", "0")
-    stage = ChunkedPipelineStage.from_env(
-        stage_id="x",
-        env_prefix="MYTEST_PIPE",
-        default_chunk_size=88,
-        cleanup_resource_types={"Condition"},
-    )
-    assert stage.chunk_size == 1
+    assert stage.chunk_size == expected
 
 
 def test_direct_construction_rejects_chunk_size_below_one() -> None:

@@ -29,9 +29,10 @@ are read through the DPA_DRG-secured views, which are owned by the separate
 security-views repo; the code dims and group bridges are CPR-free and exposed
 here as plain pass-through views (views/drg).
 
-Dependency shape: every sync waits for the DSA asset that fills its table, and
-for the syncs of the tables its FKs point at (RI ordering on DSO). The code
-dims sync first (the group bridges reference them), then the bridges,
+Dependency shape: every sync waits for the DSA asset that fills its table and
+for the syncs of the tables its FKs point at (RI ordering on DSO); the fact's
+sync also waits for its borger-key asset. The code dims sync first (the group
+bridges reference them), then the bridges,
 dim.DRGKontaktKlassifikation and dim.DRGKontakt, then the fact last — it
 references the klassifikation dim, dim.DRGKontakt (shared PK), both group
 bridges and the shared dim.Borger / dim.Organisation. dim.Dato is seeded on DSO
@@ -44,6 +45,7 @@ including soft-deleted ones, as the retraction audit trail.
 
 import dagster as dg
 from core.resources import MSSQLResource
+from DSA.SQL.borger_keys.config import borger_keys_deps
 from DSO.load.sync_configs import DRG_SYNC_CONFIGS
 from DSO.load.sync_utils import (
     SYNC_ENGINE_LINKED_SERVER,
@@ -73,6 +75,7 @@ def _materialize_sync_result(
         config.schema,
         config.table,
         mssql_source_staging=mssql_source_staging,
+        dso_count=result.get("dso_count"),
     )
 
     sync_engine = result.get("sync_engine", SYNC_ENGINE_LINKED_SERVER)
@@ -102,7 +105,7 @@ def _build_sync_asset(config_key: str, dim_syncs: tuple[str, ...] = ()):
         name=f"dso_sync_{config_key.lower()}",
         group_name="drg_dso_sync",
         compute_kind="mssql",
-        deps=[config_key, "dso_infra_drg", *dim_syncs],
+        deps=[config_key, "dso_infra_drg", *dim_syncs, *borger_keys_deps(config_key)],
         tags={"domain": "drg", "layer": "dso_sync", "source": "drg"},
         description=(
             f"Sync {config.schema}.{config.table} from staging to DSO "

@@ -18,12 +18,18 @@ consumed by budget, so those archives are intentionally omitted).
 Archive dedup: lookup/hierarchy archives are SCD2-versioned; each is collapsed
 to its current version per business key via
 ROW_NUMBER OVER (PARTITION BY <bk> ORDER BY [EndDateTime] DESC, [StartDateTime]
-DESC, [dw_timestamp_update] DESC) = 1. The budgetpost grain archive carries one
-row per (Kildesystem, ref_LedgerbudgetId) and is only delta-filtered.
+DESC, [dw_timestamp_update] DESC) = 1. arc.sydax_omkostningssted_hierarki is
+collapsed per max_OmkostningsstedId, its join key, and sorts a path the source
+no longer delivers (dw_is_deleted = 1) last. The budgetpost grain archive carries
+one row per (Kildesystem, ref_LedgerbudgetId) and is only delta-filtered.
 
-Delta filter: budgetpost is delta-filtered by the MIN of the downstream
-dim.BudgetEgenskaber / fct.Budget checkpoints (DfmManager). full_load mode
-ignores the filter. pre_stg is NOT a checkpoint owner.
+Delta filter: a budget post is selected when its own archive row, the
+cost-centre link of its account (arc.sydax_finanskonto_omkostningssted) or the
+hierarchy path of that link (arc.sydax_omkostningssted_hierarki) has a
+dw_timestamp_update after the MIN of the downstream dim.BudgetEgenskaber /
+fct.Budget checkpoints (DfmManager). The hierarchy archive updates a row only on
+a real change, so its timestamp marks changed paths. full_load mode ignores the
+filter. pre_stg is NOT a checkpoint owner.
 
 Grain: ref_LedgerbudgetId.
 """
@@ -80,9 +86,12 @@ def pre_stg_Budget_sydax(
         if config.mode == "full_load":
             min_checkpoint = None
 
-        bp_filter = f"AND bp.[dw_timestamp_update] > '{min_checkpoint}'" if min_checkpoint else ""
+        bp_filter = _changed_budgetpost_filter(min_checkpoint) if min_checkpoint else ""
         if min_checkpoint is not None:
-            context.log.info(f"Checkpoint filter: bp.dw_timestamp_update > {min_checkpoint}")
+            context.log.info(
+                f"Checkpoint filter: budget posts whose post, account link or hierarchy path "
+                f"changed after {min_checkpoint}"
+            )
         else:
             context.log.info("No checkpoint filter — full reconstruction from archives")
 
@@ -133,6 +142,24 @@ def pre_stg_Budget_sydax(
     )
 
 
+def _changed_budgetpost_filter(checkpoint: str) -> str:
+    """Select a budget post when it, its account's cost-centre link or that link's path changed."""
+    return f"""AND (
+                bp.[dw_timestamp_update] > '{checkpoint}'
+                OR bp.[FinanskontoId] IN (
+                    SELECT link.[FinanskontoId]
+                    FROM [arc].[sydax_finanskonto_omkostningssted] link
+                    WHERE link.[dw_timestamp_update] > '{checkpoint}'
+                    UNION
+                    SELECT link.[FinanskontoId]
+                    FROM [arc].[sydax_finanskonto_omkostningssted] link
+                    JOIN [arc].[sydax_omkostningssted_hierarki] hier
+                        ON hier.[max_OmkostningsstedId] = link.[Omkostningsstedid]
+                    WHERE hier.[dw_timestamp_update] > '{checkpoint}'
+                )
+              )"""
+
+
 def _build_reconstruction_sql(bp_filter: str) -> str:
     """Reconstruct the enriched budget set from arc.sydax_* archives.
 
@@ -180,8 +207,9 @@ def _build_reconstruction_sql(bp_filter: str) -> str:
             FROM [arc].[sydax_finanskonto_omkostningssted]
         ),
         omk_hier_dedup AS (
-            SELECT *, ROW_NUMBER() OVER (PARTITION BY [OmkostningsstedHierarkiId]
-                ORDER BY [EndDateTime] DESC, [StartDateTime] DESC, [dw_timestamp_update] DESC) AS _rn
+            SELECT *, ROW_NUMBER() OVER (PARTITION BY [max_OmkostningsstedId]
+                ORDER BY [dw_is_deleted], [EndDateTime] DESC, [StartDateTime] DESC,
+                         [dw_timestamp_update] DESC) AS _rn
             FROM [arc].[sydax_omkostningssted_hierarki]
         )
 

@@ -33,7 +33,7 @@ requires: ("fhir_database",)
 
 from __future__ import annotations
 
-from dqa.checks.fhir_server import not_deleted_pred, stage_fhir_server_ids
+from dqa.checks.fhir_server import drop_stage, not_deleted_pred, stage_fhir_server_ids
 from dqa.checks.helpers import get_conn, split_table
 from dqa.model import CheckOutcome
 from dqa.registry import register_check
@@ -47,11 +47,11 @@ def fhir_server_reconciliation(context, subject, spec, resources) -> CheckOutcom
     idc = subject.identity_column
     deleted_col = p.get("deleted_column", "dw_is_deleted")
     resource_table = p["resource_table"]
-    # Sparse projections (a row only for *some* resources, e.g. Encounter_Location
-    # exists only for encounters that have a location) should not report
+    # Sparse projections (a row only for *some* resources, e.g. WardUnit exists
+    # only for the locations that are ward units) should not report
     # "missing_in_flat" -- a server id with no flat row is expected there.
     report_missing = bool(p.get("report_missing_in_flat", True))
-    # No soft-delete column (e.g. fhir.Organization/Location) -> every row is live;
+    # deleted_column=None -> every row is live;
     # stale rows are still detected, but there is no cleanup to soft-delete them.
     nd = not_deleted_pred(deleted_col, "f") if deleted_col else "1 = 1"
 
@@ -116,11 +116,7 @@ def fhir_server_reconciliation(context, subject, spec, resources) -> CheckOutcom
             cur.execute(f"SELECT TOP 15 f.[{idc}] {stale_sql}")
             examples = [{"kind": "stale_in_flat", "key": r[0]} for r in cur.fetchall()]
 
-        # Best-effort drop; the global temp also auto-drops when conn closes.
-        try:
-            cur.execute(f"IF OBJECT_ID('tempdb..{stage}') IS NOT NULL DROP TABLE {stage}")
-        except Exception:  # noqa: BLE001
-            pass
+        drop_stage(cur, stage)
 
     meta = {
         "resource_table": resource_table,

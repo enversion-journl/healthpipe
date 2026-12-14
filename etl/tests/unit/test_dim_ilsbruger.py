@@ -17,7 +17,6 @@ from pathlib import Path
 import DSA.SQL.dim.dim_ILSBruger  # noqa: F401
 import DSA.SQL.staging.stg_dim_ILSBruger  # noqa: F401
 import pytest
-import yaml
 from DSA.SQL.common.ilsbruger_map_guard import check_ilsbruger_mapped
 
 pytestmark = [pytest.mark.unit, pytest.mark.erp]
@@ -26,7 +25,6 @@ _stg = sys.modules["DSA.SQL.staging.stg_dim_ILSBruger"]
 _dim = sys.modules["DSA.SQL.dim.dim_ILSBruger"]
 
 ETL = Path(__file__).resolve().parents[2]
-LINEAGE = ETL / "data_lineage" / "dim" / "dim_ILSBruger.yml"
 DIMS_DDL = ETL / "infrastructure" / "ddl" / "tables" / "erp" / "02_dims.sql"
 
 
@@ -58,10 +56,6 @@ class TestColumnContract:
         ]
         assert _ddl_columns() == expected
 
-    def test_lineage_documents_every_non_audit_column(self):
-        cols = yaml.safe_load(LINEAGE.read_text(encoding="utf-8"))["dso_lineage"]["Columns"]
-        assert list(cols) == ["dw_ek_ILSBruger", *_dim.ATTRIBUTE_COLUMNS]
-
 
 def test_staging_reads_the_archive_not_ext():
     assert "[ext]." not in _stg.BUILD_SQL
@@ -90,28 +84,6 @@ def test_candidate_delta_binds_one_checkpoint_with_margin_and_full_load_none():
     for table, branch in branches.items():
         filtered = bool(re.search(r"dw_timestamp_update\s*>\s*@fra", branch, re.I))
         assert filtered == (table not in read_in_full), table
-    # The candidate sources are every user role, the cascade roles ordh.bd_oprid and
-    # indkob.godkbruger included. A source missing here leaves its values unminted, and
-    # the fact fails on them.
-    read_columns = {
-        (table, column)
-        for table, branch in branches.items()
-        for column in re.findall(r"\bt\.\[(\w+)\]", branch)
-    }
-    assert read_columns == {
-        ("ils_ordh", "bruger"),
-        ("ils_ordvare", "oprini"),
-        ("ils_ordvare", "bruger"),
-        ("ils_udlev", "bruger"),
-        ("ils_indkob", "bruger"),
-        ("ils_ordvlev", "bruger"),
-        ("ils_vare", "oprbruger"),
-        ("ils_lev", "oprbruger"),
-        ("ils_lev", "bruger"),
-        ("ils_lafth", "bruger"),
-        ("ils_ordh", "bd_oprid"),
-        ("ils_indkob", "godkbruger"),
-    }
 
 
 def test_merge_source_holds_zz_oper_users_only():

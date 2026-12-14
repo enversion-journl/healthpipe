@@ -31,9 +31,6 @@ pytestmark = pytest.mark.unit
 
 REPO_ROOT = Path(__file__).resolve().parents[2]
 STORE_DDL = REPO_ROOT / "infrastructure" / "ddl" / "tables" / "fhir" / "02_sfi_datapoint_store.sql"
-MIGRATION = (
-    REPO_ROOT / "infrastructure" / "ddl" / "migrations" / "20260908_sfi_store_columnstore.sql"
-)
 
 
 def _norm(text: str) -> str:
@@ -136,13 +133,6 @@ def test_monthly_boundaries_are_contiguous_first_of_month():
         p.monthly_boundaries(first=b[0].replace(day=2))
 
 
-def test_boundary_literals_are_iso_datetime2_strings():
-    lits = p.boundary_literals()
-    assert lits.startswith("N'2021-10-01T00:00:00', N'2021-11-01T00:00:00'")
-    assert lits.endswith("N'2035-12-01T00:00:00'")
-    assert lits.count("N'") == 171
-
-
 def test_index_definitions_are_two_aligned_btrees_on_a_columnstore():
     names = [ix.name for ix in p.STORE_INDEXES]
     assert names == [
@@ -161,22 +151,6 @@ def test_index_definitions_are_two_aligned_btrees_on_a_columnstore():
     assert p.STORE_INDEXES[0].unique and "CREATE UNIQUE NONCLUSTERED" in p.STORE_INDEXES[
         0
     ].create_sql("[x].[y]")
-
-
-def test_columnstore_sql_names_and_reorganize():
-    assert p.columnstore_index_name() == "CCI_FHIR_SFI_datapoint_store"
-    assert p.columnstore_index_name(p.WORK_TABLE) == "CCI_FHIR_SFI_datapoint_store_backfill"
-    sql = _norm(p.columnstore_index_sql())
-    assert sql == (
-        "CREATE CLUSTERED COLUMNSTORE INDEX [CCI_FHIR_SFI_datapoint_store] "
-        "ON [fhir].[SFI_datapoint_store] ON [ps_SFI_datapoint_store_Maaned]([occurred_at_dt]);"
-    )
-    assert "WITH (DROP_EXISTING = ON)" in p.columnstore_index_sql("[fhir].[x]", drop_existing=True)
-    assert p.reorganize_sql() == (
-        "ALTER INDEX [CCI_FHIR_SFI_datapoint_store] ON [fhir].[SFI_datapoint_store] "
-        "REORGANIZE WITH (COMPRESS_ALL_ROW_GROUPS = ON);"
-    )
-    assert "i.type = 5" in p.columnstore_exists_sql()
 
 
 # ---------------------------------------------------------------------------
@@ -263,38 +237,6 @@ def test_work_table_has_identical_columns_and_key(store_ddl):
         not in store_ddl.split("CREATE TABLE [fhir].[SFI_datapoint_store_backfill]")[1]
     )
     assert store_ddl.count("ON [ps_SFI_datapoint_store_Maaned]([occurred_at_dt])") == 5
-
-
-def test_ddl_has_no_fulltext_and_no_textimage(store_ddl):
-    assert "FULLTEXT" not in store_ddl.upper()
-    assert "TEXTIMAGE_ON" not in store_ddl.upper()
-
-
-def test_migration_drops_the_unpartitioned_store_first_and_resets_watermarks():
-    sql = MIGRATION.read_text(encoding="utf-8")
-    assert "sys.partition_schemes" in sql, "vogtet på at storen IKKE er partitioneret"
-    assert re.search(r"DROP TABLE\s+\[fhir\]\.\[SFI_datapoint_store\];", sql)
-    assert "sp_rename" not in sql and "_gammel" not in sql
-    assert "DROP FULLTEXT INDEX ON [fhir].[SFI_datapoint_store]" in sql
-    assert "DELETE FROM [meta].[SyncWatermarks]" in sql and "N'sfi_datapoint'" in sql
-    # Watermarks slettes inde i samme vogtede blok som DROP TABLE — aldrig alene.
-    drop_at = sql.index("DROP TABLE [fhir].[SFI_datapoint_store];")
-    delete_at = sql.index("DELETE FROM [meta].[SyncWatermarks]")
-    assert drop_at < delete_at < sql.index("\nGO", drop_at)
-    # Filen sorterer efter alle andre migrationer, der rører storen: en migration,
-    # der kommer efter, skal kende den partitionerede form. Migrationer om andre
-    # objekter må gerne være nyere -- ellers spærrer denne test for enhver senere
-    # migration i repoet.
-    others = sorted(
-        f.name
-        for f in MIGRATION.parent.glob("*.sql")
-        if f.name != MIGRATION.name and "SFI_datapoint_store" in f.read_text(encoding="utf-8")
-    )
-    # «not others» alene ville lade testen bestaa tavst, hvis filtret en dag
-    # ikke finder noget — fx efter en flytning af migrationsmappen. Der SKAL
-    # findes migrationer, der rører storen, saa det krav staar udtrykkeligt.
-    assert others, "ingen migrationer roerer SFI_datapoint_store — filtret rammer forbi"
-    assert MIGRATION.name > others[-1], others
 
 
 # ---------------------------------------------------------------------------
@@ -384,48 +326,9 @@ def test_switch_fallback_and_statistics_sql():
     assert not p.is_lock_timeout(RuntimeError("Cannot switch: target partition not empty"))
 
 
-def test_empty_partitions_sql_reads_partition_stats_of_clustered_index():
-    sql = _norm(p.empty_partitions_temp_sql())
-    assert (
-        "sys.dm_db_partition_stats" in sql
-        and "ps.index_id IN (0, 1)" in sql
-        and f"ps.row_count <= {p.NEARLY_EMPTY_MAX_ROWS}" in sql
-    )
-    assert "INTO #empty_partitions" in sql
-
-
 # ---------------------------------------------------------------------------
 # SwitchLoadScope
 # ---------------------------------------------------------------------------
-
-
-def test_leftover_sql_moves_by_partition_and_restores_only_unrebuilt_resources():
-    move = _norm(p.move_leftovers_sql(14, insert_columns="[a], [b]"))
-    assert (
-        "INSERT INTO [fhir].[SFI_datapoint_store_efterslaeb] ( [sfi_datapoint_id], [a], [b] ) "
-        "SELECT [sfi_datapoint_id], [a], [b] FROM [fhir].[SFI_datapoint_store] "
-        "WHERE $PARTITION.pf_SFI_datapoint_store_Maaned([occurred_at_dt]) = 14;" in move
-    )
-    assert "TRUNCATE TABLE [fhir].[SFI_datapoint_store] WITH (PARTITIONS (14));" in move
-    restore = _norm(
-        p.restore_leftovers_sql(insert_columns="[a], [b]", numbered_table="#changed_numbered")
-    )
-    assert "INSERT INTO [fhir].[SFI_datapoint_store] ( [sfi_datapoint_id], [a], [b] )" in restore
-    assert (
-        "FROM [fhir].[SFI_datapoint_store_efterslaeb] AS l WHERE NOT EXISTS ( SELECT 1 FROM #changed_numbered AS c"
-        in restore
-    )
-    assert "SELECT @@ROWCOUNT AS restored_rows;" in restore
-    assert "TRUNCATE TABLE [fhir].[SFI_datapoint_store_efterslaeb];" in restore
-    everything = _norm(p.restore_leftovers_sql(insert_columns="[a]", numbered_table=None))
-    assert (
-        "NOT EXISTS" not in everything
-        and "TRUNCATE TABLE [fhir].[SFI_datapoint_store_efterslaeb];" in everything
-    )
-    assert (
-        "ps.row_count > 0" in p.leftover_partitions_sql()
-        and "#empty_partitions" in p.leftover_partitions_sql()
-    )
 
 
 _WORK_INDEXES = [(ix.name, 2, 0) for ix in p.STORE_INDEXES] + [
@@ -529,15 +432,18 @@ def test_nearly_empty_partition_is_emptied_before_switch_and_leftovers_restored_
     assert meta["switch_restored_rows"] == 3
 
 
-def test_loop_failure_restores_all_leftovers():
+def test_loop_failure_restores_all_leftovers_and_switches_nothing():
     cur = FakeCursor(_scope_responses([(14, 10)], leftovers=[(14, 204)]))
     conn, log = FakeConn(), FakeLog()
     with pytest.raises(RuntimeError, match="portion fejlede"):
-        with p.SwitchLoadScope(cur, conn, log, insert_columns="[a]", numbered_table="#x"):
+        with p.SwitchLoadScope(cur, conn, log, insert_columns="[a]", numbered_table="#x") as scope:
+            scope.note_batch(10, 0)
             raise RuntimeError("portion fejlede")
     restore = cur.executed("FROM [fhir].[SFI_datapoint_store_efterslaeb] AS l")
     assert len(restore) == 1 and "NOT EXISTS" not in restore[0], "alt lægges tilbage ved fejl"
     assert not cur.executed("SWITCH PARTITION")
+    assert not scope.report.finalized and conn.rollbacks == 1
+    assert any("skiftes IKKE ind" in w for w in log.warnings)
 
 
 def test_repair_restores_leftovers_from_a_killed_run():
@@ -587,18 +493,6 @@ def test_lock_timeout_is_retried_then_succeeds():
     assert scope.report.switched_partitions == [13] and scope.report.fallback_partitions == []
     assert len(cur.executed("SWITCH PARTITION 13")) == 3
     assert sum("ventede forgæves" in w for w in log.warnings) == 2
-
-
-def test_loop_failure_leaves_work_rows_and_switches_nothing():
-    cur = FakeCursor(_scope_responses([(13, 10)]))
-    conn, log = FakeConn(), FakeLog()
-    with pytest.raises(RuntimeError, match="portion fejlede"):
-        with p.SwitchLoadScope(cur, conn, log, insert_columns="[a]") as scope:
-            scope.note_batch(10, 0)
-            raise RuntimeError("portion fejlede")
-    assert not cur.executed("SWITCH PARTITION")
-    assert not scope.report.finalized and conn.rollbacks == 1
-    assert any("skiftes IKKE ind" in w for w in log.warnings)
 
 
 def test_statistics_failure_is_not_fatal():

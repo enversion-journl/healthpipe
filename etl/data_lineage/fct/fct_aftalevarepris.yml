@@ -8,39 +8,39 @@ dso_lineage:
   Type: fact
   TableName: fct.AftaleVarePris
   Domain: [ERP]
-  Description: "Prisversioner (+ syntetiske daekningsraekker for prisloese aftalelinjer) pr. aftalelinje fra ILS — kildeleveret historik. Bridge for mange-mange relationen dim.Leverandoervare <-> dim.Aftale. De fire forpakningsvariant-slots ligger som kolonner — laftdstam.lvnrN hoerer positionsvist sammen med laftdpris.prisN/pakstrN; laftds egne lvnr-/pris-kolonner er legacy og indgaar ikke (se docs/contracts/beslutningslog_vareaftaler.md). Backbone er ils.dbo.laftd LEFT JOIN ils.dbo.laftdpris paa linjenoeglerne, saa aftalelinjer uden prisversioner ogsaa faar en raekke (har_prisversion = 0)."
+  Description: "Prisversioner pr. aftalelinje fra ILS, inklusive dækningsrækker for aftalelinjer uden pris. Bridge for mange-til-mange-relationen mellem dim.Leverandoervare og dim.Aftale. De fire pakningsvarianter ligger som kolonner: leverandørens varenummer hører positionsvist sammen med pris og pakkestørrelse. Aftalelinjer uden prisversioner får også en række (har_prisversion = 0)."
   Grain: "Én række pr. prisversion-ELLER-syntetisk-linje pr. aftalelinje (bk_prrowid)"
 
   SourceSystems:
     - ils: [dbo.laftdpris, dbo.laftd, dbo.lafth, dbo.laftdstam, dbo.lev, dbo.vare]
 
   Columns:
-    dw_sk_AftaleVarePris: { Type: PK, DataType: BIGINT, Expr: "IDENTITY — én pr. prisversionsraekke" }
-    dw_ek_AftaleVarePris: { DataType: INT, FK-None: true, Expr: "Entitetsnoegle fra map.AftaleVarePris — stabil pr. aftalelinje (aftale x vare) paa tvaers af prisversioner" }
-    dw_ek_Aftale:         { Type: FK, DataType: INT, FK-Target: dim.Aftale, Source: [ils.dbo.laftd.lnr, ils.dbo.laftd.aftale] }
-    dw_ek_Leverandoervare_1: { Type: FK, DataType: INT, FK-Target: dim.Leverandoervare, Source: [ils.dbo.lev.se_nr, ils.dbo.laftdstam.lvnr##1], Description: "Slot 1's lvnr-entitet (positionsvist sammenhoerende med pris1/pakkestoerrelse1); -1 naar lvnr/CVR mangler i kilden" }
-    dw_ek_Leverandoervare_2: { Type: FK, DataType: INT, FK-Target: dim.Leverandoervare, Source: [ils.dbo.lev.se_nr, ils.dbo.laftdstam.lvnr##2], Description: "Slot 2's lvnr-entitet; -1 naar slottet er tomt" }
-    dw_ek_Leverandoervare_3: { Type: FK, DataType: INT, FK-Target: dim.Leverandoervare, Source: [ils.dbo.lev.se_nr, ils.dbo.laftdstam.lvnr##3], Description: "Slot 3's lvnr-entitet; -1 naar slottet er tomt" }
-    dw_ek_Leverandoervare_4: { Type: FK, DataType: INT, FK-Target: dim.Leverandoervare, Source: [ils.dbo.lev.se_nr, ils.dbo.laftdstam.lvnr##4], Description: "Slot 4's lvnr-entitet; -1 naar slottet er tomt" }
-    dw_ek_ILSVare:        { Type: FK, DataType: INT, FK-Target: dim.ILSVare, Source: [ils.dbo.laftd.vnr] }
-    dw_ek_ILSLeverandoer: { Type: FK, DataType: INT, Source: [ils.dbo.laftd.lnr], Description: "Aftalelinjens leverandoer (ILS-leverandoernummer). CVR-niveauet naas via dim.ILSLeverandoer.dw_ek_Kreditor." }
-    clean_code_AftaleVarePris: { DataType: NVARCHAR(500), Expr: "AFTALE_{lnr}_{aftalenr}_VARE_{vnr}" }
-    bk_prrowid:           { DataType: NVARCHAR(100), Source: [ils.dbo.laftdpris.prrowid, ils.dbo.laftd.prrowid], Description: "Kildepraefikseret raekke-id. 'LAFTDPRIS_<prrowid>' for rigtige prisversioner, 'LAFTD_<prrowid>' for syntetiske daekningsraekker (prisloese linjer)" }
-    bk_leverandoernummer: { DataType: NVARCHAR(100), Source: [ils.dbo.laftd.lnr] }
-    bk_aftale_nummer:      { DataType: NVARCHAR(100), Source: [ils.dbo.laftd.aftale] }
-    bk_ils_varenummer:     { DataType: NVARCHAR(100), Source: [ils.dbo.laftd.vnr] }
-    pris1:                { DataType: DECIMAL(18,4), Source: [ils.dbo.laftdpris.pris1] }
-    pris2:                { DataType: DECIMAL(18,4), Source: [ils.dbo.laftdpris.pris2] }
-    pris3:                { DataType: DECIMAL(18,4), Source: [ils.dbo.laftdpris.pris3] }
-    pris4:                { DataType: DECIMAL(18,4), Source: [ils.dbo.laftdpris.pris4] }
-    pakkestoerrelse1:     { DataType: DECIMAL(18,4), Source: [ils.dbo.laftdpris.pakstr1] }
-    pakkestoerrelse2:     { DataType: DECIMAL(18,4), Source: [ils.dbo.laftdpris.pakstr2] }
-    pakkestoerrelse3:     { DataType: DECIMAL(18,4), Source: [ils.dbo.laftdpris.pakstr3] }
-    pakkestoerrelse4:     { DataType: DECIMAL(18,4), Source: [ils.dbo.laftdpris.pakstr4] }
-    momskode:             { DataType: NVARCHAR(50), Source: [ils.dbo.vare.momskd] }
-    har_prisversion:      { DataType: BIT, Expr: "1 = rigtig prisversion (laftdpris-raekke findes), 0 = syntetisk daekningsraekke for en prisloes aftalelinje (kun laftd, ingen laftdpris)" }
-    dw_valid_from:         { DataType: DATETIME2(0), Source: [ils.dbo.laftdpris.start_, ils.dbo.laftdpris.startklk, ils.dbo.laftd.start_], Expr: "DATEADD(SECOND, startklk, start_) — kildeleveret gyldighed; syntetisk raekke: COALESCE(laftd.start_, '1900-01-01')" }
-    dw_valid_to:           { DataType: DATETIME2(0), Source: [ils.dbo.laftdpris.start_, ils.dbo.laftdpris.startklk, ils.dbo.laftdpris.slut], Expr: "LEAD(dw_valid_from) pr. aftalelinje — kaedet, lukket-aabent; kildens slut kun som fallback paa sidste version; syntetisk raekke: aabent ('9999-12-31')" }
-    dw_is_current:            { DataType: BIT, Expr: "1 for nyeste ikrafttraadte prisversion pr. aftalelinje (start_ <= i dag; ROW_NUMBER ordnet paa det kaedede dw_valid_from-udtryk DATEADD(SECOND, startklk, start_) DESC, prrowid DESC — samme ordning som LEAD-kaeden, saa de to aldrig kan modsige hinanden); syntetisk raekke er altid 1" }
-    source_aktiv:          { DataType: BIT, Source: [ils.dbo.laftdpris.aktiv] }
-    dw_is_deleted:         { DataType: BIT, Expr: "Blød sletning (1 = slettet)" }
+    dw_sk_AftaleVarePris: { Type: PK, DataType: BIGINT, Expr: "IDENTITY — én pr. prisversionsraekke", Description: "Nøgle til prisversionen; hver prisversion på en aftalelinje har sin egen nøgle." }
+    dw_ek_AftaleVarePris: { DataType: INT, FK-None: true, Expr: "Entitetsnoegle fra map.AftaleVarePris — stabil pr. aftalelinje (aftale x vare) paa tvaers af prisversioner", Description: "Nøgle til aftalelinjen (aftale og vare); er den samme på alle prisversioner af linjen." }
+    dw_ek_Aftale:         { Type: FK, DataType: INT, FK-Target: dim.Aftale, Source: [ils.dbo.laftd.lnr, ils.dbo.laftd.aftale], Description: "Nøgle til aftalen." }
+    dw_ek_Leverandoervare_1: { Type: FK, DataType: INT, FK-Target: dim.Leverandoervare, Source: [ils.dbo.lev.se_nr, ils.dbo.laftdstam.lvnr##1], Description: "Slot 1's lvnr-entitet (positionsvist sammenhørende med pris1/pakkestoerrelse1); -1 når lvnr/CVR mangler i kilden" }
+    dw_ek_Leverandoervare_2: { Type: FK, DataType: INT, FK-Target: dim.Leverandoervare, Source: [ils.dbo.lev.se_nr, ils.dbo.laftdstam.lvnr##2], Description: "Slot 2's lvnr-entitet; -1 når slottet er tomt" }
+    dw_ek_Leverandoervare_3: { Type: FK, DataType: INT, FK-Target: dim.Leverandoervare, Source: [ils.dbo.lev.se_nr, ils.dbo.laftdstam.lvnr##3], Description: "Slot 3's lvnr-entitet; -1 når slottet er tomt" }
+    dw_ek_Leverandoervare_4: { Type: FK, DataType: INT, FK-Target: dim.Leverandoervare, Source: [ils.dbo.lev.se_nr, ils.dbo.laftdstam.lvnr##4], Description: "Slot 4's lvnr-entitet; -1 når slottet er tomt" }
+    dw_ek_ILSVare:        { Type: FK, DataType: INT, FK-Target: dim.ILSVare, Source: [ils.dbo.laftd.vnr], Description: "Nøgle til varen." }
+    dw_ek_ILSLeverandoer: { Type: FK, DataType: INT, Source: [ils.dbo.laftd.lnr], Description: "Aftalelinjens leverandør (ILS-leverandørnummer). CVR-niveauet nås via dim.ILSLeverandoer.dw_ek_Kreditor." }
+    clean_code_AftaleVarePris: { DataType: NVARCHAR(500), Expr: "AFTALE_{lnr}_{aftalenr}_VARE_{vnr}", Description: "Forretningsnøgle, der identificerer aftalelinjen entydigt; dannet af leverandørnummer, aftalenummer og varenummer." }
+    bk_prrowid:           { DataType: NVARCHAR(100), Source: [ils.dbo.laftdpris.prrowid, ils.dbo.laftd.prrowid], Description: "Kildepræfikseret række-id. 'LAFTDPRIS_<prrowid>' for rigtige prisversioner, 'LAFTD_<prrowid>' for syntetiske dækningsrækker (prisløse linjer)" }
+    bk_leverandoernummer: { DataType: NVARCHAR(100), Source: [ils.dbo.laftd.lnr], Description: "Nummeret på aftalens leverandør i ILS." }
+    bk_aftale_nummer:      { DataType: NVARCHAR(100), Source: [ils.dbo.laftd.aftale], Description: "Aftalens nummer." }
+    bk_ils_varenummer:     { DataType: NVARCHAR(100), Source: [ils.dbo.laftd.vnr], Description: "Varens nummer i ILS." }
+    pris1:                { DataType: DECIMAL(18,4), Source: [ils.dbo.laftdpris.pris1], Description: "Pris 1 på aftalelinjen." }
+    pris2:                { DataType: DECIMAL(18,4), Source: [ils.dbo.laftdpris.pris2], Description: "Pris 2 på aftalelinjen." }
+    pris3:                { DataType: DECIMAL(18,4), Source: [ils.dbo.laftdpris.pris3], Description: "Pris 3 på aftalelinjen." }
+    pris4:                { DataType: DECIMAL(18,4), Source: [ils.dbo.laftdpris.pris4], Description: "Pris 4 på aftalelinjen." }
+    pakkestoerrelse1:     { DataType: DECIMAL(18,4), Source: [ils.dbo.laftdpris.pakstr1], Description: "Pakkestørrelse 1 på aftalelinjen." }
+    pakkestoerrelse2:     { DataType: DECIMAL(18,4), Source: [ils.dbo.laftdpris.pakstr2], Description: "Pakkestørrelse 2 på aftalelinjen." }
+    pakkestoerrelse3:     { DataType: DECIMAL(18,4), Source: [ils.dbo.laftdpris.pakstr3], Description: "Pakkestørrelse 3 på aftalelinjen." }
+    pakkestoerrelse4:     { DataType: DECIMAL(18,4), Source: [ils.dbo.laftdpris.pakstr4], Description: "Pakkestørrelse 4 på aftalelinjen." }
+    momskode:             { DataType: NVARCHAR(50), Source: [ils.dbo.vare.momskd], Description: "Kode for varens moms." }
+    har_prisversion:      { DataType: BIT, Expr: "1 = rigtig prisversion (laftdpris-raekke findes), 0 = syntetisk daekningsraekke for en prisloes aftalelinje (kun laftd, ingen laftdpris)", Description: "1 hvis rækken er en prisversion fra kilden, 0 hvis aftalelinjen ikke har nogen pris." }
+    dw_valid_from:         { DataType: DATETIME2(0), Source: [ils.dbo.laftdpris.start_, ils.dbo.laftdpris.startklk, ils.dbo.laftd.start_], Expr: "DATEADD(SECOND, startklk, start_) — kildeleveret gyldighed; syntetisk raekke: COALESCE(laftd.start_, '1900-01-01')", Description: "Tidspunktet, hvorfra prisversionen gælder." }
+    dw_valid_to:           { DataType: DATETIME2(0), Source: [ils.dbo.laftdpris.start_, ils.dbo.laftdpris.startklk, ils.dbo.laftdpris.slut], Expr: "LEAD(dw_valid_from) pr. aftalelinje — kaedet, lukket-aabent; kildens slut kun som fallback paa sidste version; syntetisk raekke: aabent ('9999-12-31')", Description: "Tidspunktet, hvor prisversionen ophører; 9999-12-31 for den seneste version." }
+    dw_is_current:            { DataType: BIT, Expr: "1 for nyeste ikrafttraadte prisversion pr. aftalelinje (start_ <= i dag; ROW_NUMBER ordnet paa det kaedede dw_valid_from-udtryk DATEADD(SECOND, startklk, start_) DESC, prrowid DESC — samme ordning som LEAD-kaeden, saa de to aldrig kan modsige hinanden); syntetisk raekke er altid 1", Description: "1 for den nyeste gældende prisversion på aftalelinjen, ellers 0." }
+    source_aktiv:          { DataType: BIT, Source: [ils.dbo.laftdpris.aktiv], Description: "1 hvis prisversionen er aktiv i ILS, ellers 0." }
+    dw_is_deleted:         { DataType: BIT, Expr: "Blød sletning (1 = slettet)", Description: "1 hvis prisversionen er slettet i ILS, ellers 0." }

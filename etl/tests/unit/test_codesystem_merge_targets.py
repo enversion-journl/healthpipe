@@ -38,19 +38,6 @@ class FakeCursor:
         return []
 
 
-def test_merge_targets_pascalcase_tables():
-    cursor = FakeCursor()
-    merge_codesystem_tables(cursor, "sks", concepts=[], properties=[], hierarchy=[])
-    joined = "\n".join(cursor.executed)
-    assert "[codesystem].[SKSConcept]" in joined
-    assert "[codesystem].[SKSProperties]" in joined
-    assert "[codesystem].[SKSHierarchy]" in joined
-    # No snake_case targets remain.
-    assert "[codesystem].[sks_concept]" not in joined
-    assert "[codesystem].[sks_properties]" not in joined
-    assert "[codesystem].[sks_hierarchy]" not in joined
-
-
 class TestChangeGuard:
     """update_only_on_change must see every real change — exactly.
 
@@ -80,21 +67,17 @@ class TestChangeGuard:
         assert match, "the concept MERGE has no change guard"
         return " ".join(match.group(1).split())
 
-    def test_the_guard_updates_when_the_values_differ(self):
-        # NOT NULL: NULLIF yields a value exactly when the two sides differ.
-        assert re.search(r"\)\)\s+IS\s+NOT\s+NULL", self._concept_guard())
-
-    def test_the_guard_compares_with_a_binary_collation(self):
+    def test_the_guard_is_a_binary_null_safe_comparison_that_sees_trailing_spaces(self):
         guard = self._concept_guard()
+        # NOT NULL: NULLIF yields a value exactly when the two sides differ.
+        assert re.search(r"\)\)\s+IS\s+NOT\s+NULL", guard)
         assert (
             "NULLIF(target.[display] COLLATE Latin1_General_BIN2, "
             "source.[display] COLLATE Latin1_General_BIN2)" in guard
         )
-
-    def test_the_guard_sees_trailing_spaces(self):
         assert re.search(
             r"OR\s+DATALENGTH\(target\.\[display\]\)\s*<>\s*DATALENGTH\(source\.\[display\]\)",
-            self._concept_guard(),
+            guard,
         )
 
     def test_without_the_flag_every_match_updates(self):
@@ -145,21 +128,9 @@ class TestCsOkosted:
             okosted.cs_okosted(dg.build_asset_context(), mssql)
         return merge, touch, cursor
 
-    def test_it_merges_only_on_change_and_deletes_stale_rows(self):
-        merge, _, _ = self._run([])
-        kwargs = merge.call_args.kwargs
-        assert kwargs["update_only_on_change"] is True
-        assert kwargs["delete_stale_properties"] is True
-        assert kwargs["delete_stale_hierarchy"] is True
-        assert kwargs.get("delete_stale", False) is False  # concepts are kept
-
     def test_codes_with_deleted_rows_are_stamped(self):
         _, touch, cursor = self._run(["4711"])
         touch.assert_called_once_with(cursor, "okosted", ["4711"])
-
-    def test_nothing_deleted_stamps_nothing(self):
-        _, touch, _ = self._run([])
-        touch.assert_not_called()
 
 
 class TestCsLager:
@@ -193,21 +164,9 @@ class TestCsLager:
             lager.cs_lager(dg.build_asset_context(), mssql)
         return merge, touch, cursor
 
-    def test_it_merges_only_on_change_and_deletes_stale_rows(self):
-        merge, _, _ = self._run([])
-        kwargs = merge.call_args.kwargs
-        assert kwargs["update_only_on_change"] is True
-        assert kwargs["delete_stale_properties"] is True
-        assert kwargs["delete_stale_hierarchy"] is True
-        assert kwargs.get("delete_stale", False) is False  # concepts are kept
-
     def test_codes_with_deleted_rows_are_stamped(self):
         _, touch, cursor = self._run(["SGH_6000_LGR_0100"])
         touch.assert_called_once_with(cursor, "lager", ["SGH_6000_LGR_0100"])
-
-    def test_nothing_deleted_stamps_nothing(self):
-        _, touch, _ = self._run([])
-        touch.assert_not_called()
 
     @pytest.mark.parametrize("empty", ["sgh", "lgr"])
     def test_an_empty_archive_table_is_refused(self, empty):

@@ -100,8 +100,20 @@ intet rekvirentnummer (1,4 mio. linjer), peger nøglen på sygehuset. 20 linjer 
 en rekvirent, som Rekvirent-codesystemet ikke kender. *Aftager:* en rekvirent på
 sygehusniveau betyder, at linjen ikke har et rekvirentnummer. *Status:* Fastlagt.
 
-**Varen er ILS-varen på linjen.** 533 linjer har et varenummer, som
-`dim.ILSVare` ikke kender. *Status:* Fastlagt.
+**Varenumre, som ILS ikke længere kender, får `dw_ek_ILSVare = -1`.** 28
+ordrelinjer har et varenummer, som ikke findes i `dim.ILSVare`. Det er historiske
+varenumre, og det eneste, vi ved om dem, er selve varenummeret på linjen. De står
+ikke i ILS' vareliste, på lager, på en aftale, på en indkøbsfaktura eller i PMDM,
+så der findes hverken varenavn, varegruppe, enhed eller andre oplysninger om
+varen. `dim.ILSVare` dannes kun af de tabeller, så varenumrene får ingen række.
+Selv det nyeste af dem er gammelt: det blev sidst brugt i 2021. Målt samlet for
+modtagelser, ordrelinjer, indkøb og udleveringer er 18.151 af 18.172 varenumre
+sidst brugt i 2009 eller før, og godt halvdelen har et præfiks (L, LF, S, V
+m.fl.). Præfikset er en selvstændig nummerserie, ikke et præfiks foran et
+nuværende varenummer, så varen kan ikke findes ved at slå op uden præfikset.
+*Aftager:* `dw_ek_ILSVare = -1` på en ordrelinje betyder en historisk vare, som
+kun kendes på varenummeret. Varenummeret står ikke på faktaen; det findes kun i
+arkivet (`arc.ils_ordvare`). *Status:* Fastlagt.
 
 **Leverandørvaren kobles kun, når ILS stadig kender parret.** Nøglen er
 ordrehovedets leverandør-CVR og linjens leverandørvarenummer. 2,98 mio. linjer

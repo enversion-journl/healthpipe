@@ -28,6 +28,10 @@ same patient set. ref_patient_address_borger stamps every row of a patient with 
 newer last_updated on fhir.Patient or fhir.Patient_Address, so a change in a column
 only this asset reads reaches the dimension when it moves last_updated.
 
+The spouse's number is shown only when the spouse is a known Patient that is neither
+deleted nor protected. A changed patient therefore brings the persons who have it as
+spouse into the delta, and retired versions lose a number the citizen no longer shows.
+
 populationsansvar is not part of the delta: every run sets it on all versions
 from ref.KommuneToPopulationsansvar, so a changed mapping reaches the dimension
 without any patient changing. A version gets the populationsansvar of its own
@@ -52,12 +56,14 @@ from core.dfm_manager import DfmManager
 from core.etl_thresholds import check_soft_delete_threshold, get_soft_delete_threshold
 from core.resources import MSSQLResource
 from DSA.FHIR.Patient.patient_protected_municipality import TABLE as PROTECTED_TABLE
+from DSA.FHIR.Patient.patient_spouse import RELATIONSHIP_SPOUSE
 from DSA.SQL.ref.kommune_to_populationsansvar import REF_TABLE as KOMMUNE_TABLE
 from DSA.SQL.ref.kommune_to_populationsansvar import (
     kommunekode_key_sql,
     malformed_kommunekode_sql,
 )
 from DSA.SQL.ref.patient_address_borger import HIDDEN_DATE
+from utils.fhir.cpr_status import CPR_STATUS_DECEASED
 from utils.fhir.protection import ADDRESS_PROTECTED_TEXT, NAME_PROTECTED_TEXT
 from utils.sql.write_timestamp import WRITE_TIMESTAMP_UTC
 from utils.sql_safety import sql_nliteral
@@ -85,6 +91,15 @@ def _timed(context: dg.AssetExecutionContext, timings: dict[str, float], label: 
 
 
 _PROTECTED = "COALESCE(p.address_protection, 0) = 1"
+_DECEASED_CODES = ", ".join(sql_nliteral(code) for code in sorted(CPR_STATUS_DECEASED))
+_SPOUSE = f"rp.relationship_code = {sql_nliteral(RELATIONSHIP_SPOUSE)} AND rp.dw_is_deleted = 0"
+# A spouse without a Patient row has an unknown protection and is not shown.
+_SPOUSE_SHOWN = """EXISTS (
+    SELECT 1 FROM [fhir].[Patient] AS s
+    WHERE s.patient_ssn = rp.related_ssn
+      AND s.dw_is_deleted = 0
+      AND s.address_protection = 0
+)"""
 
 # A protected citizen's versions have no municipality: the version's populationsansvar is on
 # ref.Patient_Address_To_Borger, and until the citizen is in ref.BeskyttetPatientKommune it is
@@ -159,8 +174,53 @@ def _apply_populationsansvar(context: dg.AssetExecutionContext, cursor) -> tuple
     return updated, malformed
 
 
+def _add_spouses_of_changed_patients(cursor, changed_patients_table: str) -> int:
+    """Add the persons whose spouse is a changed patient to the changed set; returns rows added."""
+    cursor.execute(
+        f"""
+        INSERT INTO {changed_patients_table} (patient_id)
+        SELECT DISTINCT rp.patient_id
+        FROM {changed_patients_table} AS cp
+        INNER JOIN [fhir].[Patient] AS s
+            ON s.patient_id = cp.patient_id
+        INNER JOIN [fhir].[RelatedPerson] AS rp
+            ON rp.related_ssn = s.patient_ssn
+           AND {_SPOUSE}
+        WHERE rp.patient_id IS NOT NULL
+          AND NOT EXISTS (
+              SELECT 1 FROM {changed_patients_table} AS known
+              WHERE known.patient_id = rp.patient_id
+          )
+        """
+    )
+    return cursor.rowcount
+
+
+def _clear_spouse_on_retired_versions(cursor, src_rows_table: str, changed_ek_table: str) -> int:
+    """Clear a spouse number the citizen's live versions no longer carry; returns rows changed."""
+    cursor.execute(
+        f"""
+        UPDATE tgt
+        SET aegtefaelle_cpr_nummer = NULL,
+            dw_timestamp_update = {WRITE_TIMESTAMP_UTC}
+        FROM [dim].[Borger] AS tgt
+        WHERE tgt.dw_sk_Borger > 0
+          AND tgt.dw_is_deleted = 1
+          AND tgt.aegtefaelle_cpr_nummer IS NOT NULL
+          AND tgt.dw_ek_Borger IN (SELECT dw_ek_Borger FROM {changed_ek_table})
+          AND tgt.dw_sk_Borger NOT IN (SELECT dw_sk_Borger FROM {src_rows_table})
+          AND NOT EXISTS (
+              SELECT 1 FROM {src_rows_table} AS src
+              WHERE src.dw_ek_Borger = tgt.dw_ek_Borger
+                AND src.aegtefaelle_cpr_nummer = tgt.aegtefaelle_cpr_nummer
+          )
+        """
+    )
+    return cursor.rowcount
+
+
 def _mask_retired_versions_of_protected(cursor, src_rows_table: str) -> int:
-    """Give retired versions of protected citizens the standard texts and no dates.
+    """Give retired versions of protected citizens the standard texts, no dates and no spouse.
 
     The validity becomes the empty interval 1900-01-01 to 1900-01-01, which no lookup hits.
     Returns rows changed.
@@ -171,7 +231,8 @@ def _mask_retired_versions_of_protected(cursor, src_rows_table: str) -> int:
         SET fornavne = NULL, efternavn = txt.name_text, adresseringsnavn = txt.name_text,
             gade = txt.address_text, postnr = NULL, postdistrikt = NULL,
             kommune_id = NULL, kommunenavn = NULL, region_id = NULL, regionnavn = NULL,
-            land = NULL, kvhx = NULL,
+            land = NULL, kvhx = NULL, sogn_id = NULL, sognenavn = NULL,
+            aegtefaelle_cpr_nummer = NULL,
             gade_nuv = txt.address_text, postnr_nuv = NULL, postdistrikt_nuv = NULL,
             kommune_id_nuv = NULL, kommunenavn_nuv = NULL,
             region_id_nuv = NULL, regionnavn_nuv = NULL,
@@ -196,8 +257,8 @@ def _mask_retired_versions_of_protected(cursor, src_rows_table: str) -> int:
               OR ISNULL(tgt.gade_nuv, N'') <> txt.address_text
               OR COALESCE(
                      tgt.fornavne, tgt.postnr, tgt.postdistrikt, tgt.kommune_id, tgt.region_id,
-                     tgt.land, tgt.kvhx, tgt.postnr_nuv, tgt.postdistrikt_nuv,
-                     tgt.kommune_id_nuv, tgt.region_id_nuv
+                     tgt.land, tgt.kvhx, tgt.sogn_id, tgt.postnr_nuv, tgt.postdistrikt_nuv,
+                     tgt.kommune_id_nuv, tgt.region_id_nuv, tgt.aegtefaelle_cpr_nummer
                  ) IS NOT NULL
               OR tgt.dato_tid_tilflytning IS NOT NULL
               OR tgt.dato_tid_fraflytning IS NOT NULL
@@ -215,6 +276,7 @@ def _mask_retired_versions_of_protected(cursor, src_rows_table: str) -> int:
     compute_kind="mssql",
     deps=[
         "sof_patient_dfm",
+        "sof_related_person_dfm",
         "ref_patient_borger",
         "ref_patient_address_borger",
         "ref_KommuneToPopulationsansvar",
@@ -294,6 +356,10 @@ def dim_Borger(
                             ) delta
                             """,
                             [cp_param, cp_param, cp_param, cp_param],
+                        )
+                    with _timed(context, timings, "spouses_of_changed_select"):
+                        spouses_added = _add_spouses_of_changed_patients(
+                            cursor, changed_patients_table
                         )
                     cursor.execute(
                         f"CREATE CLUSTERED INDEX [CIX_changed_patients] "
@@ -412,8 +478,17 @@ def dim_Borger(
                                 p.gender             AS koen_navn,
                                 p.active             AS Active,
                                 p.deceased           AS deceased,
+                                p.person_status_code AS statuskode,
+                                p.person_status_date AS statusdato,
+                                CASE WHEN p.person_status_code IN ({_DECEASED_CODES})
+                                    THEN p.person_status_date
+                                END AS doedsdato,
+                                p.legal_gender_change_date AS juridisk_koensskifte_dato,
                                 p.mother_ssn         AS mor_cpr_nummer,
                                 p.father_ssn         AS far_cpr_nummer,
+                                CASE WHEN {_SPOUSE_SHOWN}
+                                    THEN rp.related_ssn
+                                END AS aegtefaelle_cpr_nummer,
                                 p.marital_status_code    AS civil_status_kode,
                                 p.marital_status_display AS civil_status,
                                 p.citizenship_code    AS statsborgerskab_kode,
@@ -435,6 +510,8 @@ def dim_Borger(
                                 CAST(NULL AS NVARCHAR(255)) AS regionnavn,
                                 pa.address_country        AS land,
                                 pa.kvhx                   AS kvhx,
+                                pa.parish_code            AS sogn_id,
+                                pa.parish_name            AS sognenavn,
                                 CASE WHEN {_PROTECTED} THEN {sql_nliteral(ADDRESS_PROTECTED_TEXT)}
                                     ELSE ca.address_line
                                 END AS gade_nuv,
@@ -473,6 +550,9 @@ def dim_Borger(
                                AND pa.dw_is_deleted = 0
                             LEFT JOIN CurrentAddress ca
                                 ON ca.patient_id = rpab.patient_id
+                            LEFT JOIN [fhir].[RelatedPerson] rp
+                                ON rp.patient_id = rpab.patient_id
+                               AND {_SPOUSE}
                             WHERE rpab.dw_is_deleted = 0
                               AND rpab.patient_id IN (
                                   SELECT patient_id FROM {changed_patients_table}
@@ -529,13 +609,14 @@ def dim_Borger(
                                 cpr_nummer, tidligere_cpr, x_ecpr_nummer, d_ecpr_nummer, patient_id_ifdb,
                                 fornavne, efternavn, adresseringsnavn,
                                 foedselsdato, koen_navn, Active, deceased,
-                                mor_cpr_nummer, far_cpr_nummer,
+                                statuskode, statusdato, doedsdato, juridisk_koensskifte_dato,
+                                mor_cpr_nummer, far_cpr_nummer, aegtefaelle_cpr_nummer,
                                 civil_status_kode, civil_status,
                                 statsborgerskab_kode, statsborgerskab,
                                 dato_tid_tilflytning, dato_tid_fraflytning,
                                 gade, postnr, postdistrikt,
                                 kommune_id, kommunenavn, region_id, regionnavn,
-                                land, kvhx,
+                                land, kvhx, sogn_id, sognenavn,
                                 gade_nuv, postnr_nuv, postdistrikt_nuv,
                                 kommune_id_nuv, kommunenavn_nuv, region_id_nuv, regionnavn_nuv,
                                 laege_navn, laege_nummer,
@@ -552,13 +633,15 @@ def dim_Borger(
                                 src.x_ecpr_nummer, src.d_ecpr_nummer, src.patient_id_ifdb,
                                 src.fornavne, src.efternavn, src.adresseringsnavn,
                                 src.foedselsdato, src.koen_navn, src.active, src.deceased,
-                                src.mor_cpr_nummer, src.far_cpr_nummer,
+                                src.statuskode, src.statusdato, src.doedsdato,
+                                src.juridisk_koensskifte_dato,
+                                src.mor_cpr_nummer, src.far_cpr_nummer, src.aegtefaelle_cpr_nummer,
                                 src.civil_status_kode, src.civil_status,
                                 src.statsborgerskab_kode, src.statsborgerskab,
                                 src.dato_tid_tilflytning, src.dato_tid_fraflytning,
                                 src.gade, src.postnr, src.postdistrikt,
                                 src.kommune_id, src.kommunenavn, src.region_id, src.regionnavn,
-                                src.land, src.kvhx,
+                                src.land, src.kvhx, src.sogn_id, src.sognenavn,
                                 src.gade_nuv, src.postnr_nuv, src.postdistrikt_nuv,
                                 src.kommune_id_nuv, src.kommunenavn_nuv,
                                 src.region_id_nuv, src.regionnavn_nuv,
@@ -587,8 +670,13 @@ def dim_Borger(
                                 koen_navn = src.koen_navn,
                                 Active = src.active,
                                 deceased = src.deceased,
+                                statuskode = src.statuskode,
+                                statusdato = src.statusdato,
+                                doedsdato = src.doedsdato,
+                                juridisk_koensskifte_dato = src.juridisk_koensskifte_dato,
                                 mor_cpr_nummer = src.mor_cpr_nummer,
                                 far_cpr_nummer = src.far_cpr_nummer,
+                                aegtefaelle_cpr_nummer = src.aegtefaelle_cpr_nummer,
                                 civil_status_kode = src.civil_status_kode,
                                 civil_status = src.civil_status,
                                 statsborgerskab_kode = src.statsborgerskab_kode,
@@ -604,6 +692,8 @@ def dim_Borger(
                                 regionnavn = src.regionnavn,
                                 land = src.land,
                                 kvhx = src.kvhx,
+                                sogn_id = src.sogn_id,
+                                sognenavn = src.sognenavn,
                                 gade_nuv = src.gade_nuv,
                                 postnr_nuv = src.postnr_nuv,
                                 postdistrikt_nuv = src.postdistrikt_nuv,
@@ -689,6 +779,10 @@ def dim_Borger(
                         protected_versions_masked = _mask_retired_versions_of_protected(
                             cursor, src_rows_table
                         )
+                    with _timed(context, timings, "clear_spouse_on_retired_versions"):
+                        retired_spouses_cleared = _clear_spouse_on_retired_versions(
+                            cursor, src_rows_table, changed_ek_table
+                        )
                     with _timed(context, timings, "populationsansvar_refresh"):
                         populationsansvar_updated, malformed_kommunekoder = (
                             _apply_populationsansvar(context, cursor)
@@ -731,7 +825,9 @@ def dim_Borger(
                         f"{soft_deleted} soft-deleted, {changed_count} changed patients, "
                         f"{populationsansvar_updated} populationsansvar set, "
                         f"{protected_versions_masked} retired versions of protected "
-                        f"citizens masked, {current} current, {total} total. "
+                        f"citizens masked, {retired_spouses_cleared} retired versions "
+                        f"cleared of a spouse, {spouses_added} added as spouse of a "
+                        f"changed patient, {current} current, {total} total. "
                         f"Checkpoint: {checkpoint} → {new_checkpoint}. "
                         f"Timings: {timings}"
                     )
@@ -762,6 +858,8 @@ def dim_Borger(
             "populationsansvar_updated": populationsansvar_updated,
             "malformed_kommunekoder": malformed_kommunekoder,
             "protected_versions_masked": protected_versions_masked,
+            "retired_spouses_cleared": retired_spouses_cleared,
+            "spouses_of_changed_patients": spouses_added,
             "threshold": get_soft_delete_threshold("dim.Borger", config.soft_delete_threshold),
             "current_versions": current,
             "total_versions": total,

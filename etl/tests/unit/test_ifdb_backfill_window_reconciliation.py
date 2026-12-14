@@ -58,16 +58,6 @@ class TestWindowSourceQuery:
         expected = build_oracle_extract_query(cfg, where)
         assert module.build_window_source_query(cfg, "2023-05-01", "2023-05-31") == expected
 
-    def test_the_extract_itself_uses_the_same_builder(self) -> None:
-        """Otherwise the two could drift and the test above would not notice."""
-        import inspect
-
-        from DSI.connectors import factory
-
-        assert "build_oracle_extract_query(extract_config, where_clause)" in inspect.getsource(
-            factory
-        )
-
     def test_a_joined_extract_keeps_its_alias_inside_the_join(self) -> None:
         from DSI.oracle.ifdb_extract import HENVISNING_HISTORIK_EXTRACT_CONFIG as cfg
 

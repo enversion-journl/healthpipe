@@ -4,7 +4,7 @@
 # This file is part of Healthpipe. See the LICENSE file in the project
 # root for the full AGPL-3.0 license text.
 
-"""Operator-triggered remediation of ``source_archive_reconciliation``'s findings.
+"""Remediation of ``source_archive_reconciliation``'s findings.
 
 For an arc source served by remediation (``ArchiveSource.remediation``), the weekly
 check captures ``vanished_not_marked_deleted`` keys to ``dqa.RemediationQueue``, and,
@@ -23,13 +23,22 @@ never a copy of the whole source -- and in arc, then:
   ``dw_is_deleted = 1``.
 - A key whose state changed since the check is resolved without being touched.
 
-Mutates arc.*; operator-triggered, never scheduled. Run with ``dry_run=true`` first.
+Mutates arc.*. For a source with ``ArchiveSource.auto_remediation`` (MySupply) a sensor
+runs every entity right after the weekly check its post-ETL sensor started; otherwise an
+operator runs it, with ``dry_run=true`` first. It refuses before its first change, and
+before each replay chunk, while another active run writes the entity's ext/arc assets or
+remediates the same entity.
 """
 
+import re
 from dataclasses import dataclass, field
+from datetime import UTC, datetime, timedelta
 from typing import Any, cast
 
 import dagster as dg
+from core.active_runs import ACTIVE_RUN_STATUSES
+from core.branch_postfix import get_postfixed_asset_key, get_postfixed_name
+from dagster._core.storage.tags import PARENT_RUN_ID_TAG
 from dqa.checks.helpers import get_conn, split_table, sql_literal
 from dqa.checks.source_archive_reconciliation import key_normalize_flags, stringify_key
 from dqa.config import ALL_SUBJECTS, ARC_SOURCES
@@ -48,8 +57,13 @@ from dqa.remediation.replay import _build_run_config, _launch, _resolve_job
 from pydantic import Field
 from utils.sql.write_timestamp import WRITE_TIMESTAMP_UTC
 
+ARC_REMEDIATION_OP = "dqa_arc_remediation"
 _REFS = (REF_ARC_MISSING, REF_ARC_VANISHED, REF_ARC_PRESENT_BUT_MARKED_DELETED)
 _REMEDIATION_SOURCES = {s.name: s for s in ARC_SOURCES if s.remediation}
+# A run does not last a day; an older active one is a dead worker's run left in STARTED.
+_ACTIVE_RUN_WINDOW = timedelta(hours=24)
+# A feature-branch code location postfixes asset and job names (core.branch_postfix).
+_FEATURE_POSTFIX = re.compile(r"_feature[a-z0-9_]*$")
 
 
 def _chunk(keys: list[str], size: int) -> list[list[str]]:
@@ -153,6 +167,70 @@ def _subjects() -> dict[str, DqaSubject]:
         and s.replay is not None
         and s.checks[0].params.get("deleted_column")
     }
+
+
+def remediation_entities(source: str) -> list[str]:
+    """The entities of one arc source that ``dqa_arc_remediation`` accepts."""
+    return sorted(name for name, s in _subjects().items() if s.source == source)
+
+
+def _bare_name(name: str) -> str:
+    return _FEATURE_POSTFIX.sub("", name)
+
+
+def _run_entity(run: dg.DagsterRun) -> object:
+    ops = cast(dict, run.run_config).get("ops", {})
+    return ops.get(ARC_REMEDIATION_OP, {}).get("config", {}).get("entity")
+
+
+def conflicting_runs(
+    runs, repository: dg.RepositoryDefinition, *, run_id: str, entity: str, assets: list[str]
+) -> list[str]:
+    """Ids of the active runs, in any code location, that write ``assets`` or remediate ``entity``.
+
+    A run of a whole job counts when this repository's job of that name selects one of
+    ``assets``; a subset or ad hoc run counts by its own selection. The run ``run_id``
+    and the replay chunks it launched do not count.
+    """
+    keys = {get_postfixed_asset_key(a) for a in assets}
+
+    def writes(job: str) -> bool:
+        name = get_postfixed_name(job)
+        return repository.has_job(name) and not keys.isdisjoint(
+            repository.get_job(name).asset_layer.executable_asset_keys
+        )
+
+    conflicts = []
+    for run in runs:
+        if run_id in (run.run_id, run.tags.get(PARENT_RUN_ID_TAG)):
+            continue
+        job = _bare_name(run.job_name)
+        if run.asset_selection is not None:
+            busy = bool({_bare_name(k.path[-1]) for k in run.asset_selection} & set(assets))
+        else:
+            busy = writes(job)
+        if busy or (job == dqa_arc_remediation_job.name and _run_entity(run) == entity):
+            conflicts.append(run.run_id)
+    return conflicts
+
+
+def _refuse_while_busy(context, subject: DqaSubject, assets: list[str]) -> None:
+    runs = context.instance.get_runs(
+        filters=dg.RunsFilter(
+            statuses=ACTIVE_RUN_STATUSES, created_after=datetime.now(UTC) - _ACTIVE_RUN_WINDOW
+        )
+    )
+    busy = conflicting_runs(
+        runs, context.repository_def, run_id=context.run_id, entity=subject.name, assets=assets
+    )
+    if busy:
+        raise dg.Failure(
+            description=(
+                f"dqa_arc_remediation[{subject.name}]: active runs {busy} write its ext/arc "
+                f"tables or remediate it. Stopping before the next change; the keys it has "
+                f"not yet handled stay pending for the next run."
+            ),
+        )
 
 
 def _in_list(keys: list[str]) -> str:
@@ -269,7 +347,7 @@ def _resolve(cur, subject, items, note: str, chunk: int) -> None:
 
 
 @dg.asset(
-    name="dqa_arc_remediation",
+    name=ARC_REMEDIATION_OP,
     group_name="dqa_operations",
     compute_kind="python",
     required_resource_keys={
@@ -277,10 +355,12 @@ def _resolve(cur, subject, items, note: str, chunk: int) -> None:
         *(s.source_resource for s in _REMEDIATION_SOURCES.values()),
     },
     description=(
-        "Operator-triggered: for one arc entity, re-check the keys source_archive_"
-        "reconciliation queued, replay those in the source but missing or soft-deleted "
-        "in arc (ids mode, checkpoint untouched), and soft-delete those gone from the "
-        "source. Mutates arc.* -- run with dry_run=true first."
+        "For one arc entity, re-check the keys source_archive_reconciliation queued, "
+        "replay those in the source but missing or soft-deleted in arc (ids mode, "
+        "checkpoint untouched), and soft-delete those gone from the source. Mutates "
+        "arc.*. Runs after a weekly check that the post-ETL sensor started, for an "
+        "auto_remediation source (MySupply); otherwise an operator runs it with "
+        "dry_run=true first."
     ),
 )
 def dqa_arc_remediation(
@@ -350,6 +430,8 @@ def dqa_arc_remediation(
                 f"load heal them, or rerun with replay=false."
             ),
         )
+    replay_assets = [a for a in (replay_spec.ext_asset, replay_spec.arc_asset) if a]
+    _refuse_while_busy(context, subject, replay_assets)
     with get_conn(resources, subject.resource_key) as conn:
         cur = conn.cursor()
         _resolve(cur, subject, plan.resolved, "state changed since the check", chunk)
@@ -371,6 +453,7 @@ def dqa_arc_remediation(
                 job_def, ext_asset, arc_asset, replay_spec.filter_column, part
             )
             label = f"arc remediation {subject.name} chunk {i}/{len(parts)} ({len(part)} values)"
+            _refuse_while_busy(context, subject, replay_assets)
             run_ids.append(_launch(context, job_def, asset_keys, run_config, label))
 
         with get_conn(resources, subject.resource_key) as conn:
@@ -412,10 +495,11 @@ def dqa_arc_remediation(
 
 dqa_arc_remediation_job = dg.define_asset_job(
     name="dqa_arc_remediation_job",
-    selection=dg.AssetSelection.assets("dqa_arc_remediation"),
+    selection=dg.AssetSelection.assets(ARC_REMEDIATION_OP),
     description=(
-        "Replay and soft-delete the arc keys source_archive_reconciliation queued "
-        "(operator-triggered, one entity per run)."
+        "Replay and soft-delete the arc keys source_archive_reconciliation queued, one "
+        "entity per run: after a weekly check that the post-ETL sensor started, for an "
+        "auto_remediation source (MySupply); otherwise operator-triggered."
     ),
     tags={"domain": "dqa", "dqa_track": "arc"},
 )

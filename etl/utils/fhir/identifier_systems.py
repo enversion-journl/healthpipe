@@ -270,9 +270,13 @@ SYSTEM_CPR_PERSON_ID = "urn:dk:cpr:personid"
 
 # CPR register code lists: country code (record 010, e.g. 5100) and municipality code.
 SYSTEM_CPR_LANDEKODE = "urn:dk:cpr:landekode"
+# CPR register parish code (record 038, four digits).
+SYSTEM_CPR_SOGNEKODE = "urn:dk:cpr:sognekode"
 SYSTEM_DK_MUNICIPALITY_CODES = "http://hl7.dk/fhir/core/CodeSystem/dk-core-MunicipalityCodes"
 # HL7 v3 MaritalStatus, which dk-core-patient binds maritalStatus to.
 SYSTEM_V3_MARITAL_STATUS = "http://terminology.hl7.org/CodeSystem/v3-MaritalStatus"
+# HL7 v3 RoleCode, which dk-core-related-person binds relationship to.
+SYSTEM_V3_ROLE_CODE = "http://terminology.hl7.org/CodeSystem/v3-RoleCode"
 # dk-core codes for the two Danish marital statuses without an HL7 code (P, O).
 SYSTEM_DK_MARITAL_STATUS = "http://hl7.dk/fhir/core/CodeSystem/dk-marital-status"
 

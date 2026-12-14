@@ -8,14 +8,7 @@ dso_lineage:
   Type: dimension
   TableName: dim.Forloebsmarkoer
   Domain: [Udredningsret]
-  Description: >
-    Fælles kodedimension for forløbsmarkører: ét medlem pr. distinkt
-    markørkode i arkivet (433 koder målt), uafhængigt af forløb og
-    helbredsforløb. Teksten kommer fra SKS-kataloget; en kode uden
-    katalogrække er stadig et normalt medlem med teksten 'Ukendt' og
-    tekst_kilde 'ukendt' (beslutning U7) — aldrig en hård fejl. gruppe og
-    gruppe_tekst er SDS' bilag 1-gruppering af koderne, med 'oevrige' til alt
-    uden for de syv grupper.
+  Description: "Fælles kodedimension for forløbsmarkører: ét medlem pr. markørkode, uafhængigt af forløb og helbredsforløb. Teksten kommer fra SKS-kataloget; en kode uden tekst i kataloget er stadig et normalt medlem med teksten Ukendt og tekst_kilde ukendt. gruppe og gruppe_tekst er SDS' gruppering af koderne, med øvrige til alt uden for de syv grupper."
   Grain: "Ét medlem pr. distinkt forløbsmarkør-kode (normaliseret til versaler uden mellemrum)."
   SCD: type1
 
@@ -23,13 +16,13 @@ dso_lineage:
     - sds_udredningsret: [LPR_Udredningsret.UdredningsretMont]
 
   Columns:
-    dw_ek_Forloebsmarkoer: { Type: PK, DataType: INT, Description: "Entitetsnøgle fra map.Forloebsmarkoer." }
-    clean_code_Forloebsmarkoer: { DataType: VARCHAR(50), Expr: "FORLOEBSMARKOER_{versalskrevet, trimmet markørkode}" }
+    dw_ek_Forloebsmarkoer: { Type: PK, DataType: INT, Description: "Nøgle til forløbsmarkøren; bruges til at koble andre tabeller til markøren." }
+    clean_code_Forloebsmarkoer: { DataType: VARCHAR(50), Expr: "FORLOEBSMARKOER_{versalskrevet, trimmet markørkode}", Description: "Forretningsnøgle, der identificerer forløbsmarkøren entydigt; dannet af markørkoden." }
     kode: { DataType: NVARCHAR(20), Source: [sds_udredningsret.LPR_Udredningsret.UdredningsretMont.FORLOEBSMARKOER], Description: "Markørkoden som leveret, trimmet og versalskrevet — samme normalisering som nøglen." }
-    tekst: { DataType: NVARCHAR(500), Expr: "codesystem.SKSConcept.display slået op på koden (LEFT JOIN); uden katalogmatch 'Ukendt'." }
-    gruppe: { DataType: NVARCHAR(40), Expr: "CASE over koden (MARKOER_GRUPPER, første match vinder): henvist_udredning, udredning_start, endeligt_udredt, udredningsplan, afbrudt, kraeftpakke_slut_beslutning, behandling_start, ellers oevrige." }
-    gruppe_tekst: { DataType: NVARCHAR(100), Expr: "Dansk tekst til gruppen — samme grene som gruppe." }
-    tekst_kilde: { DataType: NVARCHAR(30), Expr: "'SKS' når koden findes i kataloget, ellers 'ukendt' — så en foreløbig tekst kan skelnes fra en katalogtekst." }
+    tekst: { DataType: NVARCHAR(500), Expr: "codesystem.SKSConcept.display slået op på koden (LEFT JOIN); uden katalogmatch 'Ukendt'.", Description: "Markørens tekst fra SKS-kataloget; Ukendt, hvis koden ikke findes i kataloget." }
+    gruppe: { DataType: NVARCHAR(40), Expr: "CASE over koden (MARKOER_GRUPPER, første match vinder): henvist_udredning, udredning_start, endeligt_udredt, udredningsplan, afbrudt, kraeftpakke_slut_beslutning, behandling_start, ellers oevrige.", Description: "Den gruppe, markørkoden er placeret i, fx henvist_udredning eller afbrudt." }
+    gruppe_tekst: { DataType: NVARCHAR(100), Expr: "Dansk tekst til gruppen — samme grene som gruppe.", Description: "Dansk tekst til gruppen." }
+    tekst_kilde: { DataType: NVARCHAR(30), Expr: "'SKS' når koden findes i kataloget, ellers 'ukendt' — så en foreløbig tekst kan skelnes fra en katalogtekst.", Description: "SKS, når teksten kommer fra SKS-kataloget, ellers ukendt." }
   Notes:
-    - "Ikke delta-scoped: dimensionen dannes over hele arkivets levende rækker, fordi kodemængden er lille og skal være komplet for begge facts."
-    - "Sentinel -1 ('UNKNOWN', tekst 'Ukendt') bærer markører uden kode; en blank kode får ingen clean_code og opløses derfor til sentinel'en."
+    - "Dimensionen dannes over alle markørkoder, fordi kodemængden er lille og skal være komplet for begge fakta."
+    - "Rækken med nøglen -1 (UNKNOWN, tekst Ukendt) bærer markører uden kode."

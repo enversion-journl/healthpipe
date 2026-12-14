@@ -236,7 +236,7 @@ class OS2moClient:
                 "OS2mo credentials are not configured: "
                 + ", ".join(missing)
                 + ". They are Nomad variables in production (seeded from "
-                "Bitwarden) and .env entries in the devcontainer."
+                "the password vault) and .env entries in the devcontainer."
             )
         # mypy: the guard above proves these are non-empty strings.
         return token_url, str(self._client_id), str(self._client_secret)

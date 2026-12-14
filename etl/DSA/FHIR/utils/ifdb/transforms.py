@@ -12,11 +12,15 @@ Helpers that only make sense inside one asset pipeline should stay with that
 asset or move to a narrowly named module such as ``xml_aktivitetsresultat.py``.
 """
 
-from datetime import datetime
+import re
+from datetime import date, datetime, time
 from typing import Any
 
 import dagster as dg
-from DSA.FHIR.utils.fhir_utils import fhir_datetime
+from utils.business_time import DW_TIMEZONE
+
+_ISO_DATE = re.compile(r"\d{4}-\d{2}-\d{2}")
+_COMPACT_DATETIME_FORMATS = {8: "%Y%m%d", 12: "%Y%m%d%H%M", 14: "%Y%m%d%H%M%S"}
 
 
 def normalize_oracle_id(value: Any) -> str | None:
@@ -186,77 +190,95 @@ def parse_clob_datetime(date_str: str) -> datetime | None:
     return None
 
 
-def parse_clob_datetime_safe(value: Any) -> str | None:
-    """Safely parse Oracle/CLOB/ISO datetime values to a FHIR datetime string."""
-    if not value:
+def _parse_ifdb_timestamp(value: Any) -> datetime | date | None:
+    """A pure date as ``date``, else an aware ``datetime``; a value FHIR cannot carry is logged."""
+    if value is None:
         return None
-    try:
-        if isinstance(value, str):
-            parsed = parse_clob_datetime(value)
-            if parsed:
-                return fhir_datetime(parsed)
-            try:
-                return fhir_datetime(datetime.fromisoformat(value))
-            except (ValueError, TypeError):
-                return None
-        return fhir_datetime(value)
-    except Exception:
+    if isinstance(value, datetime):
+        parsed = value
+    elif isinstance(value, date):
+        return value
+    else:
+        text = str(value).strip()
+        if not text:
+            return None
+        try:
+            if _ISO_DATE.fullmatch(text):
+                return date.fromisoformat(text)
+            parsed = parse_clob_datetime(text) or datetime.fromisoformat(text)
+        except ValueError:
+            dg.get_dagster_logger().warning(
+                f"IFDB timestamp {text!r} is neither CLOB nor ISO 8601; the value is left empty"
+            )
+            return None
+    aware = parsed if parsed.tzinfo is not None else parsed.replace(tzinfo=DW_TIMEZONE)
+    offset = aware.utcoffset()
+    # Before 1894 Europe/Copenhagen is local mean time (+00:53:28); FHIR offsets are hh:mm.
+    if offset is not None and offset.total_seconds() % 60:
+        dg.get_dagster_logger().warning(
+            f"IFDB timestamp {value!r} has UTC offset {offset}, which FHIR cannot express; "
+            "the value is left empty"
+        )
         return None
+    return aware
+
+
+def ifdb_datetime_to_fhir(value: Any) -> str | None:
+    """An IFDB timestamp as a FHIR ``dateTime`` string with its Danish offset.
+
+    IFDB sends Danish wall-clock time without an offset, as an Oracle ``datetime``, CLOB text
+    (``16MAY2025:11:39:05``) or ISO text with ``T`` or a space. The result keeps the wall-clock
+    time and adds the Europe/Copenhagen offset: ``2025-01-15T08:30:00+01:00``,
+    ``2025-07-01T08:30:00+02:00``. Midnight is a time like any other (``T00:00:00+01:00``);
+    only a value without a time (``date``, ``2025-01-15``) stays a date.
+
+    When summer time ends, 02:00-02:59 occurs twice; it gets the first occurrence's offset,
+    ``+02:00``. When summer time starts, 02:00-02:59 does not exist; it gets the winter offset,
+    ``+01:00``, which is the same instant as 03:00-03:59 summer time. A value that already
+    carries an offset keeps it. Text that does not parse, and a value whose offset is not whole
+    minutes (Danish local mean time before 1894), is logged and returns None.
+    """
+    parsed = _parse_ifdb_timestamp(value)
+    return parsed.isoformat() if parsed is not None else None
+
+
+def parse_ifdb_datetime(value: Any) -> datetime | None:
+    """An IFDB timestamp as an aware Danish ``datetime``; a pure date becomes midnight.
+
+    Same rules as ``ifdb_datetime_to_fhir``.
+    """
+    parsed = _parse_ifdb_timestamp(value)
+    if parsed is None or isinstance(parsed, datetime):
+        return parsed
+    return datetime.combine(parsed, time(), tzinfo=DW_TIMEZONE)
 
 
 def parse_xml_compact_datetime_safe(value: Any) -> str | None:
-    """Parse a RIS_YDELSE.XML compact datetime to a FHIR datetime string.
+    """A RIS_YDELSE.XML timestamp as a FHIR ``dateTime`` string, as ``ifdb_datetime_to_fhir``.
 
-    The XML carries wall-clock timestamps as digit strings ``YYYYMMDDHHMM``
-    (e.g. ``202605111423``), optionally with seconds (``YYYYMMDDHHMMSS``) or
-    date-only (``YYYYMMDD``) — a format ``parse_clob_datetime`` does not handle.
-    Falls back to the CLOB/ISO parser for any non-compact form.
+    The XML carries Danish wall-clock time as digits, ``YYYYMMDDHHMM[SS]`` or the date alone
+    (``YYYYMMDD``); any other form goes to ``ifdb_datetime_to_fhir`` as it is.
     """
     if not value:
         return None
     s = str(value).strip()
-    if s.isdigit() and len(s) in (8, 12, 14):
-        for fmt in ("%Y%m%d%H%M%S", "%Y%m%d%H%M", "%Y%m%d"):
-            try:
-                return fhir_datetime(datetime.strptime(s, fmt))
-            except ValueError:
-                continue
-        dg.get_dagster_logger().warning(
-            f"Compact XML datetime {s!r} matched no %Y%m%d[%H%M[%S]] format; "
-            "falling back to CLOB parser"
-        )
-    return parse_clob_datetime_safe(value)
-
-
-def to_fhir_instant(value: datetime | str | None) -> str | None:
-    """Coerce a datetime or ISO-8601 string to FHIR ``instant`` format.
-
-    FHIR ``instant`` requires full date+time with timezone (``YYYY-MM-DDThh:mm:ss+zz:zz``).
-    This helper ensures timezone is present and that the output always includes time
-    components -- unlike ``fhir_datetime`` which allows date-only values.
-    """
-    if value is None:
-        return None
-    from datetime import UTC
-
-    if isinstance(value, datetime):
-        if value.tzinfo is None:
-            value = value.replace(tzinfo=UTC)
-        return value.isoformat()
-    s = str(value).strip()
-    if not s:
-        return None
+    compact_format = _COMPACT_DATETIME_FORMATS.get(len(s)) if s.isdigit() else None
+    if compact_format is None:
+        return ifdb_datetime_to_fhir(value)
     try:
-        dt = datetime.fromisoformat(s)
-        if dt.tzinfo is None:
-            dt = dt.replace(tzinfo=UTC)
-        return dt.isoformat()
+        parsed = datetime.strptime(s, compact_format)
     except ValueError:
-        if "T" not in s:
-            s = f"{s}T00:00:00"
-        if "+" not in s and "Z" not in s:
-            s = f"{s}+00:00"
-        return s
+        dg.get_dagster_logger().warning(
+            f"Compact XML datetime {s!r} is not a valid {compact_format}; the value is left empty"
+        )
+        return None
+    return ifdb_datetime_to_fhir(parsed.date() if len(s) == 8 else parsed)
+
+
+def to_fhir_instant(value: Any) -> str | None:
+    """An IFDB timestamp as a FHIR ``instant``; a pure date becomes midnight Danish time."""
+    parsed = parse_ifdb_datetime(value)
+    return parsed.isoformat() if parsed is not None else None
 
 
 def build_performer_dict(row_dict: dict[str, Any]) -> list[dict]:
@@ -299,10 +321,11 @@ def build_performer_dict(row_dict: dict[str, Any]) -> list[dict]:
 
 __all__ = [
     "build_performer_dict",
+    "ifdb_datetime_to_fhir",
     "is_true_flag",
     "normalize_oracle_id",
     "parse_clob_datetime",
-    "parse_clob_datetime_safe",
+    "parse_ifdb_datetime",
     "source_deleted_to_int",
     "to_fhir_instant",
 ]

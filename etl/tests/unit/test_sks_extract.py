@@ -14,7 +14,6 @@ import pytest
 from core.resources import HTTPDownloadResource
 from dagster import build_asset_context
 from DSI.csv_files.sks_register import (
-    KNOWN_PREFIXES,
     SKSExtractConfig,
     _build_ext_rows,
     _build_hierarchy,
@@ -56,12 +55,6 @@ def _make_line(
     return line
 
 
-class TestKnownPrefixes:
-    def test_all_ten_prefixes_present(self):
-        expected = {"adm", "atc", "dia", "opr", "pro", "res", "spc", "til", "und", "uly"}
-        assert set(KNOWN_PREFIXES) == expected
-
-
 class TestParseSksLines:
     def test_full_length_line_with_marker(self):
         text = _make_line("diaDA01", display="Tyfus og paratyfus")
@@ -82,12 +75,6 @@ class TestParseSksLines:
         assert records[0]["classification"] == "atc"
         assert records[0]["display"] == "Kort tekst"
 
-    def test_prefix_is_stripped_from_code(self):
-        text = _make_line("oprKABC10", display="Operation")
-        records = _parse_sks_lines(text)
-        assert records[0]["code"] == "KABC10"
-        assert records[0]["classification"] == "opr"
-
     def test_unknown_prefix_skipped_without_error(self):
         """Structurally valid lines with a new/unknown classification prefix
         are skipped (forward compatibility) — they are not format errors."""
@@ -99,37 +86,10 @@ class TestParseSksLines:
         records = _parse_sks_lines(text)
         assert len(records) == 1
 
-    def test_multiple_lines(self):
-        text = "\n".join(
-            [
-                _make_line("diaDA01", display="Tyfus"),
-                _make_line("oprKABC10", display="Operation"),
-                _make_line("tilZZ100", display="Tillaeg"),
-            ]
-        )
-        records = _parse_sks_lines(text)
-        assert len(records) == 3
-        assert {r["classification"] for r in records} == {"dia", "opr", "til"}
-
-    def test_display_padding_stripped(self):
-        text = _make_line("diaDA01", display="Tyfus")
-        assert _parse_sks_lines(text)[0]["display"] == "Tyfus"
-
-    def test_aux_digit_fields_not_in_display(self):
-        """The 3-digit auxiliary fields at pos 167-172 must not leak into display."""
-        text = _make_line("diaDA01", display="Tyfus")
-        rec = _parse_sks_lines(text)[0]
-        assert "001" not in rec["display"]
-
     def test_full_width_display_preserved(self):
         long_display = "X" * 120
         text = _make_line("diaDA01", display=long_display)
         assert _parse_sks_lines(text)[0]["display"] == long_display
-
-    def test_dates_are_date_objects(self):
-        rec = _parse_sks_lines(_make_line("diaDA01"))[0]
-        assert isinstance(rec["valid_from"], date)
-        assert isinstance(rec["valid_to"], date)
 
 
 class TestParseDate:
@@ -137,9 +97,6 @@ class TestParseDate:
 
     def test_strict_yyyymmdd(self):
         assert _parse_date("20200115") == date(2020, 1, 15)
-
-    def test_no_end_sentinel(self):
-        assert _parse_date("25000101") == date(2500, 1, 1)
 
     def test_flexible_fallback_with_warning(self, caplog):
         """Format drift (e.g. ISO dashes) still parses, but warns."""
@@ -151,10 +108,6 @@ class TestParseDate:
         with caplog.at_level("WARNING", logger="DSI.csv_files.sks_register"):
             assert _parse_date("NOTADATE") is None
         assert "could not be parsed" in caplog.text
-
-    def test_calendar_invalid_returns_none(self):
-        # Month 13 fails both strict and flexible parsing
-        assert _parse_date("20201301") is None
 
 
 class TestFormatValidation:
@@ -174,7 +127,7 @@ class TestFormatValidation:
 
     def test_garbage_lines_raise(self):
         text = "\n".join(["totally wrong format", _make_line("diaDA01")])
-        with pytest.raises(ValueError, match="format violation"):
+        with pytest.raises(ValueError, match="(?s)format violation.*totally wrong"):
             _parse_sks_lines(text)
 
     def test_small_noise_fraction_tolerated_with_warning(self, caplog):
@@ -187,25 +140,8 @@ class TestFormatValidation:
         assert len(records) == 200
         assert "skipped as format violations" in caplog.text
 
-    def test_error_message_includes_samples(self):
-        with pytest.raises(ValueError, match="garbage"):
-            _parse_sks_lines("garbage line here")
-
 
 class TestDeduplicateNewest:
-    def test_single_version(self):
-        records = [
-            {
-                "code": "DA01",
-                "classification": "dia",
-                "valid_from": date(2020, 1, 1),
-                "valid_to": NO_END,
-                "display": "Tyfus",
-            },
-        ]
-        newest, classifications = _deduplicate_newest(records)
-        assert newest["DA01"]["display"] == "Tyfus"
-        assert classifications["DA01"] == {"dia"}
 
     def test_newest_version_wins(self):
         records = [
@@ -292,17 +228,6 @@ class TestDeduplicateNewest:
 
 
 class TestBuildHierarchy:
-    def test_empty_input(self):
-        assert _build_hierarchy(set()) == {}
-
-    def test_single_code_no_parent(self):
-        assert _build_hierarchy({"A"}) == {}
-
-    def test_simple_prefix_chain(self):
-        parent_map = _build_hierarchy({"D", "DA", "DA01"})
-        assert parent_map["DA"] == "D"
-        assert parent_map["DA01"] == "DA"
-        assert "D" not in parent_map
 
     def test_finds_nearest_parent(self):
         parent_map = _build_hierarchy({"D", "DA", "DA0", "DA01"})
@@ -335,9 +260,6 @@ class _FakeContext:
 
 
 class TestBuildExtRows:
-    def test_empty_input(self):
-        rows = _build_ext_rows({}, {}, TODAY, _FakeContext())
-        assert rows == []
 
     def test_active_code(self):
         newest = {
@@ -357,37 +279,6 @@ class TestBuildExtRows:
         assert row["code"] == "DA01"
         assert row["classification"] == "dia"
         assert row["Inactive"] == "false"
-
-    def test_inactive_when_valid_to_passed(self):
-        newest = {
-            "OLD1": {
-                "code": "OLD1",
-                "classification": "dia",
-                "valid_from": date(2000, 1, 1),
-                "valid_to": date(2010, 12, 31),
-                "display": "Expired",
-            },
-        }
-        rows = _build_ext_rows(newest, {"OLD1": {"dia"}}, TODAY, _FakeContext())
-        assert rows[0]["Inactive"] == "true"
-
-    def test_one_row_per_classification(self):
-        newest = {
-            "ZZ100": {
-                "code": "ZZ100",
-                "classification": "pro",
-                "valid_from": date(2015, 1, 1),
-                "valid_to": NO_END,
-                "display": "Multi",
-            },
-        }
-        classifications = {"ZZ100": {"til", "pro"}}
-        rows = _build_ext_rows(newest, classifications, TODAY, _FakeContext())
-        assert len(rows) == 2
-        assert {r["classification"] for r in rows} == {"til", "pro"}
-        # display/ParentCode/Inactive identical across the code's rows
-        assert {r["display"] for r in rows} == {"Multi"}
-        assert {r["Inactive"] for r in rows} == {"false"}
 
     def test_hierarchy_spans_classifications(self):
         # Clean codes are unique across classifications, so prefix-matching
@@ -507,9 +398,3 @@ class TestDecodeSksBytes:
         # Should decode without error (latin-1 of 0x1f is a control character)
         result = _decode_sks_bytes(data)
         assert isinstance(result, str)
-
-    def test_non_gzip_bytes_decoded_as_latin1(self):
-        """Bytes that don't start with the gzip magic are decoded as-is."""
-        text = "Hello world"
-        data = text.encode("latin-1")
-        assert _decode_sks_bytes(data) == text

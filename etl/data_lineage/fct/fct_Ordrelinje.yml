@@ -16,9 +16,9 @@ dso_lineage:
     - lager_codesystem: [codesystem.LagerConcept]
 
   Columns:
-    dw_ek_Ordrelinje:     { Type: PK, DataType: INT, Expr: "map.Ordrelinje paa clean_code_Ordrelinje" }
-    clean_code_Ordrelinje: { DataType: NVARCHAR(150), Expr: "ORDRELINJE_{sgh}_{lgr}_{ordre}_{linie}" }
-    bk_prrowid:           { DataType: NVARCHAR(100), Source: [ils.dbo.ordvare.prrowid] }
+    dw_ek_Ordrelinje:     { Type: PK, DataType: INT, Expr: "map.Ordrelinje paa clean_code_Ordrelinje", Description: "Nøgle til ordrelinjen." }
+    clean_code_Ordrelinje: { DataType: NVARCHAR(150), Expr: "ORDRELINJE_{sgh}_{lgr}_{ordre}_{linie}", Description: "Forretningsnøgle, der identificerer ordrelinjen entydigt; dannet af sygehus, lager, ordrenummer og linjenummer." }
+    bk_prrowid:           { DataType: NVARCHAR(100), Source: [ils.dbo.ordvare.prrowid], Description: "Ordrelinjens id i ILS." }
 
     dw_ek_Ordre:
       Type: FK
@@ -27,9 +27,9 @@ dso_lineage:
       Source: [ils.dbo.ordvare.sgh, ils.dbo.ordvare.lgr, ils.dbo.ordvare.ordre]
       Expr: "map.Ordre paa ORDRE_{sgh}_{lgr}_{ordre} fra linjens egne sgh/lgr; ellers -1"
       Description: >
-        Ordren, linjen hoerer til. Afviger linjens sygehus eller lager fra
+        Ordren, linjen hører til. Afviger linjens sygehus eller lager fra
         ordrehovedets, er ordren ukendt (-1).
-    dw_ek_ILSVare:        { Type: FK, DataType: INT, FK-Target: dim.ILSVare, Source: [ils.dbo.ordvare.vnr], Expr: "map.ILSVare paa ILSVARE_{vnr}; ellers -1" }
+    dw_ek_ILSVare:        { Type: FK, DataType: INT, FK-Target: dim.ILSVare, Source: [ils.dbo.ordvare.vnr], Expr: "map.ILSVare paa ILSVARE_{vnr}; ellers -1", Description: "Nøgle til den bestilte vare; -1 hvis varen ikke findes." }
     dw_ek_Lager:
       Type: FK
       DataType: BIGINT
@@ -37,7 +37,7 @@ dso_lineage:
       Source: [ils.dbo.ordvare.sgh, ils.dbo.ordvare.lgr]
       Expr: "map.Lager paa SGH_{sgh}_LGR_{lgr}; uden lgr SGH_{sgh}; uden sgh -1"
       Description: >
-        Det bestillende lager. Er lageret ikke oplyst, peger noeglen paa
+        Det bestillende lager. Er lageret ikke oplyst, peger nøglen på
         sygehuset; uden sygehus er lageret ukendt (-1).
     dw_ek_Rekvirent:
       Type: FK
@@ -46,9 +46,9 @@ dso_lineage:
       Source: [ils.dbo.ordvare.sgh_rnr, ils.dbo.ordvare.sgh, ils.dbo.ordvare.rnr]
       Expr: "map.Rekvirent paa SGH_{sgh_rnr, ellers sgh}_RNR_{rnr}; uden rnr SGH_{...}; ellers -1"
       Description: >
-        Rekvirenten paa linjen. Sygehuset er rekvirentens eget, naar ILS
+        Rekvirenten på linjen. Sygehuset er rekvirentens eget, når ILS
         oplyser det, ellers ordrelinjens. Er rekvirenten ikke oplyst, peger
-        noeglen paa sygehuset; ellers ukendt (-1).
+        nøglen på sygehuset; ellers ukendt (-1).
     dw_ek_Leverandoervare:
       Type: FK
       DataType: BIGINT
@@ -56,38 +56,38 @@ dso_lineage:
       Source: [ils.dbo.ordvare.lvnr, ils.dbo.ordh.lnr, ils.dbo.lev.se_nr]
       Expr: "map.Leverandoervare paa {CVR-CleanCode}_LEVVARE_{lvnr}, CVR fra ordrehovedets lnr -> dbo.lev.se_nr; ellers -1"
       Description: >
-        Leverandoerens varenummer paa linjen, hos ordrens leverandoer. Ukendt
-        (-1) for leverandoerer uden CVR, personleverandoerer og varenumre, der
-        ikke er registreret for leverandoeren.
-    dw_ek_Aftale:         { Type: FK, DataType: INT, FK-Target: dim.Aftale, Source: [ils.dbo.ordvare.aftale, ils.dbo.ordh.lnr], Expr: "map.Aftale paa AFTALE_{ordrehovedets lnr}_{aftale}; ellers -1" }
-    dw_ek_ILSLeverandoer: { Type: FK, DataType: INT, FK-Target: dim.ILSLeverandoer, Source: [ils.dbo.ordh.lnr], Expr: "map.ILSLeverandoer paa ILSLEV_{UPPER(TRIM(ordrehovedets lnr))}; ellers -1" }
+        Leverandørens varenummer på linjen, hos ordrens leverandør. Ukendt
+        (-1) for leverandører uden CVR, personleverandører og varenumre, der
+        ikke er registreret for leverandøren.
+    dw_ek_Aftale:         { Type: FK, DataType: INT, FK-Target: dim.Aftale, Source: [ils.dbo.ordvare.aftale, ils.dbo.ordh.lnr], Expr: "map.Aftale paa AFTALE_{ordrehovedets lnr}_{aftale}; ellers -1", Description: "Nøgle til den aftale, ordrelinjen er bestilt efter; -1 hvis aftalen ikke findes." }
+    dw_ek_ILSLeverandoer: { Type: FK, DataType: INT, FK-Target: dim.ILSLeverandoer, Source: [ils.dbo.ordh.lnr], Expr: "map.ILSLeverandoer paa ILSLEV_{UPPER(TRIM(ordrehovedets lnr))}; ellers -1", Description: "Nøgle til ordrens leverandør; -1 hvis leverandøren ikke findes." }
     dw_ek_ILSBruger_oprettet_af: { Type: FK, DataType: INT, FK-Target: dim.ILSBruger, Source: [ils.dbo.ordvare.oprini, ils.dbo.zz_oper.bd_init, ils.dbo.zz_oper.bd_oprid], Description: "Brugeren, der oprettede ordrelinjen; slås op på initialer og ellers bruger-id i zz_oper, og uden match peger den på en udledt bruger (er_udledt = 1). -1 når værdien er tom, over 6 tegn (herunder CPR-numre) eller en liste. En delta-kørsel opløser kun de rækker, den genindlæser." }
     dw_ek_ILSBruger_ajourfoert_af: { Type: FK, DataType: INT, FK-Target: dim.ILSBruger, Source: [ils.dbo.ordvare.bruger, ils.dbo.zz_oper.bd_init, ils.dbo.zz_oper.bd_oprid], Description: "Brugeren, der senest ajourførte ordrelinjen; slås op på initialer og ellers bruger-id i zz_oper, og uden match peger den på en udledt bruger (er_udledt = 1). -1 når værdien er tom, over 6 tegn (herunder CPR-numre) eller en liste. En delta-kørsel opløser kun de rækker, den genindlæser." }
 
-    dw_ek_Dato_ordre:     { Type: FK, DataType: INT, FK-Target: dim.Dato, Source: [ils.dbo.ordh.orddto], Description: "Ordredato fra ordrehovedet. Datoer uden for dim.Dato's interval lander paa foer-/efter-medlemmerne (-2/99999999)." }
-    dato_tid_ordre:       { DataType: DATETIME2, Source: [ils.dbo.ordh.orddto], Description: "Raavaerdien bevaret, ogsaa naar datoen er absurd (fx aar 1753 eller 5106)." }
-    dw_ek_Dato_oensket_levering: { Type: FK, DataType: INT, FK-Target: dim.Dato, Source: [ils.dbo.ordvare.levdto], Description: "Oensket leveringsdato paa linjen. Datoer uden for dim.Dato's interval lander paa foer-/efter-medlemmerne (-2/99999999)." }
-    dato_tid_oensket_levering:   { DataType: DATETIME2, Source: [ils.dbo.ordvare.levdto] }
-    dw_ek_Dato_oprettet:  { Type: FK, DataType: INT, FK-Target: dim.Dato, Source: [ils.dbo.ordvare.oprdto, ils.dbo.ordvare.oprtid], Description: "Linjens oprettelsesdato. Datoer uden for dim.Dato's interval lander paa foer-/efter-medlemmerne (-2/99999999)." }
-    dato_tid_oprettet:    { DataType: DATETIME2, Source: [ils.dbo.ordvare.oprdto, ils.dbo.ordvare.oprtid], Expr: "oprdto + oprtid sekunder" }
-    dw_ek_Dato_ajourfoert: { Type: FK, DataType: INT, FK-Target: dim.Dato, Source: [ils.dbo.ordvare.sysdato], Description: "Dato for seneste ajourføring af ordrelinjen i ILS. Datoer uden for dim.Dato's interval lander paa foer-/efter-medlemmerne (-2/99999999)." }
-    dato_tid_ajourfoert:  { DataType: DATETIME2, Source: [ils.dbo.ordvare.sysdato] }
+    dw_ek_Dato_ordre:     { Type: FK, DataType: INT, FK-Target: dim.Dato, Source: [ils.dbo.ordh.orddto], Description: "Ordredato fra ordrehovedet. Datoer uden for dim.Dato's interval lander på før-/efter-medlemmerne (-2/99999999)." }
+    dato_tid_ordre:       { DataType: DATETIME2, Source: [ils.dbo.ordh.orddto], Description: "Råværdien bevaret, også når datoen er absurd (fx år 1753 eller 5106)." }
+    dw_ek_Dato_oensket_levering: { Type: FK, DataType: INT, FK-Target: dim.Dato, Source: [ils.dbo.ordvare.levdto], Description: "Ønsket leveringsdato på linjen. Datoer uden for dim.Dato's interval lander på før-/efter-medlemmerne (-2/99999999)." }
+    dato_tid_oensket_levering:   { DataType: DATETIME2, Source: [ils.dbo.ordvare.levdto], Description: "Det ønskede leveringstidspunkt." }
+    dw_ek_Dato_oprettet:  { Type: FK, DataType: INT, FK-Target: dim.Dato, Source: [ils.dbo.ordvare.oprdto, ils.dbo.ordvare.oprtid], Description: "Linjens oprettelsesdato. Datoer uden for dim.Dato's interval lander på før-/efter-medlemmerne (-2/99999999)." }
+    dato_tid_oprettet:    { DataType: DATETIME2, Source: [ils.dbo.ordvare.oprdto, ils.dbo.ordvare.oprtid], Expr: "oprdto + oprtid sekunder", Description: "Tidspunktet, hvor ordrelinjen blev oprettet." }
+    dw_ek_Dato_ajourfoert: { Type: FK, DataType: INT, FK-Target: dim.Dato, Source: [ils.dbo.ordvare.sysdato], Description: "Dato for seneste ajourføring af ordrelinjen i ILS. Datoer uden for dim.Dato's interval lander på før-/efter-medlemmerne (-2/99999999)." }
+    dato_tid_ajourfoert:  { DataType: DATETIME2, Source: [ils.dbo.ordvare.sysdato], Description: "Tidspunktet, hvor ordrelinjen senest blev ajourført." }
 
-    bestilt_antal:        { Type: Measure, DataType: DECIMAL(18,3), Source: [ils.dbo.ordvare.bestant], Description: "Bestilt antal paa linjen." }
-    leveret_antal:        { Type: Measure, DataType: DECIMAL(18,3), Source: [ils.dbo.ordvare.levant], Description: "Akkumuleret leveret antal paa linjen." }
-    faktureret_antal:     { Type: Measure, DataType: DECIMAL(18,3), Source: [ils.dbo.ordvare.fakant], Description: "Akkumuleret faktureret antal paa linjen." }
-    bestilt_ikke_leveret_antal: { Type: Measure, DataType: DECIMAL(18,3), Source: [ils.dbo.ordvare.bestant, ils.dbo.ordvare.levant, ils.dbo.ordvare.slutlev], Expr: "bestant - ISNULL(levant, 0) paa linjer, der ikke er slutleveret; ellers 0", Description: "Bestilte, endnu ikke leverede varer paa linjen. 0, naar linjen er slutleveret. Negativ ved overlevering." }
+    bestilt_antal:        { Type: Measure, DataType: DECIMAL(18,3), Source: [ils.dbo.ordvare.bestant], Description: "Bestilt antal på linjen." }
+    leveret_antal:        { Type: Measure, DataType: DECIMAL(18,3), Source: [ils.dbo.ordvare.levant], Description: "Akkumuleret leveret antal på linjen." }
+    faktureret_antal:     { Type: Measure, DataType: DECIMAL(18,3), Source: [ils.dbo.ordvare.fakant], Description: "Akkumuleret faktureret antal på linjen." }
+    bestilt_ikke_leveret_antal: { Type: Measure, DataType: DECIMAL(18,3), Source: [ils.dbo.ordvare.bestant, ils.dbo.ordvare.levant, ils.dbo.ordvare.slutlev], Expr: "bestant - ISNULL(levant, 0) paa linjer, der ikke er slutleveret; ellers 0", Description: "Bestilte, endnu ikke leverede varer på linjen. 0, når linjen er slutleveret. Negativ ved overlevering." }
     pris_pr_basisenhed:   { Type: Measure, DataType: DECIMAL(19,4), Source: [ils.dbo.ordvare.enhpris], Description: "Enhedspris (ILS 'PrisPrBasisenhed'). Ikke-additiv." }
 
-    er_slutleveret:       { DataType: BIT, Source: [ils.dbo.ordvare.slutlev], Expr: "ISNULL(slutlev, 0)" }
-    er_slutfaktureret:    { DataType: BIT, Source: [ils.dbo.ordvare.slutfakt], Expr: "ISNULL(slutfakt, 0)" }
-    er_haster:            { DataType: BIT, Source: [ils.dbo.ordvare.haster], Expr: "ISNULL(haster, 0)" }
-    priskontrol:          { DataType: NVARCHAR(4), Source: [ils.dbo.ordvare.priskontrol], Expr: "TRIM(priskontrol); tom -> NULL" }
+    er_slutleveret:       { DataType: BIT, Source: [ils.dbo.ordvare.slutlev], Expr: "ISNULL(slutlev, 0)", Description: "1 hvis ordrelinjen er slutleveret, ellers 0." }
+    er_slutfaktureret:    { DataType: BIT, Source: [ils.dbo.ordvare.slutfakt], Expr: "ISNULL(slutfakt, 0)", Description: "1 hvis ordrelinjen er slutfaktureret, ellers 0." }
+    er_haster:            { DataType: BIT, Source: [ils.dbo.ordvare.haster], Expr: "ISNULL(haster, 0)", Description: "1 hvis ordrelinjen haster, ellers 0." }
+    priskontrol:          { DataType: NVARCHAR(4), Source: [ils.dbo.ordvare.priskontrol], Expr: "TRIM(priskontrol); tom -> NULL", Description: "Kode for priskontrol på ordrelinjen." }
     aftale_nummer:        { DataType: NVARCHAR(12), Source: [ils.dbo.ordvare.aftale], Expr: "TRIM(aftale); tom -> NULL", Description: "Aftalenummeret på linjen. Tomt = købt uden aftale; udfyldt med dw_ek_Aftale = -1 = aftalen findes ikke (længere) for leverandøren." }
 
-    dw_haendelsestidspunkt: { DataType: DATETIME2, Source: [ils.dbo.ordh.orddto, ils.dbo.ordvare.oprdto, ils.dbo.ordvare.oprtid], Expr: "COALESCE(ordredato, linjens oprettelsestidspunkt)" }
+    dw_haendelsestidspunkt: { DataType: DATETIME2, Source: [ils.dbo.ordh.orddto, ils.dbo.ordvare.oprdto, ils.dbo.ordvare.oprtid], Expr: "COALESCE(ordredato, linjens oprettelsestidspunkt)", Description: "Tidspunktet for ordren; ordredatoen, ellers ordrelinjens oprettelsestidspunkt." }
   Notes:
-    - "dw_ek_Ordrelinje kommer fra map.Ordrelinje; der er ingen dim.Ordrelinje."
-    - "Fragt og gebyr hoerer til ordren og bor i fct.Ordre — paa linjerne ville de blive talt med én gang pr. linje."
-    - "Leverandoer, leverandoervare, aftale og ordredato naas via ordrehovedet (dbo.ordh) paa (sgh, lgr, ordre); linjer uden hoved faar -1 paa disse noegler."
+    - "dw_ek_Ordrelinje har ingen tilhørende dimensionstabel."
+    - "Fragt og gebyr hører til ordren og bor i fct.Ordre — på linjerne ville de blive talt med én gang pr. linje."
+    - "Leverandør, leverandørvare, aftale og ordredato nås via ordrehovedet på sygehus, lager og ordre; linjer uden hoved får -1 på disse nøgler."
     - "Opretteren (oprini) og den ajourførende bruger (bruger) er initialer; ILS skrev login-id i stedet indtil 2020-06-16, som opslaget falder tilbage på."

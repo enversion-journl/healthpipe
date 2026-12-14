@@ -10,21 +10,21 @@ dso_lineage:
   Domain: [DRG]
   Description: >
     Kode-dimension for procedurer: ét medlem pr. (procedure_kode,
-    sideangivelse, handlingsspec, kontrast, tillaegskoder), uafhængigt af
+    sideangivelse, handlingsspec, kontrast, tillægskoder), uafhængigt af
     kontakt. Ingen tidspunkter og ingen producerende enhed (de er
     per-registrering og lever på bridgen). Append-only; koden kobles til
     SKS-codesystemet (SDSSKS).
-  Grain: "Ét medlem pr. distinkt (procedure_kode, sideangivelse, handlingsspec, kontrast, tillaegskoder)."
+  Grain: "Ét medlem pr. distinkt (procedure_kode, sideangivelse, handlingsspec, kontrast, tillægskoder)."
   SCD: type1
 
   SourceSystems:
     - sds_drg: [DRG.PROCEDURE, DRG.PROCEDURE_TILLAEG, DRGPSYK.Psyk_procedure, DRGPSYK.Psyk_procedure_tillaeg]
 
   Columns:
-    dw_ek_DRGProcedure: { Type: PK, DataType: INT }
-    clean_code_DRGProcedure: { DataType: NVARCHAR(100), Expr: "DRGPROC_{sha256 over den længde-præfiksede kodekombination}" }
-    procedure_kode: { DataType: NVARCHAR(20), Source: [sds_drg.DRG.PROCEDURE.PROCEDURE, sds_drg.DRGPSYK.Psyk_procedure.PROCEDUREKODE] }
-    sideangivelse: { DataType: NVARCHAR(20), Source: [sds_drg.DRG.PROCEDURE.SIDEANGIVELSE, sds_drg.DRGPSYK.Psyk_procedure.SIDEANGIVELSE] }
-    handlingsspec: { DataType: NVARCHAR(100), Source: [sds_drg.DRG.PROCEDURE.HANDLINGSSPEC, sds_drg.DRGPSYK.Psyk_procedure.HANDLINGSSPEC] }
-    kontrast: { DataType: NVARCHAR(100), Source: [sds_drg.DRG.PROCEDURE.KONTRAST, sds_drg.DRGPSYK.Psyk_procedure.KONTRAST] }
+    dw_ek_DRGProcedure: { Type: PK, DataType: INT, Description: "Nøgle til proceduren; bruges til at koble kontakter til proceduren." }
+    clean_code_DRGProcedure: { DataType: NVARCHAR(100), Expr: "DRGPROC_{sha256 over den længde-præfiksede kodekombination}", Description: "Forretningsnøgle, der identificerer kombinationen af procedurekode, sideangivelse, handlingsspecificering, kontrast og tillægskoder entydigt." }
+    procedure_kode: { DataType: NVARCHAR(20), Source: [sds_drg.DRG.PROCEDURE.PROCEDURE, sds_drg.DRGPSYK.Psyk_procedure.PROCEDUREKODE], Description: "Procedurekoden." }
+    sideangivelse: { DataType: NVARCHAR(20), Source: [sds_drg.DRG.PROCEDURE.SIDEANGIVELSE, sds_drg.DRGPSYK.Psyk_procedure.SIDEANGIVELSE], Description: "Sideangivelse for proceduren." }
+    handlingsspec: { DataType: NVARCHAR(100), Source: [sds_drg.DRG.PROCEDURE.HANDLINGSSPEC, sds_drg.DRGPSYK.Psyk_procedure.HANDLINGSSPEC], Description: "Handlingsspecificering for proceduren." }
+    kontrast: { DataType: NVARCHAR(100), Source: [sds_drg.DRG.PROCEDURE.KONTRAST, sds_drg.DRGPSYK.Psyk_procedure.KONTRAST], Description: "Kontrastangivelse for proceduren." }
     tillaegskoder: { DataType: NVARCHAR(MAX), Source: [sds_drg.DRG.PROCEDURE_TILLAEG.TILLAEGSKODE_PROCEDURE, sds_drg.DRGPSYK.Psyk_procedure_tillaeg.TILLAEGSKODE_PROCEDURE], Description: "Sorteret, delimiteret sæt af tillægskoder pr. procedure." }

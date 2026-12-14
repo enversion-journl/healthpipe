@@ -8,34 +8,34 @@ dso_lineage:
   Type: dimension
   TableName: dim.Aftale
   Domain: [ERP]
-  Description: "Aftale-/kontraktdimension fra ILS — SCD Type 1. Noegle: (lnr, aftale). Baerer alle aftaler med et aftalehoved i ILS, ogsaa aftaler uden varelinjer. Baerer aktive, udloebne og slettede aftaler; kilden fjerner aftaler naar de udloeber, og de bevares her fordi historiske koeb refererer til dem. Udloebet = hoved_slut i fortiden."
-  Grain: "Én række pr. (leverandoer, aftale) fra ILS. Ved flere arkivraekker pr. noegle vinder den nyeste (stoerste dw_timestamp_update i arc.ils_lafth)"
+  Description: "Aftale-/kontraktdimension fra ILS — SCD Type 1. Nøgle: (lnr, aftale). Bærer alle aftaler med et aftalehoved i ILS, også aftaler uden varelinjer. Bærer aktive, udløbne og slettede aftaler; kilden fjerner aftaler når de udløber, og de bevares her fordi historiske køb refererer til dem. Udløbet = hoved_slut i fortiden."
+  Grain: "Én række pr. (leverandør, aftale) fra ILS. Findes aftalen flere gange i ILS, gælder den senest ændrede."
   SCD: type1
 
   SourceSystems:
     - ils: [dbo.lafth, dbo.lafthsgh, dbo.zz_oper]
 
   Columns:
-    dw_ek_Aftale:        { Type: PK, DataType: INT }
-    clean_code_Aftale:   { DataType: NVARCHAR(255), Source: [ils.dbo.lafth.lnr, ils.dbo.lafth.aftale], Expr: "AFTALE_{lnr}_{aftalenr}" }
-    aftale_nummer:       { DataType: NVARCHAR(100), Source: [ils.dbo.lafth.aftale] }
-    leverandoernummer:   { DataType: NVARCHAR(100), Source: [ils.dbo.lafth.lnr] }
-    dw_ek_ILSLeverandoer: { Type: FK, DataType: INT, Source: [ils.dbo.lafth.lnr], Description: "Aftalens leverandoer (ILS-leverandoernummer). CVR-niveauet naas via dim.ILSLeverandoer.dw_ek_Kreditor." }
-    aftale_dato:         { DataType: DATETIME2, Source: [ils.dbo.lafth.aftdto] }
-    aftale_ansvarlig:    { DataType: NVARCHAR(100), Source: [ils.dbo.lafth.ansvar] }
-    aftaletype:          { DataType: NVARCHAR(50), Source: [ils.dbo.lafth.afttype] }
-    aftaletekst:         { DataType: NVARCHAR(MAX), Source: [ils.dbo.lafth.txt] }
-    hoved_start:         { DataType: DATETIME2, Source: [ils.dbo.lafth.start_] }
-    hoved_slut:          { DataType: DATETIME2, Source: [ils.dbo.lafth.slut] }
-    alle_maa_benytte:    { DataType: BIT, Source: [ils.dbo.lafthsgh.lnr, ils.dbo.lafthsgh.aftale], Expr: "1 = ingen lafthsgh-styringsraekker for aftalen (ILS \"Benyttes af\" blank) = alle sygehuse/lagre maa koebe ind; 0 = steering findes i bridge.AftaleLager. Spec 2026-08-31-prisloese-linjer-og-aftalelager.", Description: "Kendt begraensning: arc.ils_lafthsgh er upsert-only (detect_deletes=False) — ophaevet styring i ILS forsvinder ikke af sig selv; kraever manuel arc-oprydning eller delete-detektion paa arkivet." }
+    dw_ek_Aftale:        { Type: PK, DataType: INT, Description: "Nøgle til aftalen; bruges til at koble andre tabeller til aftalen." }
+    clean_code_Aftale:   { DataType: NVARCHAR(255), Source: [ils.dbo.lafth.lnr, ils.dbo.lafth.aftale], Expr: "AFTALE_{lnr}_{aftalenr}", Description: "Forretningsnøgle, der identificerer aftalen entydigt; dannet af leverandørnummer og aftalenummer." }
+    aftale_nummer:       { DataType: NVARCHAR(100), Source: [ils.dbo.lafth.aftale], Description: "Aftalens nummer hos leverandøren." }
+    leverandoernummer:   { DataType: NVARCHAR(100), Source: [ils.dbo.lafth.lnr], Description: "Nummeret på aftalens leverandør i ILS." }
+    dw_ek_ILSLeverandoer: { Type: FK, DataType: INT, Source: [ils.dbo.lafth.lnr], Description: "Aftalens leverandør (ILS-leverandørnummer). CVR-niveauet nås via dim.ILSLeverandoer.dw_ek_Kreditor." }
+    aftale_dato:         { DataType: DATETIME2, Source: [ils.dbo.lafth.aftdto], Description: "Aftalens dato." }
+    aftale_ansvarlig:    { DataType: NVARCHAR(100), Source: [ils.dbo.lafth.ansvar], Description: "Den ansvarlige for aftalen." }
+    aftaletype:          { DataType: NVARCHAR(50), Source: [ils.dbo.lafth.afttype], Description: "Aftalens type." }
+    aftaletekst:         { DataType: NVARCHAR(MAX), Source: [ils.dbo.lafth.txt], Description: "Fritekst om aftalen." }
+    hoved_start:         { DataType: DATETIME2, Source: [ils.dbo.lafth.start_], Description: "Startdato for aftalen." }
+    hoved_slut:          { DataType: DATETIME2, Source: [ils.dbo.lafth.slut], Description: "Slutdato for aftalen." }
+    alle_maa_benytte:    { DataType: BIT, Source: [ils.dbo.lafthsgh.lnr, ils.dbo.lafthsgh.aftale], Expr: "1 = ingen styringsrækker for aftalen i ILS (Benyttes af er blank), så alle sygehuse og lagre må købe ind; 0 = styringen står i bridge.AftaleLager.", Description: "1 hvis aftalen ikke er styret og derfor må benyttes af alle sygehuse og lagre; 0 hvis aftalen er styret og kun gælder de sygehuse og lagre, der står i bridge.AftaleLager. Ophævet styring i ILS forsvinder ikke af sig selv fra bridge.AftaleLager." }
     standard_leveringsdage: { DataType: INT, Source: [ils.dbo.lafth.deflevdage], Description: "Aftalens leveringsdage (ILS \"Aftale lev. dage\"). Maa ikke forveksles med lagerets standard_leveringsdage i dim.Lager." }
-    dw_ek_Dato_sysdato:  { Type: FK, DataType: INT, FK-Target: dim.Dato, Source: [ils.dbo.lafth.sysdato], Description: "Dato for seneste ajourfoering af aftalen i ILS." }
-    dato_tid_sysdato:    { DataType: DATETIME2, Source: [ils.dbo.lafth.sysdato], Description: "Fuldt tidsstempel for seneste ajourfoering af aftalen i ILS." }
+    dw_ek_Dato_sysdato:  { Type: FK, DataType: INT, FK-Target: dim.Dato, Source: [ils.dbo.lafth.sysdato], Description: "Dato for seneste ajourføring af aftalen i ILS." }
+    dato_tid_sysdato:    { DataType: DATETIME2, Source: [ils.dbo.lafth.sysdato], Description: "Fuldt tidsstempel for seneste ajourføring af aftalen i ILS." }
     dw_ek_ILSBruger_ajourfoert_af: { Type: FK, DataType: INT, FK-Target: dim.ILSBruger, Source: [ils.dbo.lafth.bruger, ils.dbo.zz_oper.bd_init, ils.dbo.zz_oper.bd_oprid], Description: "Brugeren, der senest ajourførte aftalen; slås op på initialer og ellers bruger-id i zz_oper, og uden match peger den på en udledt bruger (er_udledt = 1). -1 når værdien er tom, over 6 tegn (herunder CPR-numre) eller en liste. Ændres brugeren i zz_oper, følger nøglen med ved næste kørsel, fordi dimensionen opløser alle rækker i hver kørsel." }
-    aktiv:               { DataType: BIT, Source: [ils.dbo.lafth.aktiv], Description: "Kildens eget aktiv-flag paa aftalen. Kan afvige fra hoved_start/hoved_slut-vinduet, fx en aftale deaktiveret foer tid." }
-    fragt_beloeb:        { DataType: DECIMAL(17,2), Source: [ils.dbo.lafth.fragtbel], Description: "Fragtbeloeb paa aftalen." }
-    sw_fragt:            { DataType: BIT, Source: [ils.dbo.lafth.sw_fragt], Description: "Om der opkraeves fragt paa aftalen." }
-    gebyr_beloeb:        { DataType: DECIMAL(17,2), Source: [ils.dbo.lafth.gebyrbel], Description: "Gebyrbeloeb paa aftalen." }
-    sw_gebyr:            { DataType: BIT, Source: [ils.dbo.lafth.sw_gebyr], Description: "Om der opkraeves gebyr paa aftalen." }
-    graense_beloeb:      { DataType: DECIMAL(17,2), Source: [ils.dbo.lafth.graensebel], Description: "Graensebeloeb for aftalens gebyrvilkaar." }
-    fragt_graense_beloeb: { DataType: DECIMAL(17,2), Source: [ils.dbo.lafth.fragtgraensebel], Description: "Graensebeloeb for aftalens fragtvilkaar." }
+    aktiv:               { DataType: BIT, Source: [ils.dbo.lafth.aktiv], Description: "Kildens eget aktiv-flag på aftalen. Kan afvige fra hoved_start/hoved_slut-vinduet, fx en aftale deaktiveret før tid." }
+    fragt_beloeb:        { DataType: DECIMAL(17,2), Source: [ils.dbo.lafth.fragtbel], Description: "Fragtbeløb på aftalen." }
+    sw_fragt:            { DataType: BIT, Source: [ils.dbo.lafth.sw_fragt], Description: "Om der opkræves fragt på aftalen." }
+    gebyr_beloeb:        { DataType: DECIMAL(17,2), Source: [ils.dbo.lafth.gebyrbel], Description: "Gebyrbeløb på aftalen." }
+    sw_gebyr:            { DataType: BIT, Source: [ils.dbo.lafth.sw_gebyr], Description: "Om der opkræves gebyr på aftalen." }
+    graense_beloeb:      { DataType: DECIMAL(17,2), Source: [ils.dbo.lafth.graensebel], Description: "Grænsebeløb for aftalens gebyrvilkaar." }
+    fragt_graense_beloeb: { DataType: DECIMAL(17,2), Source: [ils.dbo.lafth.fragtgraensebel], Description: "Grænsebeløb for aftalens fragtvilkaar." }

@@ -16,8 +16,6 @@ Focus:
 import pytest
 from DSA.FHIR.Condition.Condition_IFDB_Diagnose_dfm import _transform_diagnose_to_fhir
 from DSA.FHIR.Observation.observation_dict_builder import _build_observation_from_row_dict
-from DSA.FHIR.Procedure.Procedure_IFDB_AdminProc_dfm import _transform_adm_procedure_to_fhir
-from DSA.FHIR.Procedure.Procedure_IFDB_RisYdelse_dfm import _transform_ris_ydelse_to_fhir
 from utils.fhir.fhir_extensions import EXTENSION_EPISODE_OF_CARE
 from utils.fhir.is_deleted_extension import EXTENSION_FHIR_IS_DELETED
 
@@ -72,62 +70,3 @@ def test_observation_uses_standard_encounter_field() -> None:
     assert str(obs["encounter"]["identifier"]["value"]) == "enc-1"
     assert obs.get("extension") is not None
     assert any(ext.get("url") == EXTENSION_EPISODE_OF_CARE for ext in obs["extension"])
-
-
-@pytest.mark.unit
-def test_administrative_procedure_uses_standard_encounter_field() -> None:
-    rows = [
-        {
-            "OBJECT_ID": "proc-1",
-            "PATIENT_ID": "pat-1",
-            "ENCOUNTER_ID": "enc-1",
-            "EPISODE_OF_CARE_ID": "ep-1",
-            "PROCEDURE_CODE": "P1",
-            "PROCEDURE_TEXT": "Procedure",
-            "PERIOD_START": "2026-01-01T11:00:00",
-            "DELETED": 0,
-        }
-    ]
-    procedures = _transform_adm_procedure_to_fhir(rows, context=None)
-    assert len(procedures) == 1
-    proc = procedures[0]
-    assert proc.encounter is not None
-    assert proc.encounter.identifier is not None
-    assert str(proc.encounter.identifier.value) == "enc-1"
-    assert proc.extension is not None
-    assert any(ext.url == EXTENSION_EPISODE_OF_CARE for ext in proc.extension)
-
-
-class _MockRisContext:
-    class _Log:
-        def info(self, *a, **kw):
-            pass
-
-        def warning(self, *a, **kw):
-            pass
-
-    def __init__(self):
-        self.log = self._Log()
-
-
-@pytest.mark.unit
-def test_ris_ydelse_uses_standard_encounter_field() -> None:
-    rows = [
-        {
-            "OBJEKT_ID": "ris-1",
-            "PATIENT_ID": "pat-1",
-            "ENCOUNTER_ID": "enc-1",
-            "EPISODE_OF_CARE_ID": "ep-1",
-            "TYPE": "RIS_SERVICE",
-            "STATE": "FINAL_REPORT",
-            "XML": "<rekvisition><service><kode>UXRC00</kode></service></rekvisition>",
-            "UDFOERT_TIDSPUNKT": "2026-01-01T11:00:00",
-            "SLETTET": 0,
-        }
-    ]
-    procedures = _transform_ris_ydelse_to_fhir(rows, context=_MockRisContext())
-    assert len(procedures) == 1
-    proc = procedures[0]
-    assert proc.encounter is not None
-    assert proc.encounter.identifier is not None
-    assert str(proc.encounter.identifier.value) == "enc-1"

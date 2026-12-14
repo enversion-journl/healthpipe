@@ -14,7 +14,7 @@ from DSA.FHIR.utils.ifdb.aktivitetsresultat_config import (
     SFI_MODE_LEGACY,
 )
 from DSA.FHIR.utils.ifdb.routing import RoutingResolver, build_routing_resolver
-from DSA.FHIR.utils.ifdb.xml_aktivitetsresultat import AktivitetsresultatRow
+from DSI.oracle.ifdb_xml.aktivitetsresultat_parser import AktivitetsresultatRow
 
 
 def _get_routing_resolver(mssql_target_staging: MSSQLResource | None = None) -> RoutingResolver:

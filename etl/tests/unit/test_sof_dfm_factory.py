@@ -89,7 +89,6 @@ def _build(monkeypatch, *, config_key: str = "patient_view", extract=None, bound
     asset = mod.create_sof_dfm_asset(
         asset_name="sof_test_dfm",
         config_key=config_key,
-        checkpoint_resource="Test",
         deps=["fhir_sof_infrastructure"],
     )
     return asset, stub, calls
@@ -110,7 +109,8 @@ def test_checkpoint_is_stamped_before_the_view_is_read(monkeypatch) -> None:
 
 @pytest.mark.unit
 def test_period_mode_reads_the_requested_window_and_keeps_checkpoint(monkeypatch) -> None:
-    asset, stub, calls = _build(monkeypatch)
+    """A period run is never sliced, even when slice bounds exist."""
+    asset, stub, calls = _build(monkeypatch, bounds=["B1"])
 
     _compute_fn(asset)(
         _fake_context(),
@@ -119,8 +119,7 @@ def test_period_mode_reads_the_requested_window_and_keeps_checkpoint(monkeypatch
         RunModeConfig(mode="period", date_from="2026-02-01", date_to="2026-02-02"),
     )
 
-    kwargs = calls[0]["kwargs"]
-    assert (kwargs["partition_start"], kwargs["partition_end"]) == ("2026-02-01", "2026-02-02")
+    assert _windows(calls) == [("2026-02-01", "2026-02-02")]
     assert stub.checkpoints == []
     assert stub.completed[0]["checkpoint_after"] is None
 
@@ -228,20 +227,6 @@ def test_slicing_can_be_switched_off(monkeypatch) -> None:
     _compute_fn(asset)(_fake_context(), None, None, RunModeConfig(mode="delta"))
 
     assert _windows(calls) == [("2026-01-01T00:00:00+00:00", None)]
-
-
-@pytest.mark.unit
-def test_period_mode_is_never_sliced(monkeypatch) -> None:
-    asset, _, calls = _build(monkeypatch, bounds=["B1"])
-
-    _compute_fn(asset)(
-        _fake_context(),
-        None,
-        None,
-        RunModeConfig(mode="period", date_from="2026-02-01", date_to="2026-02-02"),
-    )
-
-    assert _windows(calls) == [("2026-02-01", "2026-02-02")]
 
 
 @pytest.mark.unit

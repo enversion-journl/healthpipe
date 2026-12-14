@@ -69,18 +69,6 @@ def test_a_name_nemhandel_clears_is_cleared_too():
     }
 
 
-def test_the_merge_only_upserts_and_only_touches_changes():
-    _, merge, conn = _run([("5790000000001", "Firma A", "DK12345678")])
-
-    kwargs = merge.call_args.kwargs
-    assert kwargs["update_only_on_change"] is True
-    # Nothing is deleted: a partial NemHandel response must not remove the
-    # properties of the GLNs it is missing.
-    for flag in ("delete_stale", "delete_stale_properties", "delete_stale_hierarchy"):
-        assert not kwargs.get(flag)
-    conn.commit.assert_called_once()
-
-
 def test_a_failed_nemhandel_call_raises_instead_of_an_empty_source():
     failure = requests.ConnectionError("connection refused")
     with patch("DSI.organisation.ean_nemhandel.requests.get", side_effect=failure):

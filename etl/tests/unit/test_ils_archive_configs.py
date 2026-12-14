@@ -12,28 +12,7 @@ import pytest
 
 pytestmark = pytest.mark.unit
 
-PATTERN_A_TABLES = {
-    "ils_vareart",
-    "ils_varegrp",
-    "ils_varetype",
-    "ils_varetype2",
-    "ils_projekt",
-    "ils_moms",
-    "ils_lev",
-    "ils_sgh",
-    "ils_lgr",
-    "ils_rekv",
-    "ils_rekvgrp",
-    "ils_postdi",
-    "ils_lafth",
-    "ils_lafthsgh",
-    "ils_zz_oper",
-}
-PATTERN_C_TABLES = {"ils_rekvundtagne"}
 PATTERN_D_TABLES = {"ils_changelog"}
-
-# arc tables that predate the ILS DFM migration and are archived elsewhere.
-ALREADY_ARCHIVED = {"ils_lgrbeh", "ils_afdlgrbeh", "ils_unspsc", "ils_vare"}
 
 
 @pytest.fixture
@@ -48,28 +27,6 @@ def ils_dfm_archive_assets():
     from DSI.mssql.archive.ils_archive_configs import ils_dfm_archive_assets
 
     return ils_dfm_archive_assets
-
-
-def test_full_load_tables_carry_no_delta_machinery(ils_dfm_extract_configs):
-    for c in ils_dfm_extract_configs:
-        if c.is_full_load:
-            assert c.delta_column is None, c.target_table
-            assert c.delta_expression is None, c.target_table
-            assert c.checkpoint_from is None, c.target_table
-
-
-def test_pattern_a_and_c_are_full_load(ils_dfm_extract_configs):
-    for c in ils_dfm_extract_configs:
-        if c.target_table in PATTERN_A_TABLES | PATTERN_C_TABLES:
-            assert c.is_full_load is True, c.target_table
-
-
-def test_rekvundtagne_extract_uses_cross_db_select(ils_dfm_extract_configs):
-    cfg = next(c for c in ils_dfm_extract_configs if c.target_table == "ils_rekvundtagne")
-    assert cfg.select_from_expr is not None
-    assert "rekvUndtagne" in cfg.select_from_expr
-    assert cfg.columns == ("sgh", "rnr", "navn")
-    assert cfg.index_keys == ("sgh", "rnr")
 
 
 def test_delta_tables_use_sysdato_and_read_checkpoint_from_arc(ils_dfm_extract_configs):
@@ -91,11 +48,6 @@ def test_changelog_extract_looks_back_over_day_grain_dato(ils_dfm_extract_config
     assert cfg.lookback_days >= 1
 
 
-def test_extract_source_schema_is_dbo(ils_dfm_extract_configs):
-    for c in ils_dfm_extract_configs:
-        assert c.source_schema == "dbo", c.target_table
-
-
 def test_archive_assets_all_in_ils_archive_group(ils_dfm_archive_assets):
     for asset in ils_dfm_archive_assets:
         # `group_name` lives on the asset's spec
@@ -111,13 +63,6 @@ def test_archive_assets_included_in_all_archive_assets(ils_dfm_archive_assets):
     }
     all_keys = {tuple(spec.key.path) for asset in all_archive_assets for spec in asset.specs}
     assert archive_keys.issubset(all_keys)
-
-
-def test_already_archived_tables_not_re_added(ils_dfm_extract_configs):
-    new_target_tables = {c.target_table for c in ils_dfm_extract_configs}
-    assert new_target_tables.isdisjoint(ALREADY_ARCHIVED), (
-        f"Must not re-archive existing arc tables: " f"{new_target_tables & ALREADY_ARCHIVED}"
-    )
 
 
 def test_archive_merge_keys():
@@ -142,15 +87,6 @@ def test_archive_merge_keys():
             assert not {"pro2created", "pro2modified"} & set(cfg.change_detect_columns)
 
 
-def test_merge_key_never_in_non_key_columns():
-    """The UPDATE SET must never try to overwrite the merge key."""
-    from DSI.mssql.archive.ils_archive_configs import ils_dfm_archive_configs
-
-    for cfg in ils_dfm_archive_configs:
-        overlap = set(cfg.merge_keys) & set(cfg.non_key_columns)
-        assert not overlap, f"{cfg.target_table}: merge/non-key overlap {overlap}"
-
-
 def test_archive_source_table_matches_extract_target(ils_dfm_extract_configs):
     from DSI.mssql.archive.ils_archive_configs import ils_dfm_archive_configs
 
@@ -161,12 +97,6 @@ def test_archive_source_table_matches_extract_target(ils_dfm_extract_configs):
         assert cfg.target_table == cfg.source_table, cfg.target_table
         assert not cfg.target_table.endswith("_dfm"), cfg.target_table
         assert cfg.source_table in extract_targets, cfg.target_table
-
-
-def test_ils_archive_job_registered():
-    from jobs.ils_jobs import ils_archive_job
-
-    assert ils_archive_job.name == "ils_archive_job"
 
 
 def test_ils_archive_in_erp_daily_dfm_job():

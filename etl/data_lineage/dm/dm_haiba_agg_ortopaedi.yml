@@ -15,17 +15,17 @@ dso_lineage:
     - haiba: [agg_ortopaedi]
 
   Columns:
-    dw_ek_HAIBA_AggOrtopaedi: { Type: PK, DataType: INT, FK-Target: dm.HAIBA_AggOrtopaediEgenskaber, Description: "Delt entitetsnøgle med transaktionsdimensionen — mintes append-only i map.HAIBA_AggOrtopaedi pr. clean_code ('|'-joinet arc-PK)." }
-    dw_ek_Organisation:        { Type: FK, DataType: INT, Source: [haiba.agg_ortopaedi.SORIdentifier], Expr: "Opslag i dim.Organisation.kode; -1 = UNKNOWN. Tom SOR-kode er et landsaggregat — op til 85 % af rækkerne i Acute_HIP." }
-    dw_ek_Dato:                { Type: FK, DataType: INT, Source: [haiba.agg_ortopaedi.HAIBA_dato], Expr: "dim.Dato smart key YYYYMMDD via dato_key(); sentinels -1/-2/99999998/99999999." }
+    dw_ek_HAIBA_AggOrtopaedi: { Type: PK, DataType: INT, FK-Target: dm.HAIBA_AggOrtopaediEgenskaber, Description: "Delt nøgle med tabellen med de beskrivende oplysninger; en række i hver tabel hører sammen." }
+    dw_ek_Organisation:        { Type: FK, DataType: INT, Source: [haiba.agg_ortopaedi.SORIdentifier], Expr: "Opslag i dim.Organisation.kode; -1 = UNKNOWN. Tom SOR-kode er et landsaggregat — op til 85 % af rækkerne i Acute_HIP.", Description: "Nøgle til den enhed, tallene gælder for; -1 hvis enheden ikke kan findes. Rækker uden SOR-kode er landstal." }
+    dw_ek_Dato:                { Type: FK, DataType: INT, Source: [haiba.agg_ortopaedi.HAIBA_dato], Expr: "dim.Dato smart key YYYYMMDD via dato_key(); sentinels -1/-2/99999998/99999999.", Description: "Datoen, tallene gælder for." }
     antal90:                   { Type: Measure, DataType: INT, Source: [haiba.agg_ortopaedi.antal90], Expr: "TRY_CONVERT(INT, NULLIF(kilde, ''))" }
     antal365:                  { Type: Measure, DataType: INT, Source: [haiba.agg_ortopaedi.antal365], Expr: "TRY_CONVERT(INT, NULLIF(kilde, ''))" }
-    operationer:               { Type: Measure, DataType: INT, Source: [haiba.agg_ortopaedi.operationer], Expr: "TRY_CONVERT(INT, NULLIF(kilde, ''))" }
-    leverance_dato:            { DataType: DATE, Expr: "Afledt af leverancefilens navn (HAIBA_<HAI>_agg_RegS_<YYYY-MM-DD>.csv), ført med fra arc" }
-    dw_is_deleted:             { DataType: BIT, Expr: "Ført med fra arc: 1 når rækken er trukket tilbage af SDS. Konsumenter læser vw_dm.HAIBA_AggOrtopaedi, der filtrerer dw_is_deleted = 0." }
+    operationer:               { Type: Measure, DataType: INT, Source: [haiba.agg_ortopaedi.operationer], Expr: "TRY_CONVERT(INT, NULLIF(kilde, ''))", Description: "Antal operationer." }
+    leverance_dato:            { DataType: DATE, Expr: "Afledt af leverancefilens navn (HAIBA_<HAI>_agg_RegS_<YYYY-MM-DD>.csv), ført med fra arc", Description: "Datoen på den leverance fra SDS, rækken stammer fra." }
+    dw_is_deleted:             { DataType: BIT, Expr: "Ført med fra arc: 1 når rækken er trukket tilbage af SDS. Konsumenter læser vw_dm.HAIBA_AggOrtopaedi, der filtrerer dw_is_deleted = 0.", Description: "1 hvis SDS har trukket rækken tilbage, ellers 0." }
     dw_timestamp_insert:       { Type: Audit, DataType: DATETIME2(0), Expr: "SYSDATETIME() ved rebuild (TRUNCATE + INSERT — seneste rebuild-tidspunkt, ikke først-set)" }
     dw_timestamp_update:       { Type: Audit, DataType: DATETIME2(0), Expr: "SYSDATETIME() ved rebuild" }
 
   Notes:
-    - "Transaktionsdimension: dw_ek_HAIBA_AggOrtopaedi er delt nøgle med dm.HAIBA_AggOrtopaediEgenskaber (begge fra map.HAIBA_AggOrtopaedi via clean_code)."
+    - "Transaktionsdimension: dw_ek_HAIBA_AggOrtopaedi er en delt nøgle med dm.HAIBA_AggOrtopaediEgenskaber."
     - "Kilden er SDS' ugentlige CSV-leverancer (fuldt snapshot pr. leverance): filer HAIBA_<HAI>_agg_RegS_<dato>.csv i HAIBAagg/ — én fil pr. HAI-type (Acute/Elective HIP/KNEE), samme kolonnesæt; deklareret som den logiske kilde 'haiba.agg_ortopaedi'."

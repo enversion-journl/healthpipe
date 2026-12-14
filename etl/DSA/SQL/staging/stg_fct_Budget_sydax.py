@@ -21,8 +21,8 @@ omkostningsstednummer is also carried along, raw, for debugging.
 
 from core.resources import MSSQLResource
 from dagster import AssetExecutionContext, AssetKey, MaterializeResult, asset
-from DSA.CodeSystem.okosted.okosted import LEVEL_SUFFIX, MAX_CODE_LENGTH
 from DSA.SQL.common.dato_dimension import dato_key, dato_tid
+from DSA.SQL.common.okosted_kode import okosted_kode_sql
 
 
 @asset(
@@ -93,10 +93,7 @@ def stg_fct_Budget_sydax(
                     g.clean_code_Kontoplan,
                     g.bk_finanskonto_id,
                     g.omkostningsstednummer,
-                    CAST(CASE
-                        WHEN g.omkostningsstednummer IS NOT NULL
-                        THEN CONCAT(LTRIM(RTRIM(g.omkostningsstednummer)), '{LEVEL_SUFFIX}', g.omkostningssted_niveau)
-                    END AS NVARCHAR({MAX_CODE_LENGTH})) AS okosted_kode,
+                    {okosted_kode_sql('g.omkostningsstednummer', 'g.omkostningssted_niveau')} AS okosted_kode,
 
                     {dato_key('g.Budgetdato')} AS dw_ek_Dato_budget,
                     {dato_tid('g.Budgetdato')} AS dato_tid_budget,

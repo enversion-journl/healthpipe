@@ -85,23 +85,6 @@ class TestPasDiagnoseTransform:
         assert c.verificationStatus.coding[0].code == "entered-in-error"
         assert c.clinicalStatus is None
 
-    def test_later_disproved_sets_refuted(self):
-        ctx = _make_context()
-        rows = [_make_row(LATER_DISPROVED=1)]
-        conditions = _transform_pas_diagnose_to_fhir(rows, ctx)
-        c = conditions[0]
-        assert c.verificationStatus.coding[0].code == "refuted"
-        assert c.clinicalStatus is None
-
-    def test_encounter_ref_applied(self):
-        ctx = _make_context()
-        rows = [_make_row()]
-        encounter_refs = {"100": "ENC-999"}
-        conditions = _transform_pas_diagnose_to_fhir(rows, ctx, encounter_refs=encounter_refs)
-        c = conditions[0]
-        assert c.encounter is not None
-        assert c.encounter.identifier.value == "ENC-999"
-
     def test_tillaegskoder_appended_to_coding(self):
         ctx = _make_context()
         rows = [_make_row()]

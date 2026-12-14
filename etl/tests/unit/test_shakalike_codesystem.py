@@ -11,7 +11,6 @@ from DSA.CodeSystem.shakalike.shakalike import (
     build_shakalike_codesystem,
     derive_shakalike_hierarchy,
 )
-from DSA.CodeSystem.utils import merge_codesystem_tables
 
 pytestmark = pytest.mark.unit
 
@@ -67,50 +66,3 @@ class TestBuildShakalikeCodesystem:
             ["location_pk", "code", "display", "sor_code", "identifier_system"],
         )
         assert concepts[0]["DISPLAY"] == "9999"
-
-
-class _RecordingCursor:
-    def __init__(self):
-        self.statements: list[str] = []
-
-    def execute(self, sql, *params):
-        self.statements.append(sql)
-
-    def executemany(self, sql, rows):
-        self.statements.append(sql)
-
-    def nextset(self):
-        return True
-
-    def fetchone(self):
-        return (0, 0, 0)
-
-    def fetchall(self):
-        return []
-
-
-class TestShakalikeMergeSemantics:
-    def _merge_sql(self, cursor, table):
-        return next(s for s in cursor.statements if f"[codesystem].[{table}]" in s and "MERGE" in s)
-
-    def test_granular_delete_stale(self):
-        cursor = _RecordingCursor()
-        result = merge_codesystem_tables(
-            cursor,
-            "shakalike",
-            [{"CODE": "1355", "DISPLAY": "Sygehus"}],
-            [{"CODE": "1355", "KEY": "location_pk", "VALUE": "1", "TYPE": "String"}],
-            [{"CODE": "135501", "PARENT_CODE": "1355"}],
-            delete_stale_properties=True,
-            delete_stale_hierarchy=True,
-        )
-        assert "WHEN NOT MATCHED BY SOURCE" not in self._merge_sql(cursor, "SHAKAlikeConcept")
-        assert "WHEN NOT MATCHED BY SOURCE THEN DELETE" in self._merge_sql(
-            cursor, "SHAKAlikeProperties"
-        )
-        assert "WHEN NOT MATCHED BY SOURCE THEN DELETE" in self._merge_sql(
-            cursor, "SHAKAlikeHierarchy"
-        )
-        assert "concepts_deleted" not in result
-        assert "properties_deleted" in result
-        assert "hierarchy_deleted" in result

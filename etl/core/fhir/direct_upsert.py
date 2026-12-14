@@ -23,6 +23,7 @@ from core.fhir.aidbox_json import (
 from core.parallel import resolve_worker_count
 from fhir.resources.R4B.resource import Resource
 from utils.fhir.identifier_systems import _SAFE_IDENTIFIER_SYSTEM_RE
+from utils.fhir.resource_ids import new_resource_id
 
 
 def _resources_module():
@@ -211,8 +212,10 @@ def _safe_error_label(exc: BaseException) -> str:
 # identifier is a date, not a CPR derivative: a hash of a CPR is not a
 # pseudonym — 10 digits with a date structure are broken by exhaustive search —
 # so that segment must never become one.
+#
+# RelatedPerson carries the spouse's CPR as its identifier.
 _PERSON_REFERABLE_TYPES = frozenset(
-    {"patient", "practitioner", "practitionerrole", "unknownresource"}
+    {"patient", "practitioner", "practitionerrole", "relatedperson", "unknownresource"}
 )
 
 
@@ -350,8 +353,6 @@ def batch_upsert_resources(
         — the error message itself is never carried, since it can embed
         resource content (for Patient resources the CPR).
     """
-    import uuid
-
     if identity_safe:
         from core.fhir.identity_upsert import batch_upsert_by_identity
 
@@ -382,7 +383,7 @@ def batch_upsert_resources(
         try:
             resource_id = getattr(resource, "id", None)
             if not resource_id:
-                resource_id = str(uuid.uuid4())
+                resource_id = new_resource_id()
                 resource.id = resource_id
 
             resource_json = json.loads(resource.json(exclude_none=True))

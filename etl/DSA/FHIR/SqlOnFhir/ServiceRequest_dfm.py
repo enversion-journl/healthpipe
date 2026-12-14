@@ -29,7 +29,6 @@ _SR_PRODUCERS = [
 sof_service_request_dfm = create_sof_dfm_asset(
     asset_name="sof_service_request_dfm",
     config_key="servicerequest_view",
-    checkpoint_resource="ServiceRequest",
     deps=_SR_PRODUCERS,
 )
 
@@ -39,7 +38,6 @@ sof_service_request_dfm = create_sof_dfm_asset(
 sof_service_request_supplementary_code_dfm = create_sof_dfm_asset(
     asset_name="sof_service_request_supplementary_code_dfm",
     config_key="servicerequest_supplementary_code_view",
-    checkpoint_resource="ServiceRequest_SupplementaryCode",
     deps=["fhir_sof_infrastructure", "sof_service_request_dfm"],
     description=(
         "Extract ServiceRequest_SupplementaryCode child view from Aidbox sof schema "

@@ -49,34 +49,27 @@ def _row(objekt_id: object) -> dict:
     }
 
 
-def test_ris_procedure_based_on_matches_service_request_identifier_numeric():
-    """Oracle NUMBER OBJEKT_ID arrives as a float. Both pipelines must normalize
+@pytest.mark.parametrize(
+    ("objekt_id", "expected"),
+    [(12345.0, "12345:1"), ("RIS-1", "RIS-1:1")],
+    ids=["oracle_number_as_float", "non_numeric_unchanged"],
+)
+def test_ris_procedure_based_on_matches_service_request_identifier(objekt_id, expected):
+    """Oracle NUMBER OBJEKT_ID arrives as a float. Both transforms must normalize it
     to the same value-space, otherwise Procedure.basedOn never resolves the
-    ServiceRequest. This cross-checks the two transforms on the *numeric* path
-    (the real production case), which a string OBJEKT_ID would mask."""
-    procedures = _transform_ris_ydelse_to_fhir([_row(12345.0)], _MockContext())
-    service_requests, _ = _transform_ris_ydelse_to_service_requests([_row(12345.0)], _MockContext())
+    ServiceRequest."""
+    procedures = _transform_ris_ydelse_to_fhir([_row(objekt_id)], _MockContext())
+    service_requests, _ = _transform_ris_ydelse_to_service_requests(
+        [_row(objekt_id)], _MockContext(), shak_to_sor={}
+    )
 
     assert len(procedures) == 1
     assert len(service_requests) == 1
     proc = procedures[0]
     sr = service_requests[0]
 
-    # The basedOn key the Procedure emits must equal the SR's business identifier.
     assert proc.basedOn[0].type == "ServiceRequest"
     assert proc.basedOn[0].identifier.system == SYSTEM_IFDB_RIS_YDELSE
     assert sr.identifier[0].system == SYSTEM_IFDB_RIS_YDELSE
-    assert proc.basedOn[0].identifier.value == sr.identifier[0].value == "12345:1"
-    # The Procedure's own identifier shares that normalized value-space too.
-    assert proc.identifier[0].value == "12345:1"
-
-
-def test_ris_procedure_based_on_string_objekt_id():
-    """Non-numeric OBJEKT_IDs pass through normalize_oracle_id unchanged."""
-    procedures = _transform_ris_ydelse_to_fhir([_row("RIS-1")], _MockContext())
-    service_requests, _ = _transform_ris_ydelse_to_service_requests([_row("RIS-1")], _MockContext())
-
-    proc = procedures[0]
-    sr = service_requests[0]
-    assert proc.identifier[0].value == "RIS-1:1"
-    assert proc.basedOn[0].identifier.value == sr.identifier[0].value == "RIS-1:1"
+    assert proc.basedOn[0].identifier.value == sr.identifier[0].value == expected
+    assert proc.identifier[0].value == expected

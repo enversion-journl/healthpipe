@@ -10,9 +10,17 @@
 server has never seen, posts a stub Patient to Aidbox
 (``fhir_patient_udredningsret``). Those stubs only become a dw_ek_Borger once
 ``ifdb_dfm_daily_job`` has run sof_patient_dfm -> ref_patient_borger ->
-dim_Borger -> dso_sync_dim_borger. This sensor fires the publish job on that
-job's success, so the staging rebuild resolves the citizen keys on its first
-attempt and DSO never sees dw_ek_Borger = -1 for a fresh forloeb.
+dim_Borger -> dso_sync_dim_borger. ``dwh_borger_keys_job`` follows that job and
+writes dw_sk_Borger on the udredningsret facts. This sensor fires the publish job
+when the borger-keys job has ended, so the staging rebuild resolves the citizen keys
+on its first attempt, DSO never sees dw_ek_Borger = -1 for a fresh forloeb, and the
+two jobs never write the facts at the same time.
+
+It is built once per status a run ends in (SUCCESS, FAILURE and CANCELED), so a
+borger-keys run that fails or is cancelled does not hold a new delivery back: the
+writer sets the keys on new rows itself, and the publish job runs the facts'
+borger-key assets again before their DSO sync. A run ends in exactly one of them, so
+the run_key still yields at most one publish per borger-keys run.
 
 Built after ``haiba_publish_sensor.py`` (spec section 8 in
 docs/source_systems/udredningsret/udredningsret_model.md); the three places the
@@ -40,9 +48,9 @@ recovery is needed. Failed/canceled attempts are retried before checking DSA
 counts; pending attempts are allowed to finish first.
 
 Asking for a *successful* publish rather than a requested one is deliberate. A
-publish that fails is retried on the next nightly success instead of being
-swallowed by run-key deduplication, and the run_key carries the triggering run
-id so each nightly success yields at most one attempt. That retry matters more
+publish that fails is retried after the next nightly borger-keys run instead of
+being swallowed by run-key deduplication, and the run_key carries the triggering
+run id so each borger-keys run yields at most one attempt. That retry matters more
 here than for HAIBA: the control total (decision U13) and the regrouping
 detector (U15) both fail the publish run outright, so a failed publish is a
 state the sensor must be able to walk out of on its own.
@@ -102,6 +110,14 @@ from sensors.publish_sensor_utils import (
 )
 
 SENSOR_NAME = "udredningsret_publish_sensor"
+FAILURE_SENSOR_NAME = "udredningsret_publish_after_failure_sensor"
+CANCELED_SENSOR_NAME = "udredningsret_publish_after_cancel_sensor"
+
+_SENSOR_NAMES = {
+    dg.DagsterRunStatus.SUCCESS: SENSOR_NAME,
+    dg.DagsterRunStatus.FAILURE: FAILURE_SENSOR_NAME,
+    dg.DagsterRunStatus.CANCELED: CANCELED_SENSOR_NAME,
+}
 
 # Tags carried by a publish run so the next tick can read its own history back.
 DELIVERY_SIGNATURE_TAG = "udredningsret/delivery_signature"
@@ -223,7 +239,7 @@ def evaluate(context, *, publish_job_name: str, mssql: MSSQLResource):
     except Exception as exc:  # a DB blip must not fail the tick
         return dg.SkipReason(
             f"{SENSOR_NAME}: could not read the udredningsret state from staging "
-            f"({type(exc).__name__}: {exc}). Retrying on the next success."
+            f"({type(exc).__name__}: {exc}). Retrying after the next borger-keys run."
         )
 
     if signature is None:
@@ -309,23 +325,25 @@ def evaluate(context, *, publish_job_name: str, mssql: MSSQLResource):
 
 
 def build_udredningsret_publish_sensor(
-    borger_chain_job: dg.JobDefinition | UnresolvedAssetJobDefinition,
+    monitored_job: dg.JobDefinition | UnresolvedAssetJobDefinition,
     publish_job: dg.JobDefinition | UnresolvedAssetJobDefinition,
+    *,
+    run_status: dg.DagsterRunStatus = dg.DagsterRunStatus.SUCCESS,
 ) -> dg.SensorDefinition:
-    """Build the sensor with concrete job references.
+    """Build the sensor on ``run_status`` (SUCCESS, FAILURE or CANCELED) of ``monitored_job``.
 
     Must be called **after** branch-postfixing so the sensor monitors and
     requests the correctly-named jobs.
     """
 
     @dg.run_status_sensor(
-        run_status=dg.DagsterRunStatus.SUCCESS,
-        monitored_jobs=[borger_chain_job],
+        run_status=run_status,
+        monitored_jobs=[monitored_job],
         request_jobs=[publish_job],
-        name=SENSOR_NAME,
+        name=_SENSOR_NAMES[run_status],
         default_status=get_sensor_default_status(),
         description=(
-            f"On {borger_chain_job.name} SUCCESS: publish the udredningsret DSA layer "
+            f"On {monitored_job.name} {run_status.value}: publish the udredningsret DSA layer "
             f"and sync it to DSO when meta.{LEVERANCE_TABLE} shows an unpublished "
             f"delivery, or re-publish while the Borger chain is still resolving "
             f"live forloeb left at dw_ek_Borger = {UNKNOWN_BORGER}. Runs after the "
@@ -344,7 +362,9 @@ def build_udredningsret_publish_sensor(
 
 __all__ = [
     "ARC_SOURCE_TABLES",
+    "CANCELED_SENSOR_NAME",
     "DELIVERY_SIGNATURE_TAG",
+    "FAILURE_SENSOR_NAME",
     "FORLOEB_FACT_TABLE",
     "SENSOR_NAME",
     "UNRESOLVED_TAG",

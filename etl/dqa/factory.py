@@ -73,6 +73,8 @@ def _param_hint(spec: CheckSpecification, subject: DqaSubject) -> str:
         return f"{table}.{p.get('target_key')} -> {p.get('source_table')}.{p.get('source_key')} (CPR-deduped)"
     if t == "fhir_server_reconciliation":
         return f"{table} vs FHIR server (Aidbox '{p.get('resource_table')}')"
+    if t == "sof_view_reconciliation":
+        return f"{table} vs sof.{p.get('view')}"
     if t == "completeness":
         return f"{p.get('source_query') and 'source'} -> DSA -> DSO ({table})"
     return p.get("source_table") or table

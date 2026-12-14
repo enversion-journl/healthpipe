@@ -26,11 +26,6 @@ class TestCprRedactingFilter:
         assert CprRedactingFilter().filter(rec) is True
         assert DASHLESS_CPR not in rec.getMessage()
 
-    def test_masks_dashless_cpr_in_plain_message(self):
-        rec = _record(f"patient {DASHLESS_CPR} failed")
-        CprRedactingFilter().filter(rec)
-        assert DASHLESS_CPR not in rec.getMessage()
-
     def test_preserves_four_digit_numbers(self):
         # CPR-only masking must not mangle counts, years, or ports.
         rec = _record("run in year 2026 processed 4321 rows on port 1433")

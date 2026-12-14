@@ -15,7 +15,7 @@
 
 
 -- ----------------------------------------------------------------------------
--- arc.ifdb_patient  (1:1 from IFDB.PATIENT_OPLYSNINGER_COLUMNA — 25 source columns)
+-- arc.ifdb_patient  (1:1 from IFDB.PATIENT_OPLYSNINGER_COLUMNA — 26 source columns)
 -- ----------------------------------------------------------------------------
 
 IF NOT EXISTS (
@@ -49,6 +49,7 @@ BEGIN
         [OPDATERET_TID]                  NVARCHAR(100)   NULL,
         [SLETTET]                        NVARCHAR(22)    NULL,
         [MODTIDSPUNKT]                   NVARCHAR(100)   NULL,
+        [JURIDISK_KOEN_SKIFTE_DATO]      NVARCHAR(100)   NULL,
 
         -- DWH audit columns
         [dw_timestamp_insert]            DATETIME2(0)    NOT NULL,

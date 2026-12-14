@@ -916,6 +916,13 @@ FHIR_SYNC_CONFIGS = {
         mode="watermark",
         watermark_column="dw_timestamp_update",
     ),
+    "fhir_related_person": SyncTableConfig(
+        schema="fhir",
+        table="RelatedPerson",
+        primary_key="related_person_id",
+        mode="watermark",
+        watermark_column="dw_timestamp_update",
+    ),
     # Staff from SilkeborgData and EPJI. Both sources run their whole chain in
     # practitioner_daily_job, so the sync sits in its own group (see sync_fhir). The
     # sync is source-agnostic: it copies whatever the SOF merge put in staging.

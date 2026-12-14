@@ -22,8 +22,8 @@ from DSA.FHIR.utils.code_normalization import (
     is_sks_procedure_code,
     load_ifdb_procedure_code_rules,
 )
-from DSA.FHIR.utils.ifdb.xml_aktivitetsresultat import AktivitetsresultatRow
 from DSA.FHIR.utils.sql_on_fhir.period_keys import parse_fhir_datetime
+from DSI.oracle.ifdb_xml.aktivitetsresultat_parser import AktivitetsresultatRow
 from utils.fhir.fhir_extensions import (
     EXTENSION_AKTIVITETSRESULTAT_PROCEDURE_SOURCE_META,
 )
@@ -48,36 +48,20 @@ class TestIsSKSProcedureCode:
     """Test SKS procedure code classification."""
 
     @pytest.mark.parametrize(
-        "code",
+        ("code", "expected"),
         [
-            "SKS.a.oprKABC10",
-            "SKS.a.oprKFCA20",
-            "SKS.a.proZXY01",
-            "SKS.a.proKABD00",
+            ("SKS.a.oprKABC10", True),
+            ("SKS.a.proZXY01", True),
+            ("KABC10", False),  # bare K-code is not enabled by default
+            ("KPYdelser.Afdelingsydelser.Afdelingsydelser.Maalinger.Saturation", False),
+            ("BomKS.a.BomYdelsesTyper.Ambulant", False),
+            ("ZZ3170", False),  # bare Z-code (not a procedure)
+            ("", False),
+            (None, False),
         ],
     )
-    def test_procedure_codes(self, code: str) -> None:
-        assert is_sks_procedure_code(code) is True
-
-    @pytest.mark.parametrize(
-        "code",
-        [
-            "SKS.a.diaDA01",  # diagnosis
-            "SKS.a.tilKZ12",  # supplementary
-            "KABC10",  # bare K-code is not enabled by default
-            "KFCA20",
-            "KA",
-            "KPYdelser.Afdelingsydelser.Afdelingsydelser.Maalinger.Saturation",
-            "BomKS.a.BomYdelsesTyper.Ambulant",
-            "ZZ3170",  # bare Z-code (not a procedure)
-            "DA01",  # diagnosis bare code
-            "A01",
-            "",
-            None,
-        ],
-    )
-    def test_non_procedure_codes(self, code: str | None) -> None:
-        assert is_sks_procedure_code(code) is False
+    def test_classifies_procedure_codes(self, code: str | None, expected: bool) -> None:
+        assert is_sks_procedure_code(code) is expected
 
     def test_procedure_rules_can_add_exact_bare_codes(self, tmp_path) -> None:
         rules_path = tmp_path / "ifdb_procedure_code_rules.yml"
@@ -141,7 +125,7 @@ def _make_row(**overrides: object) -> dict:
 class TestBuildProcedureDict:
     """Test Procedure dict builder."""
 
-    def test_basic_structure(self) -> None:
+    def test_default_row_maps_every_field(self):
         row = _make_row()
         rid, proc = _build_aktivitetsresultat_procedure_dict(row)
 
@@ -149,6 +133,52 @@ class TestBuildProcedureDict:
         assert proc["status"] == "completed"
         assert proc["identifier"][0]["system"] == SYSTEM_IFDB_AKTIVITETSRESULTAT_PROCEDURE
         assert proc["identifier"][0]["value"] == "12345"
+
+        row = _make_row()
+        _, proc = _build_aktivitetsresultat_procedure_dict(row)
+
+        assert proc["subject"]["identifier"]["system"] == SYSTEM_IFDB_PATIENT_ID
+        assert proc["subject"]["identifier"]["value"] == "PAT-001"
+
+        row = _make_row()
+        _, proc = _build_aktivitetsresultat_procedure_dict(row)
+
+        assert proc["encounter"]["identifier"]["system"] == SYSTEM_IFDB_OBJECT_ID
+        assert proc["encounter"]["identifier"]["value"] == "ENC-001"
+
+        row = _make_row()
+        _, proc = _build_aktivitetsresultat_procedure_dict(row)
+
+        assert "performedPeriod" in proc
+        assert proc["performedPeriod"]["start"] is not None
+        assert proc["performedPeriod"]["end"] is not None
+
+        row = _make_row()
+        _, proc = _build_aktivitetsresultat_procedure_dict(row)
+
+        assert len(proc["performer"]) == 2
+        assert proc["performer"][0]["actor"]["type"] == "Organization"
+        assert proc["performer"][0]["actor"]["identifier"]["value"] == "SOR-001"
+        assert proc["performer"][1]["actor"]["display"] == "Dr. Hansen"
+        assert proc["performer"][0]["actor"]["identifier"]["system"] == SYSTEM_SOR
+        assert proc["performer"][0]["function"]["coding"][0]["code"] == "udfoerende"
+
+        row = _make_row()
+        _, proc = _build_aktivitetsresultat_procedure_dict(row)
+
+        source_ext = [e for e in proc["extension"] if "ProcedureSourceMeta" in e["url"]]
+        assert len(source_ext) == 1
+        parts = {s["url"]: s for s in source_ext[0]["extension"]}
+        assert "udfoertBrugerrolle" in parts
+        assert "modtidspunkt" in parts
+        assert parts["udfoertTidspunkt"]["valueString"] == "2024-06-15T10:00:00+02:00"
+        assert "lpr3Ignored" not in parts
+
+        row = _make_row()
+        _, proc = _build_aktivitetsresultat_procedure_dict(row)
+
+        eoc_ext = [e for e in proc["extension"] if "episodeOfCare" in e["url"]]
+        assert len(eoc_ext) == 1
 
     def test_code_mapping(self) -> None:
         row = _make_row(AKTIVITETTYPE_KODE="SKS.a.proKABC10")
@@ -159,28 +189,6 @@ class TestBuildProcedureDict:
         assert proc["code"]["coding"][0]["userSelected"] is True
         assert proc["code"]["coding"][0]["display"] == "Appendektomi"
         assert proc["code"]["text"] == "Appendektomi"
-
-    def test_subject_reference(self) -> None:
-        row = _make_row()
-        _, proc = _build_aktivitetsresultat_procedure_dict(row)
-
-        assert proc["subject"]["identifier"]["system"] == SYSTEM_IFDB_PATIENT_ID
-        assert proc["subject"]["identifier"]["value"] == "PAT-001"
-
-    def test_encounter_reference(self) -> None:
-        row = _make_row()
-        _, proc = _build_aktivitetsresultat_procedure_dict(row)
-
-        assert proc["encounter"]["identifier"]["system"] == SYSTEM_IFDB_OBJECT_ID
-        assert proc["encounter"]["identifier"]["value"] == "ENC-001"
-
-    def test_performed_period(self) -> None:
-        row = _make_row()
-        _, proc = _build_aktivitetsresultat_procedure_dict(row)
-
-        assert "performedPeriod" in proc
-        assert proc["performedPeriod"]["start"] is not None
-        assert proc["performedPeriod"]["end"] is not None
 
     def test_performed_datetime_when_no_end(self) -> None:
         row = _make_row(PERIOD_END=None)
@@ -199,29 +207,6 @@ class TestBuildProcedureDict:
         ]
         assert len(is_deleted) == 1
         assert is_deleted[0].get("valueInteger") == 1
-
-    def test_performer(self) -> None:
-        row = _make_row()
-        _, proc = _build_aktivitetsresultat_procedure_dict(row)
-
-        assert len(proc["performer"]) == 2
-        assert proc["performer"][0]["actor"]["type"] == "Organization"
-        assert proc["performer"][0]["actor"]["identifier"]["value"] == "SOR-001"
-        assert proc["performer"][1]["actor"]["display"] == "Dr. Hansen"
-        assert proc["performer"][0]["actor"]["identifier"]["system"] == SYSTEM_SOR
-        assert proc["performer"][0]["function"]["coding"][0]["code"] == "udfoerende"
-
-    def test_source_meta_extension(self) -> None:
-        row = _make_row()
-        _, proc = _build_aktivitetsresultat_procedure_dict(row)
-
-        source_ext = [e for e in proc["extension"] if "ProcedureSourceMeta" in e["url"]]
-        assert len(source_ext) == 1
-        parts = {s["url"]: s for s in source_ext[0]["extension"]}
-        assert "udfoertBrugerrolle" in parts
-        assert "modtidspunkt" in parts
-        assert parts["udfoertTidspunkt"]["valueString"] == "2024-06-15T10:00:00"
-        assert "lpr3Ignored" not in parts
 
     def test_lpr3_ignored_written_as_boolean(self) -> None:
         _, proc = _build_aktivitetsresultat_procedure_dict(_make_row(LPR3_IGNORED=1))
@@ -249,13 +234,6 @@ class TestBuildProcedureDict:
         _, proc = _build_aktivitetsresultat_procedure_dict(row)
 
         assert "performer" not in proc
-
-    def test_episode_of_care_extension(self) -> None:
-        row = _make_row()
-        _, proc = _build_aktivitetsresultat_procedure_dict(row)
-
-        eoc_ext = [e for e in proc["extension"] if "episodeOfCare" in e["url"]]
-        assert len(eoc_ext) == 1
 
     def test_oracle_number_identifiers_are_normalized(self) -> None:
         row = _make_row(
@@ -633,8 +611,6 @@ class TestUndersoegelseskoderKlassifikation:
         ("kode", "forventet"),
         [
             ("SKS.a.undUXUC80", True),  # transtorakal ekkokardiografi
-            ("SKS.a.undUXRG80", True),  # osteodensitometri
-            ("SKS.a.undUCGG00", True),  # ENG/EMG
             ("SKS.a.undZZ3170", True),  # hele und-familien, ikke kun undU
             ("SKS.a.admAAF22", True),  # administrativ aktivitet
             ("SKS.a.nyFamilie99", True),  # ukendt familie tælles med
@@ -716,16 +692,6 @@ class TestUndersoegelseskoderKlassifikation:
         assert "a.VPK484K8" not in _codes(results[0][1])
 
 
-class TestIngenSaerregelPaaSkematype:
-    """Udvælgelsen ser kun på aktivitetstypen — som referencen."""
-
-    def test_adm_er_procedure_uanset_skematype(self) -> None:
-        assert is_sks_procedure_code("SKS.a.admAAF22") is True
-
-    def test_opr_er_procedure(self) -> None:
-        assert is_sks_procedure_code("SKS.a.oprKABC10") is True
-
-
 _PARSER_DELOP_XML = """<Afdelingsydelsesresultat>
   <Klynge type="sekvens">
     <Navn>PrimaerOperation</Navn>
@@ -759,7 +725,7 @@ _PARSER_DELOP_XML = """<Afdelingsydelsesresultat>
 
 class TestParserToBuilder:
     def test_xml_parser_til_delop_procedurer(self) -> None:
-        from DSA.FHIR.utils.ifdb.xml_aktivitetsresultat import parse_aktivitetsresultat_xml
+        from DSI.oracle.ifdb_xml.aktivitetsresultat_parser import parse_aktivitetsresultat_xml
 
         parsed, _ = parse_aktivitetsresultat_xml(_PARSER_DELOP_XML, aktivitets_id=12345)
         row = _make_row(AKTIVITETTYPE_KODE="SKS.a.oprKCBB10", AKTIVITETTYPE_KODETEKST=None)

@@ -10,6 +10,7 @@ dso_lineage:
   Domain: [FHIR]
   Description: "FHIR Patient ressource — dk-core compliant. Type 1 (én aktuel række pr. patient). adresse-historik (Type 2) ligger i fhir.Patient_Address."
   Grain: "Én række pr. patient (patient_id)"
+  Privacy: "Tabellen bærer personoplysninger om borgere: CPR-numre (aktuelt, tidligere, erstatnings-CPR samt moderens og faderens), navn, køn, fødselsdato og læge. For en borger med navne- og adressebeskyttelse står navnet som Navnebeskyttet. Adgangen følger DSO's almindelige adgangsstyring og er ikke kolonnebegrænset."
   FhirResource: Patient
   Profile: "http://hl7.dk/fhir/core/StructureDefinition/dk-core-patient"
 
@@ -34,6 +35,9 @@ dso_lineage:
     dw_is_deleted:      "urn:fhir:isDeleted"
     mother_identifier:  "http://example.org/fhir/StructureDefinition/motherIdentifier"  # mor-CPR (alternativ: Patient.link → RelatedPerson)
     father_identifier:  "http://example.org/fhir/StructureDefinition/fatherIdentifier"  # far-CPR (alternativ: Patient.link → RelatedPerson)
+    person_status:      "http://example.org/fhir/StructureDefinition/personStatus"
+    legal_gender_change: "http://example.org/fhir/StructureDefinition/legalGenderChange"
+    residence_parish:   "http://example.org/fhir/StructureDefinition/residenceParish"
 
   SourceSystems:
     - ifdb:         [IFDB.PATIENT_OPLYSNINGER_COLUMNA]
@@ -48,23 +52,23 @@ dso_lineage:
     # ------------------------------------------------------------------
     # Identifiers (dk-core slices)
     # ------------------------------------------------------------------
-    patient_id:                { Type: PK,  DataType: NVARCHAR(255), FhirPath: "id",                                                                       Description: "FHIR resource id (Aidbox) — kanonisk borger-identitet. Mappes til INT-surrogatet dw_ek_Borger via ref.PatientToBorger." }
-    patient_ssn:               { DataType: NVARCHAR(10),  FhirPath: "identifier.where(system='urn:dk:cpr').value",                            Source: [datafordeler.CPR.Person.Personnummer, ifdb.IFDB.PATIENT_OPLYSNINGER_COLUMNA.CPR, haiba.cases_infektion.cprnr, haiba.cases_ssi.cprnr, sds_drg.DRG.DRGKONTAKT.CPR, sds_drg.DRGPSYK.Psyk_kontakt.CPRnummer, sds_udredningsret.LPR_Udredningsret.UdredningsretMont.CPR],           Description: "Aktuelt CPR (dk-core slice 'cpr' — system: identifier_systems.SYSTEM_CPR). Primær: datafordeler; fallback: IFDB indtil leveringen er stabil. Registerkilderne HAIBA, DRG og udredningsret leverer kun personnummeret (stub-ressourcer)." }
+    patient_id:                { Type: PK,  DataType: NVARCHAR(255), FhirPath: "id",                                                                       Description: "FHIR-id for borgeren; borgerens entydige identitet i FHIR-tabellerne. Mappes til dw_ek_Borger i dim.Borger." }
+    patient_ssn:               { DataType: NVARCHAR(10),  FhirPath: "identifier.where(system='urn:dk:cpr').value",                            Source: [datafordeler.CPR.Person.Personnummer, ifdb.IFDB.PATIENT_OPLYSNINGER_COLUMNA.CPR, haiba.cases_infektion.cprnr, haiba.cases_ssi.cprnr, sds_drg.DRG.DRGKONTAKT.CPR, sds_drg.DRGPSYK.Psyk_kontakt.CPRnummer, sds_udredningsret.LPR_Udredningsret.UdredningsretMont.CPR],           Description: "Borgerens aktuelle CPR-nummer. Primært fra Datafordeleren, ellers fra IFDB. Registerkilderne HAIBA, DRG og udredningsret leverer kun CPR-nummeret." }
     previous_ssn:              { DataType: NVARCHAR(10),  FhirPath: "identifier.where(system='urn:dk:cpr' and use='old').value",              Source: [datafordeler.CPR.Person.TidligerePersonnummer], Description: "Forrige CPR ved CPR-skifte (identifier m. use='old' inden for cpr-slice). Kun CPR-registeret (recordtype 022) — EPJ-transformen mapper ikke TIDLIGERE_CPR, så IFDB er ikke en kilde." }
-    x_ecpr:                    { DataType: NVARCHAR(50),  FhirPath: "identifier.where(system='urn:oid:1.2.208.176.1.5.X').value",                         Source: [datafordeler.CPR.Person.XECPR],                                                             Description: "Nationalt erstatnings-CPR (dk-core slice 'x-ecpr' — system: identifier_systems.SYSTEM_X_ECPR). Datafordeler/IFDB — afventer leverance." }
-    d_ecpr:                    { DataType: NVARCHAR(50),  FhirPath: "identifier.where(system='urn:oid:1.2.208.176.1.5.D').value",                         Source: [datafordeler.CPR.Person.DECPR],                                                             Description: "Regional/decentralt erstatnings-CPR (dk-core slice 'd-ecpr' — system: identifier_systems.SYSTEM_D_ECPR). Datafordeler/IFDB — afventer leverance." }
-    ifdb_patient_id:           { DataType: NVARCHAR(255), FhirPath: "identifier.where(system='urn:source:ifdb:patient_id').value",                Source: [ifdb.IFDB.PATIENT_OPLYSNINGER_COLUMNA.PATIENT_ID],    FK-None: true, Description: "IFDB patient_id (system: identifier_systems.SYSTEM_IFDB_PATIENT_ID) — bevares som ekstra identifier til staging-joins; kilde-id, ikke en fladtabel-reference." }
+    x_ecpr:                    { DataType: NVARCHAR(50),  FhirPath: "identifier.where(system='urn:oid:1.2.208.176.1.5.X').value",                         Source: [datafordeler.CPR.Person.XECPR],                                                             Description: "Borgerens nationale erstatnings-CPR-nummer, fra Datafordeleren eller IFDB." }
+    d_ecpr:                    { DataType: NVARCHAR(50),  FhirPath: "identifier.where(system='urn:oid:1.2.208.176.1.5.D').value",                         Source: [datafordeler.CPR.Person.DECPR],                                                             Description: "Borgerens regionale (decentrale) erstatnings-CPR-nummer, fra Datafordeleren eller IFDB." }
+    ifdb_patient_id:           { DataType: NVARCHAR(255), FhirPath: "identifier.where(system='urn:source:ifdb:patient_id').value",                Source: [ifdb.IFDB.PATIENT_OPLYSNINGER_COLUMNA.PATIENT_ID],    FK-None: true, Description: "Borgerens patient-id i IFDB. Et kilde-id og ikke en reference til en anden tabel." }
 
     # ------------------------------------------------------------------
     # Status (dk-core: Patient.active, Patient.deceased)
     # ------------------------------------------------------------------
-    active:                    { DataType: BIT,           FhirPath: "active",                                  Source: [datafordeler.CPR.Person.Status, ifdb.IFDB.PATIENT_OPLYSNINGER_COLUMNA.PERSON_STATUSKODE], Expr: "CPR's statuskode: 01, 03, 05 og 07 er aktive; 20-90 er inaktive (80 = udrejst, 90 = død). Primær: datafordeler; fallback: IFDB." }
-    deceased:                  { DataType: BIT,           FhirPath: "deceasedBoolean",                         Source: [datafordeler.CPR.Person.Status, ifdb.IFDB.PATIENT_OPLYSNINGER_COLUMNA.PERSON_STATUSKODE], Expr: "true ved CPR's statuskode 90 (død). Primær: datafordeler; fallback: IFDB." }
+    active:                    { DataType: BIT,           FhirPath: "active",                                  Source: [datafordeler.CPR.Person.Status, ifdb.IFDB.PATIENT_OPLYSNINGER_COLUMNA.PERSON_STATUSKODE], Expr: "CPR's statuskode: 01, 03, 05 og 07 er aktive; 20-90 er inaktive (80 = udrejst, 90 = død). Primær: datafordeler; fallback: IFDB.", Description: "1 hvis borgeren er aktiv i CPR-registeret, 0 hvis borgeren er inaktiv (fx udrejst eller død)." }
+    deceased:                  { DataType: BIT,           FhirPath: "deceasedBoolean",                         Source: [datafordeler.CPR.Person.Status, ifdb.IFDB.PATIENT_OPLYSNINGER_COLUMNA.PERSON_STATUSKODE], Expr: "true ved CPR's statuskode 90 (død). Primær: datafordeler; fallback: IFDB.", Description: "1 hvis borgeren er død, ellers 0." }
 
     # ------------------------------------------------------------------
     # Name (dk-core slice 'official' — cardinality 0..1, fladet ud)
     # ------------------------------------------------------------------
-    name_use:                  { DataType: NVARCHAR(20),  FhirPath: "name.where(use='official').use",          Expr: "Konstant 'official'" }
+    name_use:                  { DataType: NVARCHAR(20),  FhirPath: "name.where(use='official').use",          Expr: "Konstant 'official'", Description: "Navnets anvendelse; altid official (det officielle navn)." }
     name_given:                { DataType: NVARCHAR(500), FhirPath: "name.where(use='official').given.join(' ')", Source: [datafordeler.CPR.Person.Fornavne, ifdb.IFDB.PATIENT_OPLYSNINGER_COLUMNA.FORNAVNE], Description: "Primær: datafordeler; fallback: IFDB. Tom for en borger med navne- og adressebeskyttelse." }
     name_family:               { DataType: NVARCHAR(255), FhirPath: "name.where(use='official').family",       Source: [datafordeler.CPR.Person.Efternavn, ifdb.IFDB.PATIENT_OPLYSNINGER_COLUMNA.EFTERNAVN], Description: "Primær: datafordeler; fallback: IFDB. 'Navnebeskyttet' for en borger med navne- og adressebeskyttelse." }
     name_text:                 { DataType: NVARCHAR(500), FhirPath: "name.where(use='official').text",         Source: [datafordeler.CPR.Person.Adresseringsnavn], Description: "Adresseringsnavn (typisk det navn der står på post). 'Navnebeskyttet' for en borger med navne- og adressebeskyttelse." }
@@ -72,7 +76,7 @@ dso_lineage:
     # ------------------------------------------------------------------
     # Demografi (dk-core: gender, birthDate)
     # ------------------------------------------------------------------
-    gender:                    { DataType: NVARCHAR(20),  FhirPath: "gender",                                  Source: [datafordeler.CPR.Person.Koen, ifdb.IFDB.PATIENT_OPLYSNINGER_COLUMNA.KOEN_KODE], Expr: "Map M→male, K→female; aktuelt køn (juridisk skifte respekteret). Primær: datafordeler; fallback: IFDB." }
+    gender:                    { DataType: NVARCHAR(20),  FhirPath: "gender",                                  Source: [datafordeler.CPR.Person.Koen, ifdb.IFDB.PATIENT_OPLYSNINGER_COLUMNA.KOEN_KODE], Expr: "Map M→male, K→female; aktuelt køn (juridisk skifte respekteret). Primær: datafordeler; fallback: IFDB.", Description: "Borgerens køn: male eller female." }
     birth_date:                { DataType: DATE,          FhirPath: "birthDate",                               Source: [datafordeler.CPR.Person.Foedselsdato, ifdb.IFDB.PATIENT_OPLYSNINGER_COLUMNA.FOEDSELSDATO], Description: "Primær: datafordeler; fallback: IFDB." }
 
     # ------------------------------------------------------------------
@@ -85,40 +89,45 @@ dso_lineage:
     # General practitioner (dk-core slice — egen læge)
     # ------------------------------------------------------------------
     gp_display:                { DataType: NVARCHAR(500), FhirPath: "generalPractitioner.display",                                                          Source: [ifdb.IFDB.PATIENT_OPLYSNINGER_COLUMNA.LAEGENAVN], Description: "Kun IFDB — CPR-registerets filudtræk indeholder ingen læge- eller sundhedskortoplysninger." }
-    gp_identifier:             { DataType: NVARCHAR(50),  FhirPath: "generalPractitioner.identifier.where(system='urn:oid:1.2.208.176.1.4').value",                     Source: [ifdb.IFDB.PATIENT_OPLYSNINGER_COLUMNA.LAEGENUMMER], Description: "Ydernummer (system: identifier_systems.SYSTEM_YDERNUMMER). Kun IFDB — filudtrækket fra CPR-registeret har ingen egen læge." }
+    gp_identifier:             { DataType: NVARCHAR(50),  FhirPath: "generalPractitioner.identifier.where(system='urn:oid:1.2.208.176.1.4').value",                     Source: [ifdb.IFDB.PATIENT_OPLYSNINGER_COLUMNA.LAEGENUMMER], Description: "Ydernummer på borgerens praktiserende læge. Kun fra IFDB; CPR-registeret har ingen oplysning om læge." }
 
     # ------------------------------------------------------------------
     # statsborgerskab (HL7 international extension patient-citizenship)
     # ------------------------------------------------------------------
-    citizenship_code:          { DataType: NVARCHAR(8),   FhirPath: "extension('http://hl7.org/fhir/StructureDefinition/patient-citizenship').extension('code').valueCodeableConcept.coding.code",    Source: [datafordeler.CPR.Person.Statsborgerskab],     Description: "Datafordeler — planlagt; ISO 3166-1 alpha-2/3" }
-    citizenship_display:       { DataType: NVARCHAR(255), FhirPath: "extension('http://hl7.org/fhir/StructureDefinition/patient-citizenship').extension('code').valueCodeableConcept.coding.display", Source: [datafordeler.CPR.Person.StatsborgerskabTekst] }
+    citizenship_code:          { DataType: NVARCHAR(8),   FhirPath: "extension('http://hl7.org/fhir/StructureDefinition/patient-citizenship').extension('code').valueCodeableConcept.coding.code",    Source: [datafordeler.CPR.Person.Statsborgerskab],     Description: "Kode for borgerens statsborgerskab (ISO 3166-1)." }
+    citizenship_display:       { DataType: NVARCHAR(255), FhirPath: "extension('http://hl7.org/fhir/StructureDefinition/patient-citizenship').extension('code').valueCodeableConcept.coding.display", Source: [datafordeler.CPR.Person.StatsborgerskabTekst], Description: "Borgerens statsborgerskab." }
 
     # ------------------------------------------------------------------
     # Familierelationer (region-interne extensions; alternativ: Patient.link → RelatedPerson)
     # ------------------------------------------------------------------
-    mother_ssn:                { DataType: NVARCHAR(10),  FhirPath: "extension('http://example.org/fhir/StructureDefinition/motherIdentifier').valueIdentifier.value", Source: [datafordeler.CPR.Person.MorCPR],   Description: "Datafordeler — planlagt; intern extension — final modeling (extension vs Patient.link) afventer beslutning" }
-    father_ssn:                { DataType: NVARCHAR(10),  FhirPath: "extension('http://example.org/fhir/StructureDefinition/fatherIdentifier').valueIdentifier.value", Source: [datafordeler.CPR.Person.FarCPR],   Description: "Datafordeler — planlagt; samme overvejelse som mother_ssn" }
+    mother_ssn:                { DataType: NVARCHAR(10),  FhirPath: "extension('http://example.org/fhir/StructureDefinition/motherIdentifier').valueIdentifier.value", Source: [datafordeler.CPR.Person.MorCPR],   Description: "Moderens CPR-nummer." }
+    father_ssn:                { DataType: NVARCHAR(10),  FhirPath: "extension('http://example.org/fhir/StructureDefinition/fatherIdentifier').valueIdentifier.value", Source: [datafordeler.CPR.Person.FarCPR],   Description: "Faderens CPR-nummer." }
+    person_status_code:        { DataType: NVARCHAR(2),   FhirPath: "extension('http://example.org/fhir/StructureDefinition/personStatus').extension('code').valueString", Source: [datafordeler.CPR.Person.Status, ifdb.IFDB.PATIENT_OPLYSNINGER_COLUMNA.PERSON_STATUSKODE], Description: "CPR's personstatus som tocifret kode: 01, 03, 05 og 07 er aktive; 20 administrativt, 30 annulleret, 50 slettet, 60 ændret personnummer, 70 forsvundet, 80 udrejst, 90 død. Primær: CPR; fallback: IFDB." }
+    person_status_date:        { DataType: DATE,          FhirPath: "extension('http://example.org/fhir/StructureDefinition/personStatus').extension('date').valueDate", Source: [datafordeler.CPR.Person.StatusHaendelsesdato], Description: "Den dato, statussen gælder fra, når CPR angiver den; ved status 90 er det dødsdatoen." }
+    legal_gender_change_date:  { DataType: DATE,          FhirPath: "extension('http://example.org/fhir/StructureDefinition/legalGenderChange').valueDate", Source: [ifdb.IFDB.PATIENT_OPLYSNINGER_COLUMNA.JURIDISK_KOEN_SKIFTE_DATO], Description: "Datoen for juridisk kønsskifte, som den står i EPJ." }
 
     # ------------------------------------------------------------------
     # Privacy / kontekst (region-interne extensions + meta)
     # ------------------------------------------------------------------
-    address_protection:        { DataType: BIT,           FhirPath: "extension('http://example.org/fhir/StructureDefinition/address-protection').valueBoolean", Source: [datafordeler.CPR.Person.Adressebeskyttelse, ifdb.IFDB.PATIENT_OPLYSNINGER_COLUMNA.HAR_ADRESSEBESKYTTELSE], Expr: "1 = navne- og adressebeskyttelse (CPR-registerets beskyttelsestype 1) gælder i dag; 0 when the extension is absent. NOT NULL DEFAULT 0. Et ja fra enten datafordeler eller IFDB sætter flaget, også når den anden kilde siger nej. Lokalvejviser- og markedsføringsbeskyttelse (type 2 og 3) sætter ikke flaget." }
+    address_protection:        { DataType: BIT,           FhirPath: "extension('http://example.org/fhir/StructureDefinition/address-protection').valueBoolean", Source: [datafordeler.CPR.Person.Adressebeskyttelse, ifdb.IFDB.PATIENT_OPLYSNINGER_COLUMNA.HAR_ADRESSEBESKYTTELSE], Expr: "1 = navne- og adressebeskyttelse (CPR-registerets beskyttelsestype 1) gælder i dag; 0 when the extension is absent. NOT NULL DEFAULT 0. Et ja fra enten datafordeler eller IFDB sætter flaget, også når den anden kilde siger nej. Lokalvejviser- og markedsføringsbeskyttelse (type 2 og 3) sætter ikke flaget.", Description: "1 hvis borgeren har navne- og adressebeskyttelse, ellers 0." }
     municipality_code:         { DataType: NVARCHAR(8),   FhirPath: "extension('http://example.org/fhir/StructureDefinition/residenceMunicipality').valueCodeableConcept.coding.code", Source: [datafordeler.CPR.Adresse.Kommunekode, ifdb.IFDB.PATIENT_OPLYSNINGER_COLUMNA.KOMMUNEKODE], Description: "Kommunekoden på borgerens gældende adresse, firecifret. NULL for en borger uden gældende adresse og for en borger med navne- og adressebeskyttelse." }
-    discretion_flag:           { DataType: BIT,           FhirPath: "extension('http://example.org/fhir/StructureDefinition/discretionFlag').valueBoolean",    Source: [ifdb.IFDB.PATIENT_OPLYSNINGER_COLUMNA.OENSKER_DISKRETION] }
+    parish_code:               { DataType: NVARCHAR(4),   FhirPath: "extension('http://example.org/fhir/StructureDefinition/residenceParish').valueCodeableConcept.coding.code", Source: [datafordeler.CPR.Adresse.Sognekode], Description: "Sognekoden for den nuværende adresse. NULL ved navne- og adressebeskyttelse, uden gældende adresse eller sogn i CPR, og for borgere uden for CPR-abonnementet." }
+    parish_name:               { DataType: NVARCHAR(60),  FhirPath: "extension('http://example.org/fhir/StructureDefinition/residenceParish').valueCodeableConcept.coding.display", Source: [datafordeler.CPR.Adresse.Sognenavn], Description: "Sognets navn for den nuværende adresse. NULL ved navne- og adressebeskyttelse, uden gældende adresse eller sogn i CPR, og for borgere uden for CPR-abonnementet." }
+    discretion_flag:           { DataType: BIT,           FhirPath: "extension('http://example.org/fhir/StructureDefinition/discretionFlag').valueBoolean",    Source: [ifdb.IFDB.PATIENT_OPLYSNINGER_COLUMNA.OENSKER_DISKRETION], Description: "1 hvis borgeren ønsker diskretion, ellers 0." }
     medcom_test_person:        { DataType: BIT,           FhirPath: "meta.tag.where(code='test').exists()",    Source: [ifdb.IFDB.PATIENT_OPLYSNINGER_COLUMNA.MEDCOM_TESTPERSON],                                     Description: "Tagget som testperson via meta.tag" }
 
     # ------------------------------------------------------------------
     # Distrikt (region lokale ekstensioner — ikke i dk-core)
     # ------------------------------------------------------------------
-    district_code:             { DataType: NVARCHAR(20),  FhirPath: "extension('http://example.org/fhir/StructureDefinition/district').extension('code').valueString",       Source: [ifdb.IFDB.PATIENT_OPLYSNINGER_COLUMNA.PERSON_DISTRIKTKODE] }
-    district_text:             { DataType: NVARCHAR(100), FhirPath: "extension('http://example.org/fhir/StructureDefinition/district').extension('text').valueString",       Source: [ifdb.IFDB.PATIENT_OPLYSNINGER_COLUMNA.PERSON_DISTRIKTKODETEKST] }
-    social_district_code:      { DataType: NVARCHAR(32),  FhirPath: "extension('http://example.org/fhir/StructureDefinition/social-district').extension('code').valueString", Source: [ifdb.IFDB.PATIENT_OPLYSNINGER_COLUMNA.PERSON_SOCIALDISTRIKTKODE] }
-    social_district_text:      { DataType: NVARCHAR(100), FhirPath: "extension('http://example.org/fhir/StructureDefinition/social-district').extension('text').valueString", Source: [ifdb.IFDB.PATIENT_OPLYSNINGER_COLUMNA.PERSON_SOCIALDISTRIKTKODETEKST] }
+    district_code:             { DataType: NVARCHAR(20),  FhirPath: "extension('http://example.org/fhir/StructureDefinition/district').extension('code').valueString",       Source: [ifdb.IFDB.PATIENT_OPLYSNINGER_COLUMNA.PERSON_DISTRIKTKODE], Description: "Kode for borgerens distrikt." }
+    district_text:             { DataType: NVARCHAR(100), FhirPath: "extension('http://example.org/fhir/StructureDefinition/district').extension('text').valueString",       Source: [ifdb.IFDB.PATIENT_OPLYSNINGER_COLUMNA.PERSON_DISTRIKTKODETEKST], Description: "Tekst til borgerens distriktskode." }
+    social_district_code:      { DataType: NVARCHAR(32),  FhirPath: "extension('http://example.org/fhir/StructureDefinition/social-district').extension('code').valueString", Source: [ifdb.IFDB.PATIENT_OPLYSNINGER_COLUMNA.PERSON_SOCIALDISTRIKTKODE], Description: "Kode for borgerens socialdistrikt." }
+    social_district_text:      { DataType: NVARCHAR(100), FhirPath: "extension('http://example.org/fhir/StructureDefinition/social-district').extension('text').valueString", Source: [ifdb.IFDB.PATIENT_OPLYSNINGER_COLUMNA.PERSON_SOCIALDISTRIKTKODETEKST], Description: "Tekst til borgerens socialdistriktskode." }
 
     # ------------------------------------------------------------------
     # Audit (meta + region-interne)
     # ------------------------------------------------------------------
-    modtidspunkt:              { DataType: DATETIME2,     FhirPath: "extension('http://example.org/fhir/StructureDefinition/modtidspunkt').valueDateTime", Source: [ifdb.IFDB.PATIENT_OPLYSNINGER_COLUMNA.MODTIDSPUNKT] }
+    modtidspunkt:              { DataType: DATETIME2,     FhirPath: "extension('http://example.org/fhir/StructureDefinition/modtidspunkt').valueDateTime", Source: [ifdb.IFDB.PATIENT_OPLYSNINGER_COLUMNA.MODTIDSPUNKT], Description: "Tidspunktet, hvor patienten sidst blev oprettet, ændret eller slettet i kilden. Kun udfyldt for borgere, der kendes fra IFDB." }
     cpr_updated:               { DataType: DATE,          FhirPath: "extension('http://example.org/fhir/StructureDefinition/cprUpdated').valueDate", Source: [datafordeler.CPR.Person.Produktionsdato], Description: "Produktionsdatoen på den seneste CPR-leverance, der ændrede registrets felter på borgeren. Skrives sammen med felterne. NULL for en borger, registret ikke kender." }
     # ------------------------------------------------------------------
     # Proveniens (meta) — hvem bidrog til denne borger
@@ -133,16 +142,13 @@ dso_lineage:
     source_haiba:              { DataType: BIT,           FhirPath: "meta.tag.where(system='http://example.org/fhir/CodeSystem/kilde' and code='HAIBA').exists()",  Description: "HAIBA bidrog — i dag kun personnummeret (stub)." }
     source_sdsdrg:             { DataType: BIT,           FhirPath: "meta.tag.where(system='http://example.org/fhir/CodeSystem/kilde' and code='SDSDRG').exists()", Description: "DRG-leverancerne bidrog — i dag kun personnummeret (stub)." }
     source_sdsudred:           { DataType: BIT,           FhirPath: "meta.tag.where(system='http://example.org/fhir/CodeSystem/kilde' and code='SDSUDRED').exists()", Description: "Udredningsret-leverancerne bidrog — i dag kun personnummeret (stub)." }
-    dw_is_deleted:                { DataType: INT,           FhirPath: "extension('urn:fhir:isDeleted').valueInteger",     Source: [ifdb.IFDB.PATIENT_OPLYSNINGER_COLUMNA.SLETTET], Expr: "1 = blød slettet i kilden" }
-    last_updated:              { DataType: DATETIME2,     FhirPath: "meta.lastUpdated",                        Source: [ifdb.IFDB.PATIENT_OPLYSNINGER_COLUMNA.OPDATERET_TID] }
-    created_at:                { DataType: DATETIME2,     FhirPath: "r.cts" }
+    dw_is_deleted:                { DataType: INT,           FhirPath: "extension('urn:fhir:isDeleted').valueInteger",     Source: [ifdb.IFDB.PATIENT_OPLYSNINGER_COLUMNA.SLETTET], Expr: "1 = slettet i EPJ, undtagen når CPR-registeret stadig bruger nummeret (datafordeler.CPR.Person.Status ikke 30, 50 eller 60). Kun EPJ leverer markøren; registerets status underkender den.", Description: "1 hvis rækken er markeret som slettet, ellers 0." }
+    last_updated:              { DataType: DATETIME2,     FhirPath: "meta.lastUpdated",                        Source: [ifdb.IFDB.PATIENT_OPLYSNINGER_COLUMNA.OPDATERET_TID], Description: "Tidspunktet, hvor ressourcen sidst blev ændret på FHIR-serveren." }
+    created_at:                { DataType: DATETIME2,     FhirPath: "r.cts", Description: "Tidspunktet, hvor ressourcen blev oprettet på FHIR-serveren." }
 
   Notes:
-    - "Identifier-systemer (cpr, x_ecpr, d_ecpr, ifdb_patient_id, ydernummer) defineres centralt i etl/utils/fhir/identifier_systems.py. FhirPath bruger literal URIs (fx system='urn:dk:cpr'). Placeholder-konventionen er retired — alle referencer er erstattet med fulde URIs."
-    - "Identifier-constraint: Mindst én af patient_ssn (cpr) / x_ecpr / d_ecpr skal være sat pr. patient. Constraint håndhæves af ref.PatientToBorger, ikke her — fhir.Patient er en ren projektion af FHIR-ressourcen og må gerne have alle tre NULL midlertidigt."
+    - "Mindst ét af patient_ssn, x_ecpr og d_ecpr skal være udfyldt pr. borger. Det håndhæves ikke i denne tabel, så alle tre kan være tomme."
     - "fhir.Patient er Type 1: én række pr. patient_id. Hvis demografisk historik (navn, gender, GP) bliver påkrævet, modelleres det i sidecars (fhir.Patient_Name etc.) eller via meta.versionId — IKKE som T2-versioner i dim.Borger."
-    - "adresse-historik (Type 2) ligger i fhir.Patient_Address — én row pr. (patient_id, address.period.start). dw_sk_Borger-tildeling og non-overlap-håndtering af perioder lever i ref.Patient_Address_To_Borger."
-    - "ViewDefinition patient_view — address projection lives in patient_address_view. Identifiers (cpr/x_ecpr/d_ecpr) are projected as wide columns directly in patient_view; ref.PatientToBorger reads them from fhir.Patient."
-    - "Kilde-prioritet: datafordeler > ifdb. Ved overlap vinder Datafordeleren. IFDB bevares som fallback indtil Datafordeler-leveringen er stabil."
+    - "Ved overlap mellem kilderne vinder Datafordeleren; IFDB bruges som reserve."
     - "Navne- og adressebeskyttelse: når address_protection = 1, skrives ressourcen med standardteksterne 'Navnebeskyttet' og 'Adressebeskyttet' i stedet for navn og adresser og uden municipality_code. Kommunen pr. adresseperiode ligger kun i en tabel på staging, som ikke synkes."
     - "FRT (felt-rationalisering) ift. dk-core: alle felter bruger officielle dk-core/HL7 systems og extensions hvor de eksisterer. region-interne extensions er kun anvendt for felter uden FHIR-standard (familie-CPR, address-protection, region-distrikt, MODTIDSPUNKT). dw_is_deleted læses fra urn:fhir:isDeleted — et fælles warehouse-slettet-flag, ikke en region StructureDefinition."

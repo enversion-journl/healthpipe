@@ -8,24 +8,23 @@
 
 Run before ``ifdb_dfm_daily_job``, the publish resolves CPRs against a
 dim.Borger without the night's stub patients and ships dw_ek_Borger = -1 to
-DSO. The sensor is deliberately ungated (see its module docstring), and these
-tests pin that it keeps firing every night.
+DSO. The sensor is deliberately not gated on a delivery (see its module
+docstring), and these tests pin that it keeps firing every night — except while
+an ingest queue of its own code location is in progress, when a publish would
+set its checkpoints above arc rows the queue has yet to write.
 """
 
+import json
+from types import SimpleNamespace
+
+import dagster as dg
 import pytest
-from sensors.drg_publish_sensor import SENSOR_NAME, build_run_request
+from schedules.drg_schedules import LEVERANCETYPE_TAG, QUEUE_TAG, queue_in_progress
+from sensors.drg_publish_sensor import build_run_request, evaluate
 
 pytestmark = pytest.mark.unit
 
 PUBLISH_JOB = "drg_publish_job"
-
-
-def test_request_targets_the_publish_job():
-    request = build_run_request(PUBLISH_JOB, "run-abc")
-
-    assert request.job_name == PUBLISH_JOB
-    assert request.tags["dagster/triggered_by"] == SENSOR_NAME
-    assert request.tags["dagster/parent_run_id"] == "run-abc"
 
 
 def test_one_publish_per_nightly_success():
@@ -44,36 +43,93 @@ def test_a_later_night_publishes_again():
     assert first != second
 
 
-def test_sensor_is_registered_and_requests_the_publish_job():
-    """A sensor that is built but never added to postfixed_sensors would
-    silently restore the untriggered state this replaced."""
-    from definitions import drg_publish_sensor, postfixed_sensors
-
-    assert drg_publish_sensor in postfixed_sensors
-    assert [t.job_name for t in drg_publish_sensor.targets] == [PUBLISH_JOB]
+_MAANED = "drg_ingest_somatik_maaned_job"
+_UGE = "drg_ingest_somatik_uge_job"
+_STARTED = dg.DagsterRunStatus.STARTED
+_SUCCESS = dg.DagsterRunStatus.SUCCESS
 
 
-def test_sensor_reads_no_database():
-    """Ungated means stateless: a resource requirement would mean a gate had
-    been reintroduced."""
-    from definitions import drg_publish_sensor
+def _instance(*runs: tuple[str, str, dg.DagsterRunStatus, list]) -> SimpleNamespace:
+    """Runs oldest first, as (job, leverancetype, status, units left in the queue)."""
 
-    assert drg_publish_sensor.required_resource_keys == frozenset()
+    def get_run_records(filters: dg.RunsFilter, limit: int | None = None):
+        newest_first = [
+            SimpleNamespace(
+                create_timestamp=created,
+                dagster_run=SimpleNamespace(status=status, tags={QUEUE_TAG: json.dumps(left)}),
+            )
+            for created, (job_name, leverancetype, status, left) in reversed(list(enumerate(runs)))
+            if filters.job_name == job_name and filters.tags == {LEVERANCETYPE_TAG: leverancetype}
+        ]
+        return newest_first[:limit]
+
+    return SimpleNamespace(get_run_records=get_run_records)
 
 
-def test_sensor_waits_for_the_borger_chain():
-    """Nothing else enforces the order — drg_publish_job does not materialize
-    dim_Borger. The monitored job is not exposed on the definition, so this
-    pins the description the factory builds from ``borger_chain_job.name``."""
-    from definitions import drg_publish_sensor
+@pytest.mark.parametrize(
+    ("runs", "expected"),
+    [
+        pytest.param([], False, id="no-queue-runs"),
+        pytest.param([(_MAANED, "DRG", _STARTED, [])], True, id="last-unit-running"),
+        pytest.param([(_MAANED, "DRG", _SUCCESS, [["T26", "U"]])], True, id="between-two-units"),
+        pytest.param([(_UGE, "DRG", _SUCCESS, [])], False, id="queue-walked"),
+        pytest.param(
+            [(_MAANED, "DRG", dg.DagsterRunStatus.FAILURE, [["T26", "U"]])],
+            False,
+            id="queue-halted",
+        ),
+        pytest.param(
+            [(_MAANED, "DRG", _STARTED, [["T26", "U"]]), (_UGE, "DRG", _SUCCESS, [])],
+            False,
+            id="only-the-newest-run-counts",
+        ),
+        pytest.param(
+            [(_UGE, "DRG", _SUCCESS, []), (_MAANED, "DRG", _STARTED, [["T26", "U"]])],
+            True,
+            id="newest-run-is-on-the-first-job",
+        ),
+        pytest.param([(_MAANED, "DRGPSYK", _STARTED, [])], False, id="other-leverancetype"),
+    ],
+)
+def test_a_queue_is_in_progress_until_its_last_unit_has_ended(runs, expected):
+    assert queue_in_progress(_instance(*runs), "DRG", [_MAANED, _UGE]) is expected
 
-    assert "ifdb_dfm_daily_job SUCCESS" in drg_publish_sensor.description
+
+@pytest.mark.parametrize(
+    ("runs", "expected"),
+    [
+        pytest.param(
+            [(f"{_MAANED}_feature_x", "DRG", _STARTED, [])], dg.SkipReason, id="queue-in-progress"
+        ),
+        pytest.param(
+            [(f"{_MAANED}_feature_x", "DRG", _SUCCESS, [])], dg.SensorResult, id="queue-walked"
+        ),
+        pytest.param(
+            [(_MAANED, "DRG", _STARTED, [])], dg.SensorResult, id="queue-of-other-code-location"
+        ),
+    ],
+)
+def test_the_sensor_publishes_only_when_no_queue_is_in_progress(monkeypatch, runs, expected):
+    monkeypatch.setenv("DAGSTER_BRANCH_POSTFIX", "feature-x")
+    context = SimpleNamespace(
+        instance=_instance(*runs),
+        dagster_run=SimpleNamespace(run_id="run-abc", job_name="dwh_borger_keys_job"),
+        log=SimpleNamespace(info=lambda message: None),
+    )
+
+    result = evaluate(context, publish_job_name=PUBLISH_JOB, run_status=dg.DagsterRunStatus.FAILURE)
+    assert isinstance(result, expected)
 
 
-def test_publish_job_still_has_no_schedule_of_its_own():
-    """The sensor is the trigger. A cron alongside it would race the Borger
-    chain again, which is the bug this replaced."""
-    from schedules import all_schedules
+def test_the_publish_sensors_read_no_warehouse():
+    """Not gated on a delivery means no warehouse read: a resource requirement would mean a
+    delivery gate had been reintroduced."""
+    import definitions
 
-    for schedule in all_schedules:
-        assert "drg_publish" not in schedule.name
+    sensors = [
+        sensor
+        for sensor in definitions.postfixed_sensors
+        if [t.job_name for t in sensor.targets] == [PUBLISH_JOB]
+    ]
+    assert sensors
+    assert all(sensor.required_resource_keys == frozenset() for sensor in sensors)

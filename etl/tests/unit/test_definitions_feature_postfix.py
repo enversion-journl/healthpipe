@@ -59,7 +59,8 @@ _KOE_RUN_CONFIG = (
 
 
 def _koer_med_feature_postfix(script: str) -> subprocess.CompletedProcess[str]:
-    env = {**os.environ, "DAGSTER_BRANCH_POSTFIX": "feature-development"}
+    env = {**os.environ, "DAGSTER_BRANCH_POSTFIX": "feature-postfix-test"}
+    env.pop("DAGSTER_CODE_LOCATION_NAME", None)
     return subprocess.run(
         [sys.executable, "-c", script],
         cwd=ETL_DIR,

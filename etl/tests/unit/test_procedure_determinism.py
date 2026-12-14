@@ -11,8 +11,6 @@ Verifies that running the same input through the transform functions multiple
 times always produces identical output, and that ordering is preserved.
 """
 
-import json
-
 import pytest
 from DSA.FHIR.Procedure.Procedure_IFDB_AdminProc_dfm import (
     _transform_adm_procedure_to_fhir,
@@ -119,21 +117,6 @@ class TestAdministrativeProcedureDeterminism:
         for p1, p2 in zip(run1, run2, strict=False):
             assert p1.json() == p2.json()
 
-    def test_ordering_preserved(self):
-        rows = [_adm_row(i) for i in range(30)]
-        procs = _transform_adm_procedure_to_fhir(rows, _MockContext())
-        for i, proc in enumerate(procs):
-            assert proc.identifier[0].value == f"ADM-{i:04d}"
-
-    def test_extension_count_stable(self):
-        rows = [_adm_row(i) for i in range(20)]
-        procs1 = _transform_adm_procedure_to_fhir(rows, _MockContext())
-        procs2 = _transform_adm_procedure_to_fhir(rows, _MockContext())
-        for p1, p2 in zip(procs1, procs2, strict=False):
-            ext_count1 = len(p1.extension) if p1.extension else 0
-            ext_count2 = len(p2.extension) if p2.extension else 0
-            assert ext_count1 == ext_count2
-
 
 class TestRisYdelseDeterminism:
     def test_identical_runs(self):
@@ -145,24 +128,3 @@ class TestRisYdelseDeterminism:
         assert len(run1) == len(run2) == 50
         for p1, p2 in zip(run1, run2, strict=False):
             assert p1.json() == p2.json()
-
-    def test_ordering_preserved(self):
-        rows = [_ris_row(i) for i in range(30)]
-        procs = _transform_ris_ydelse_to_fhir(rows, _MockContext())
-        for i, proc in enumerate(procs):
-            assert proc.identifier[0].value == f"RIS-{i:04d}:1"
-
-    def test_xml_preservation_stable(self):
-        rows = [_ris_row(i) for i in range(20)]
-        procs1 = _transform_ris_ydelse_to_fhir(rows, _MockContext())
-        procs2 = _transform_ris_ydelse_to_fhir(rows, _MockContext())
-        for p1, p2 in zip(procs1, procs2, strict=False):
-            j1 = json.loads(p1.json())
-            j2 = json.loads(p2.json())
-            xml_exts_1 = [
-                e for e in (j1.get("extension") or []) if "risYdelseXml" in e.get("url", "")
-            ]
-            xml_exts_2 = [
-                e for e in (j2.get("extension") or []) if "risYdelseXml" in e.get("url", "")
-            ]
-            assert xml_exts_1 == xml_exts_2

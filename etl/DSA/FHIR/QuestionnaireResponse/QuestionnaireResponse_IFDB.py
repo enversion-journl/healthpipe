@@ -30,9 +30,7 @@ Item linking contract:
 
 from __future__ import annotations
 
-import uuid
-from datetime import datetime
-from typing import Any
+from typing import TYPE_CHECKING, Any
 
 from DSA.FHIR.Questionnaire._item_key import stable_sfi_item_id
 from DSA.FHIR.Questionnaire._sfi import (
@@ -44,7 +42,9 @@ from DSA.FHIR.Questionnaire.Questionnaire_IFDB import (
     _infer_datatype_from_row,
     build_questionnaire_version_pinned_reference,
 )
-from DSA.FHIR.utils.ifdb.xml_aktivitetsresultat import (
+from DSA.FHIR.utils.ifdb.transforms import ifdb_datetime_to_fhir
+from DSA.FHIR.utils.ifdb.ward_unit_bed import parse_archive_datetime
+from DSI.oracle.ifdb_xml.aktivitetsresultat_parser import (
     AktivitetskontekstRow,
     AktivitetsresultatRow,
     parse_aktivitetsresultat_xml,
@@ -57,6 +57,10 @@ from utils.fhir.identifier_systems import (
     SYSTEM_IFDB_STAFF,
 )
 from utils.fhir.is_deleted_extension import build_is_deleted_extension_dict
+from utils.fhir.resource_ids import new_resource_id
+
+if TYPE_CHECKING:
+    from DSI.oracle.ifdb_xml.aktivitetsresultat_codec import RowDerivations
 
 
 def _normalize_id(value: Any) -> str | None:
@@ -84,20 +88,6 @@ def _truthy(value: Any) -> bool:
         return value != 0
     s = str(value).strip().lower()
     return s in ("1", "true", "ja", "yes", "t", "y")
-
-
-def _coerce_datetime_string(value: Any) -> str | None:
-    if value is None:
-        return None
-    if isinstance(value, datetime):
-        return value.isoformat()
-    s = str(value).strip()
-    if not s:
-        return None
-    try:
-        return datetime.fromisoformat(s).isoformat()
-    except ValueError:
-        return s
 
 
 def build_qr_identifier_value(objekt_id: Any) -> str | None:
@@ -154,11 +144,14 @@ def _build_author_ref(row_dict: dict[str, Any]) -> dict | None:
 def _build_qr_item_dict(
     row: AktivitetsresultatRow,
     model_name: str | None,
+    derived: RowDerivations | None = None,
 ) -> dict | None:
     """Build one ``QuestionnaireResponse.item`` for an Element row.
 
     Returns ``None`` if the row carries no answer-bearing content (Tom, XML
-    error, top-level container without value, etc.).
+    error, top-level container without value, etc.). ``derived`` carries the
+    archive's stored SFI code and datatype for the row (computed at unpack time
+    under the same ``model_name``); without it they are computed here.
     """
     if row.xml_status == -1:
         return None
@@ -169,15 +162,22 @@ def _build_qr_item_dict(
     if row.raekke_type == "Selektion" and not row.klynge_navn:
         return None
 
+    stored = derived[row] if derived is not None else None
     if row.raekke_type == "Element":
-        sfi_code, _ = generate_sfi_code(row.element_element_id, row.element_navn, model_name)
+        if stored is not None:
+            sfi_code, _ = stored.sfi()
+        else:
+            sfi_code, _ = generate_sfi_code(row.element_element_id, row.element_navn, model_name)
         display = row.element_ledetekst or row.element_navn or sfi_code
-        datatype = _infer_datatype_from_row(row)
+        datatype = stored.sfi_datatype if stored is not None else _infer_datatype_from_row(row)
         raw_value = row.element_vaerdi or ""
         element_kode = row.element_kode
         element_navn = row.element_navn
     else:
-        sfi_code, _ = generate_sfi_code(None, row.klynge_navn, model_name)
+        if stored is not None:
+            sfi_code, _ = stored.sfi()
+        else:
+            sfi_code, _ = generate_sfi_code(None, row.klynge_navn, model_name)
         display = row.klynge_ledetekst or row.klynge_navn or sfi_code
         datatype = "coding"
         raw_value = row.klynge_valg_ledetekst or ""
@@ -255,7 +255,7 @@ def _build_qr_item_dict(
         instance_parts.append(
             {
                 "url": "opdateretTid",
-                "valueString": row.opdateret_tid.isoformat(),
+                "valueString": ifdb_datetime_to_fhir(row.opdateret_tid),
             }
         )
     if row.xml_status and row.xml_status != 0:
@@ -271,6 +271,7 @@ def _build_qr_item_dict(
 def build_questionnaire_response_items_dict(
     parsed_rows: list[AktivitetsresultatRow],
     model_name: str | None,
+    derived: RowDerivations | None = None,
 ) -> list[dict]:
     """Build a flat ``QuestionnaireResponse.item`` list as plain dicts.
 
@@ -282,7 +283,7 @@ def build_questionnaire_response_items_dict(
     """
     items: list[dict] = []
     for row in parsed_rows:
-        item = _build_qr_item_dict(row, model_name)
+        item = _build_qr_item_dict(row, model_name, derived)
         if item is not None:
             items.append(item)
     return items
@@ -296,6 +297,7 @@ def build_questionnaire_response_dict(
     model_name: str | None = None,
     model_version: str | None = None,
     resource_id: str | None = None,
+    derived: RowDerivations | None = None,
 ) -> dict:
     """Build a FHIR QuestionnaireResponse resource dict for one IFDB row.
 
@@ -315,6 +317,9 @@ def build_questionnaire_response_dict(
             row dict.
         model_version: Override for ``MODELLERINGSVERSION``.  Falls back
             to the row dict.
+        derived: The archive's stored derivations for ``parsed_rows``
+            (computed under the same model name); without it they are
+            computed here.
 
     Raises:
         ValueError: When the resolved model_name/model_version pair cannot
@@ -337,11 +342,11 @@ def build_questionnaire_response_dict(
         resolved_model_name, resolved_model_version
     )
 
-    items = build_questionnaire_response_items_dict(parsed_rows, resolved_model_name)
+    items = build_questionnaire_response_items_dict(parsed_rows, resolved_model_name, derived)
 
     resource: dict[str, Any] = {
         "resourceType": "QuestionnaireResponse",
-        "id": resource_id or str(uuid.uuid4()),
+        "id": resource_id or new_resource_id(),
         "status": _as_status(slettet, kladde),
         "questionnaire": questionnaire_ref,
     }
@@ -372,7 +377,7 @@ def build_questionnaire_response_dict(
     if author_ref:
         resource["author"] = author_ref
 
-    authored = _coerce_datetime_string(period_start)
+    authored = ifdb_datetime_to_fhir(period_start)
     if authored:
         resource["authored"] = authored
 
@@ -409,7 +414,9 @@ def build_questionnaire_response_from_xml(
         aktivitets_id = 0
 
     parsed_rows, kontekst = parse_aktivitetsresultat_xml(
-        xml_string=row_dict.get("XML"), aktivitets_id=aktivitets_id
+        xml_string=row_dict.get("XML"),
+        aktivitets_id=aktivitets_id,
+        opdateret_tid=parse_archive_datetime(row_dict.get("OPDATERET_TID")),
     )
     return build_questionnaire_response_dict(
         row_dict,

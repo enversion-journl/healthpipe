@@ -41,5 +41,7 @@ IGNORED_TABLES: frozenset[str] = frozenset(
         # docs/architecture/sfi_store_partitionering.md).
         "fhir.SFI_datapoint_store_backfill",
         "fhir.SFI_datapoint_store_efterslaeb",
+        # Ressourcelisten til genopbygning af storen i portioner; tømmes, når den er færdig.
+        "fhir.SFI_datapoint_store_genopbygning",
     }
 )

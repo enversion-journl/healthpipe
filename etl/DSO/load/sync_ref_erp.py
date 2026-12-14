@@ -36,6 +36,7 @@ def _sync_ref_table(
         config.schema,
         config.table,
         mssql_source_staging=mssql_source_staging,
+        dso_count=result.get("dso_count"),
     )
     sync_engine = result.get("sync_engine", SYNC_ENGINE_LINKED_SERVER)
     metadata = {

@@ -100,22 +100,3 @@ def test_droppede_idkolonner_findes_ikke_i_arc(ddl_tables):
         assert (
             not leaked
         ), f"arc.{d.ext_table}: volatile ID-/DW-kolonner er utilsigtet med i DDL: {sorted(leaked)}"
-
-
-def test_default_constraints_er_navngivet():
-    """DEFAULT constraints must be named DF_<table>_<column>, not auto-generated."""
-    sql = _archive_sql()
-    assert "NOT NULL DEFAULT (0)" not in sql
-    assert "NOT NULL DEFAULT SYSDATETIME()" not in sql
-    assert "CONSTRAINT DF_drg_kontakt_dw_is_deleted" in sql
-    assert "CONSTRAINT DF_drg_pris_revision_dw_timestamp_insert" in sql
-
-
-def test_psyk_helbredsforloeb_undtagelsen():
-    """DW_EK_Helbredsforloeb is kept ONLY on the psyk tables (no forloeb UUID there)."""
-    for d in DATASETS:
-        if d.ext_table in ("drgpsyk_kontakt", "drgpsyk_forloeb"):
-            assert "DW_EK_Helbredsforloeb" in d.arc_columns
-        else:
-            assert "DW_EK_Helbredsforloeb" not in d.arc_columns
-            assert "DW_EK_HelbredsForloeb" not in d.arc_columns

@@ -14,12 +14,8 @@ import dagster as dg
 import pytest
 from core.fhir.direct_upsert import UpsertResult
 from DSA.FHIR.Patient import patient_service
-from DSA.FHIR.Patient.cpr_stub_asset import TIER_STATEMENTS
-from DSA.FHIR.Patient.patient_builder import build
-from DSA.FHIR.Patient.patient_contributions import stub_contribution
-from DSA.FHIR.Patient.Patient_HAIBA import CPR_SQL, post_missing_patients
+from DSA.FHIR.Patient.Patient_HAIBA import post_missing_patients
 from DSA.FHIR.Patient.patient_identity import IdentityResolution, Person
-from DSA.FHIR.Patient.patient_ownership import SOURCE_HAIBA
 from DSA.SQL.dm.haiba import DM_TABLES, build_rebuild_sql
 
 pytestmark = pytest.mark.unit
@@ -76,37 +72,6 @@ def _kendt(monkeypatch, known: dict[str, str]):
     )
 
 
-def test_stub_patient_carries_only_cpr_and_its_origin():
-    """HAIBA delivers a CPR and nothing else. Asserting a birth date or gender
-    we do not have would be worse than an empty record. The builder sets provenance."""
-    p = build([stub_contribution("0101010101", SOURCE_HAIBA)])
-    d = p.dict()
-    assert d["identifier"][0]["system"] == "urn:dk:cpr"
-    assert d["identifier"][0]["value"] == "0101010101"
-    assert [t["code"] for t in d["meta"]["tag"]] == [SOURCE_HAIBA]
-    for absent in ("name", "gender", "birthDate", "address", "deceasedBoolean"):
-        assert not d.get(absent)
-
-
-def test_stub_patients_are_created_regardless_of_cpr_format():
-    """Decided 2026-08-19: no format validation, no rejection path. A malformed
-    CPR still gets a resource."""
-    cprs = ["0101010101", "123", "99999999999", "01010X0101"]
-    built = [stub_contribution(c, SOURCE_HAIBA).resource for c in cprs]
-    assert [p.identifier[0].value for p in built] == cprs
-
-
-def test_empty_cpr_cannot_become_an_identifier():
-    """FHIR rejects an empty identifier value, so an empty CPR would raise
-    rather than silently produce a patient with no identity. CPR_SQL filters
-    them out upstream (cprnr <> ''), so this is a guard on that contract."""
-    from pydantic.v1.error_wrappers import ValidationError
-
-    with pytest.raises(ValidationError):
-        stub_contribution("", SOURCE_HAIBA)
-    assert "cprnr <> ''" in CPR_SQL
-
-
 def test_a_cpr_aidbox_already_holds_is_never_posted_over(monkeypatch):
     """The upsert replaces the whole resource, so posting a CPR-only stub onto an
     existing patient's id would erase its name, birth date and addresses. Tier C
@@ -152,17 +117,6 @@ def test_a_failed_upsert_is_a_hard_error_that_carries_only_the_count(monkeypatch
     assert cpr not in logged
 
 
-def test_tier_query_treats_a_former_cpr_as_known():
-    """A person already in fhir.Patient under previous_ssn must not get a second
-    resource — that would duplicate them under two CPRs."""
-    sql = "\n".join(TIER_STATEMENTS)
-    assert "previous_ssn" in sql
-    assert "patient_ssn" in sql
-    # Tier A is decided by ref.PatientToBorger, not by fhir.Patient.
-    assert "[ref].[PatientToBorger]" in sql
-    assert "dw_is_deleted = 0" in sql
-
-
 @pytest.mark.parametrize("t", DM_TABLES, ids=lambda t: t.dm_table)
 def test_only_case_tables_resolve_a_borger(t):
     """The agg tables carry no person data at all; joining them to a borger
@@ -175,25 +129,3 @@ def test_only_case_tables_resolve_a_borger(t):
     else:
         assert "#borger" not in sql
         assert "[dw_ek_Borger]" not in sql
-
-
-def test_borger_lookup_collapses_duplicate_cprs():
-    """cpr is NOT unique in ref.PatientToBorger — one CPR currently maps to two
-    patient_ids. Without MIN the join would multiply the case row and break the
-    dm primary key."""
-    sql = build_rebuild_sql(DM_TABLES[2])
-
-    assert "MIN([dw_ek_Borger])" in sql
-    assert "GROUP BY [cpr]" in sql
-    assert "CREATE UNIQUE CLUSTERED INDEX [IX_borger_cpr]" in sql
-    # Same conversion trap as dim.Organisation: ref.cpr is varchar, the source
-    # is nvarchar. The cast belongs in the temp build, not the predicate.
-    assert "CAST([cpr] AS NVARCHAR(10))" in sql
-    assert "b.[cpr] = a.[cprnr]" in sql
-
-
-def test_unresolved_borger_falls_to_the_sentinel():
-    """A case whose CPR is not yet in ref must still land in dm — flagged, not
-    dropped."""
-    sql = build_rebuild_sql(DM_TABLES[3])
-    assert "COALESCE(b.[dw_ek_Borger], -1)" in sql

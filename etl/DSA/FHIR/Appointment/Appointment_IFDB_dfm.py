@@ -19,7 +19,7 @@ BOM_IFDB.PATIENTINFO fallback; ``ifdb_oracle`` is passed through to
 ``_post_appointments_to_fhir`` for that purpose.
 """
 
-from datetime import datetime, timedelta
+from datetime import UTC, timedelta
 from typing import Any
 
 import dagster as dg
@@ -28,14 +28,18 @@ from core.dfm_manager import DfmManager
 from core.resources import FHIRDatabaseResource, IFDBOracleResource, MSSQLResource
 from DSA.FHIR.utils.dfm_query import build_fhir_archive_query
 from DSA.FHIR.utils.fhir_checkpoint import advance_fhir_checkpoint
-from DSA.FHIR.utils.fhir_utils import fhir_datetime
 from DSA.FHIR.utils.ifdb import arc_lookup
 from DSA.FHIR.utils.ifdb.fhir_posting import (
     post_resources_direct,
     prepare_resources_for_upsert,
 )
 from DSA.FHIR.utils.ifdb.posting_config import TAG_CHUNK_SIZE, TAG_MAX_WORKERS
-from DSA.FHIR.utils.ifdb.transforms import is_true_flag, normalize_oracle_id
+from DSA.FHIR.utils.ifdb.transforms import (
+    ifdb_datetime_to_fhir,
+    is_true_flag,
+    normalize_oracle_id,
+    parse_ifdb_datetime,
+)
 from DSA.FHIR.utils.reference_resolver import (
     NestedReferenceFieldConfig,
     ReferenceFieldConfig,
@@ -48,6 +52,7 @@ from fhir.resources.R4B.identifier import Identifier
 from fhir.resources.R4B.meta import Meta
 from fhir.resources.R4B.period import Period
 from fhir.resources.R4B.reference import Reference
+from utils.business_time import DW_TIMEZONE
 from utils.fhir.identifier_systems import (
     SYSTEM_BOM_IFDB_AFTALE_OID,
     SYSTEM_BOM_IFDB_CANCELLATION_REASON,
@@ -145,34 +150,12 @@ def _build_cancelation_reason(row: dict[str, Any]) -> CodeableConcept | None:
 # =============================================================================
 
 
-def _to_datetime(value: Any) -> datetime | None:
-    """Coerce an arc NVARCHAR timestamp ("2026-02-01 09:00:00[.ffffff]") back
-    to a datetime. The archive stores every BOM_IFDB DATE column as text, so
-    the transform must parse before (a) fhir_datetime() — which only attaches
-    the timezone to datetime instances — and (b) RESTRAEK + timedelta
-    arithmetic, which raises TypeError on str."""
-    if value is None:
-        return None
-    if isinstance(value, datetime):
-        return value
-    text = str(value).strip()
-    if not text:
-        return None
-    try:
-        return datetime.fromisoformat(text)
-    except ValueError:
-        return None
-
-
 def _transform_appointments_to_fhir(
     aftale_rows: list[dict[str, Any]],
     participants_by_aftale: dict[int, list[dict[str, Any]]],
     context: dg.AssetExecutionContext,
 ) -> list[Appointment]:
     """Transform BOM_IFDB.AFTALE rows to FHIR Appointment resources."""
-    # The archive delivers naive local timestamps as NVARCHAR; _to_datetime()
-    # restores datetimes so fhir_datetime() appends the TZ offset as it did
-    # for the Oracle-native values.
     appointments: list[Appointment] = []
     skipped_no_pk = 0
     skipped_bad_oid = 0
@@ -216,14 +199,14 @@ def _transform_appointments_to_fhir(
             afviklingsstatus_type=row.get("AFVIKLINGSSTATUS_TYPE"),
         )
 
-        moede_dt = _to_datetime(
+        moede_dt = parse_ifdb_datetime(
             row.get("HIST_PATIENT_MOEDEDATOTID") or row.get("PATIENT_MOEDEDATOTID")
         )
-        start_fhir = fhir_datetime(moede_dt) if moede_dt is not None else None
+        start_fhir = ifdb_datetime_to_fhir(moede_dt)
 
         end_fhir = None
         minutes_duration = None
-        restraek_dt = _to_datetime(row.get("RESTRAEK_STARTDATOTID"))
+        restraek_dt = parse_ifdb_datetime(row.get("RESTRAEK_STARTDATOTID"))
         duration_minutes = row.get("RESTRAEKTOTALMINUTTER")
         duration_minutes_int = None
         if duration_minutes is not None:
@@ -234,7 +217,8 @@ def _transform_appointments_to_fhir(
                 pass
 
         if restraek_dt is not None and duration_minutes_int is not None:
-            end_fhir = fhir_datetime(restraek_dt + timedelta(minutes=duration_minutes_int))
+            end_dt = restraek_dt.astimezone(UTC) + timedelta(minutes=duration_minutes_int)
+            end_fhir = ifdb_datetime_to_fhir(end_dt.astimezone(DW_TIMEZONE))
 
         minutes_duration = duration_minutes_int
 
@@ -243,9 +227,9 @@ def _transform_appointments_to_fhir(
         comment = _strip_or_none(row.get("BREVTEKST"))
 
         created_fhir = None
-        oprettet_dt = _to_datetime(row.get("OPRETTETDATOTID"))
+        oprettet_dt = parse_ifdb_datetime(row.get("OPRETTETDATOTID"))
         if oprettet_dt is not None:
-            created_fhir = fhir_datetime(oprettet_dt)
+            created_fhir = ifdb_datetime_to_fhir(oprettet_dt)
 
         appointment_type = None
         opgavetype_sks = _strip_or_none(row.get("OPGAVETYPE_SKSKODE"))
@@ -316,13 +300,13 @@ def _transform_appointments_to_fhir(
             ]
 
         requested_period = None
-        soege_fra = _to_datetime(row.get("SOEGEPERIODE_FRADATO"))
-        soege_til = _to_datetime(row.get("SOEGEPERIODE_TILDATO"))
+        soege_fra = parse_ifdb_datetime(row.get("SOEGEPERIODE_FRADATO"))
+        soege_til = parse_ifdb_datetime(row.get("SOEGEPERIODE_TILDATO"))
         if soege_fra is not None or soege_til is not None:
             requested_period = [
                 Period(
-                    start=fhir_datetime(soege_fra) if soege_fra is not None else None,
-                    end=fhir_datetime(soege_til) if soege_til is not None else None,
+                    start=ifdb_datetime_to_fhir(soege_fra),
+                    end=ifdb_datetime_to_fhir(soege_til),
                 )
             ]
 

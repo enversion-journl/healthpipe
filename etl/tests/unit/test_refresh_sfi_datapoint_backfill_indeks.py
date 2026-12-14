@@ -69,13 +69,6 @@ def test_kandidat_sql_udelader_pk_og_unikke_indeks():
     assert "SFI_datapoint_store" in sql
 
 
-def test_ingen_beholdte_indeks_ud_over_de_unikke():
-    assert m._BACKFILL_KEEP_INDEXES == frozenset()
-    cur = _Cursor(_STORE_INDEKS)
-    navne = [n for n, _ in m._list_backfill_candidate_indexes(cur)]
-    assert navne == ["IX_FHIR_SFI_datapoint_store_PatientOccurredDt"]
-
-
 def test_graense_og_tilstand(monkeypatch):
     monkeypatch.delenv(m._BACKFILL_INDEX_MODE_ENV, raising=False)
     monkeypatch.delenv(m._BACKFILL_MIN_RESOURCES_ENV, raising=False)

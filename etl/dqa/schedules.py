@@ -9,7 +9,7 @@ DQA schedules -- the DSO<->DSA reconciliation, weekly on Saturday.
 
 The per-track daily/weekly DQA jobs are **sensor**-triggered after their ETL (see
 ``sensors.py``), so they are not cron'd here -- a fixed clock would race the
-sensor-chained 06:00 pipeline.
+23:00 pipeline.
 
 The DSO reconciliation is the exception. It is detection-only and heavy
 (correlated ``NOT EXISTS`` over the ``STAGING_LINK`` linked server across ~80
@@ -29,7 +29,7 @@ from __future__ import annotations
 import dagster as dg
 from schedules.schedule_default_status import get_schedule_default_status
 
-# DSO domain -> Saturday cron. >= 30 min apart, after the 06:00 pipelines settle.
+# DSO domain -> Saturday cron. >= 30 min apart, after the nightly pipelines settle.
 # 'fhir' is intentionally absent: it is sensor-triggered (see sensors.py), gated on
 # both FHIR jobs so its reconciliation sees the fully-synced flat tables.
 _DSO_WEEKLY_CRONS: dict[str, str] = {

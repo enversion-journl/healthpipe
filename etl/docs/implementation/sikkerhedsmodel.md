@@ -450,7 +450,7 @@ dso_infra_security     ┴→ extract_security ┬→ populate_security         
   transaktion (`ALTER TABLE ... SWITCH`; forrige generation står i `_Old`).
   Den levende tabel trunkeres aldrig. Hver tildelt SOR-kode udpakkes til sig
   selv + alle underliggende koder via `codesystem.SORHierarchy` (staging;
-  genopfriskes kl. 01:00 af organisation-jobbet, to timer før dette job) inden
+  genopfriskes kl. 21:00 af organisation-jobbet, seks timer før dette job) inden
   joinet til `dim.Organisation`. Dublet-regler pr. `(bruger, Sikkerhedsdomaene)`:
   `K` vinder over `P`, og `P` vinder over `U`; ved `P` for flere
   sygehuse vælges det alfabetisk første, så en bruger højst har ét

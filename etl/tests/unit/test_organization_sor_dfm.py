@@ -43,17 +43,14 @@ class TestBuildOrganizationFromCodesystemRow:
         assert org.identifier[0].system == SYSTEM_SOR
         assert org.identifier[0].value == "265731000016003"
 
-    def test_past_closing_date_is_inactive(self):
-        org = build_organization_from_codesystem_row(_row(closing_date="2020-01-01 00:00:00"))
-        assert org.active is False
-
-    def test_future_closing_date_is_active(self):
-        org = build_organization_from_codesystem_row(_row(closing_date="2099-12-31 23:59:59"))
-        assert org.active is True
-
-    def test_empty_closing_date_is_active(self):
-        org = build_organization_from_codesystem_row(_row(closing_date=""))
-        assert org.active is True
+    @pytest.mark.parametrize(
+        ("closing_date", "active"),
+        [("2020-01-01 00:00:00", False), ("2099-12-31 23:59:59", True), ("", True)],
+        ids=["past", "future", "empty"],
+    )
+    def test_active_follows_the_closing_date(self, closing_date, active):
+        org = build_organization_from_codesystem_row(_row(closing_date=closing_date))
+        assert org.active is active
 
     def test_missing_display_falls_back_to_code(self):
         org = build_organization_from_codesystem_row(_row(display=None))

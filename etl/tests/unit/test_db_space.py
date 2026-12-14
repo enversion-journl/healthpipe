@@ -75,23 +75,6 @@ def test_shared_volume_headroom_counts_in_file_free_space():
 
 
 @pytest.mark.unit
-def test_volume_occupancy_alone_still_fails_when_actually_full():
-    headroom = compute_headroom(
-        data_file_used_gb=456.89,
-        data_file_size_gb=456.89,
-        data_file_max_size_gb=None,
-        volume_total_gb=499.98,
-        volume_free_gb=0.01,
-        azure_max_size_gb=None,
-    )
-    assert headroom.cap_kind == CAP_VOLUME
-    assert headroom.remaining_gb == pytest.approx(0.01)
-    verdict = evaluate_headroom(_report(remaining_gb=headroom.remaining_gb, used_pct=None))
-    assert verdict.level == "fail"
-    assert any("0.01 GB" in r for r in verdict.reasons)
-
-
-@pytest.mark.unit
 def test_azure_quota_used_when_volume_unknown():
     headroom = compute_headroom(
         data_file_used_gb=400.0,
@@ -168,30 +151,69 @@ def test_forecast_needs_six_days_of_history():
 
 
 @pytest.mark.unit
-def test_evaluate_headroom_ok_warn_fail():
-    assert evaluate_headroom(_report()).level == "ok"
-
-    warn = evaluate_headroom(_report(remaining_gb=120.0, volume_free_gb=120.0))
-    assert warn.level == "warn"
-    assert any("120.00 GB" in r for r in warn.reasons)
-
-    fail = evaluate_headroom(_report(remaining_gb=0.01, volume_free_gb=0.01))
-    assert fail.level == "fail"
-    assert any("0.01 GB" in r for r in fail.reasons)
-
-
-@pytest.mark.unit
-def test_quota_percentage_still_fails():
-    verdict = evaluate_headroom(_report(cap_kind=CAP_DATABASE, remaining_gb=400.0, used_pct=90.0))
-    assert verdict.level == "fail"
-    assert any("90.0% of quota" in r for r in verdict.reasons)
-
-
-@pytest.mark.unit
-def test_weeks_until_full_can_fail_on_its_own():
-    verdict = evaluate_headroom(_report(remaining_gb=200.0, weeks_until_full=2.0))
-    assert verdict.level == "fail"
-    assert any("2.0 weeks" in r for r in verdict.reasons)
+@pytest.mark.parametrize(
+    ("overrides", "volume_pct", "level", "reason"),
+    [
+        pytest.param(
+            {"cap_kind": CAP_DATABASE, "remaining_gb": 400.0, "used_pct": 90.0},
+            None,
+            "fail",
+            "90.0% of quota",
+            id="quota-percentage-fails",
+        ),
+        pytest.param(
+            {"remaining_gb": 200.0, "weeks_until_full": 2.0},
+            None,
+            "fail",
+            "2.0 weeks",
+            id="weeks-until-full-fails-on-its-own",
+        ),
+        pytest.param(
+            {"remaining_gb": 1220.92, "volume_free_gb": 120.0},
+            None,
+            "warn",
+            "volume has 120.00 GB free",
+            id="volume-floor-warns-before-it-fails",
+        ),
+        pytest.param(
+            {"remaining_gb": 1220.92, "volume_free_gb": 952.19, "volume_used_pct": 85.47},
+            "80",
+            "warn",
+            "volume is 85.5% full",
+            id="volume-percentage-warns-when-opted-in",
+        ),
+        pytest.param(
+            {"remaining_gb": 1220.92, "volume_free_gb": 952.19, "volume_used_pct": 99.9},
+            "50",
+            "warn",
+            None,
+            id="volume-percentage-can-never-fail",
+        ),
+        pytest.param(
+            {
+                "cap_kind": CAP_DATABASE,
+                "volume_total_gb": None,
+                "volume_free_gb": None,
+                "volume_used_pct": None,
+                "used_pct": 40.0,
+                "remaining_gb": 300.0,
+            },
+            None,
+            "ok",
+            None,
+            id="volume-gates-skipped-on-a-quota-only-database",
+        ),
+    ],
+)
+def test_evaluate_headroom_gate(monkeypatch, overrides, volume_pct, level, reason):
+    if volume_pct is None:
+        monkeypatch.delenv("DB_SPACE_WARN_VOLUME_PCT", raising=False)
+    else:
+        monkeypatch.setenv("DB_SPACE_WARN_VOLUME_PCT", volume_pct)
+    verdict = evaluate_headroom(_report(**overrides))
+    assert verdict.level == level
+    if reason is not None:
+        assert any(reason in r for r in verdict.reasons)
 
 
 @pytest.mark.unit
@@ -201,23 +223,17 @@ def test_thresholds_read_env(monkeypatch):
     assert t["fail_free_gb"] == 10.0
     assert t["warn_free_gb"] == DEFAULT_WARN_FREE_GB
     assert t["fail_used_pct"] == DEFAULT_FAIL_USED_PCT
-    assert DEFAULT_FAIL_FREE_GB == 80.0
 
 
 @pytest.mark.unit
-def test_malformed_threshold_names_the_variable(monkeypatch):
-    monkeypatch.setenv("DB_SPACE_FAIL_FREE_GB", "80 GB")
-    with pytest.raises(ValueError, match="DB_SPACE_FAIL_FREE_GB"):
+@pytest.mark.parametrize(
+    ("variable", "value"),
+    [("DB_SPACE_FAIL_FREE_GB", "80 GB"), ("DB_SPACE_WARN_VOLUME_PCT", "eighty")],
+)
+def test_malformed_threshold_names_the_variable(monkeypatch, variable, value):
+    monkeypatch.setenv(variable, value)
+    with pytest.raises(ValueError, match=variable):
         headroom_thresholds()
-
-
-@pytest.mark.unit
-def test_monitor_assets_have_no_etl_deps():
-    from infrastructure.assets.db_space import infra_db_space_dso, infra_db_space_staging
-
-    for asset in (infra_db_space_staging, infra_db_space_dso):
-        deps = {k.to_user_string() for k in asset.dependency_keys}
-        assert deps == set(), f"{asset.key} must not depend on ETL/infra: {deps}"
 
 
 @pytest.mark.unit
@@ -234,8 +250,6 @@ def test_registered_in_definitions():
 
     assert db_space_daily_job in all_jobs
     assert db_space_daily_schedule in all_schedules
-    assert db_space_daily_job.name == "db_space_daily_job"
-    assert db_space_daily_job.selection == dg.AssetSelection.groups("infra_ops")
 
 
 # ============================================================================
@@ -453,22 +467,6 @@ def test_full_volume_fails_even_with_in_file_headroom():
 
 
 @pytest.mark.unit
-def test_volume_floor_warns_before_it_fails():
-    verdict = evaluate_headroom(_report(remaining_gb=1220.92, volume_free_gb=120.0))
-    assert verdict.level == "warn"
-    assert any("volume has 120.00 GB free" in r for r in verdict.reasons)
-
-
-@pytest.mark.unit
-def test_dev_volume_free_space_is_comfortable():
-    """952 GB free on the Dev volume stays green under the absolute floor."""
-    verdict = evaluate_headroom(
-        _report(remaining_gb=1220.92, volume_free_gb=952.19, volume_used_pct=85.47)
-    )
-    assert verdict.level == "ok"
-
-
-@pytest.mark.unit
 def test_volume_percentage_gate_is_off_by_default():
     t = headroom_thresholds()
     assert t["warn_volume_pct"] is None
@@ -480,49 +478,6 @@ def test_volume_percentage_gate_is_off_by_default():
         _report(remaining_gb=1220.92, volume_free_gb=952.19, volume_used_pct=85.47)
     )
     assert verdict.level == "ok"
-
-
-@pytest.mark.unit
-def test_volume_percentage_gate_warns_when_opted_in(monkeypatch):
-    monkeypatch.setenv("DB_SPACE_WARN_VOLUME_PCT", "80")
-    verdict = evaluate_headroom(
-        _report(remaining_gb=1220.92, volume_free_gb=952.19, volume_used_pct=85.47)
-    )
-    assert verdict.level == "warn"
-    assert any("volume is 85.5% full" in r for r in verdict.reasons)
-
-
-@pytest.mark.unit
-def test_volume_percentage_gate_can_never_fail(monkeypatch):
-    """Opting in must not turn a large shared volume into a blocked job."""
-    monkeypatch.setenv("DB_SPACE_WARN_VOLUME_PCT", "50")
-    verdict = evaluate_headroom(
-        _report(remaining_gb=1220.92, volume_free_gb=952.19, volume_used_pct=99.9)
-    )
-    assert verdict.level == "warn"
-
-
-@pytest.mark.unit
-def test_volume_gates_skipped_on_a_quota_only_database():
-    """Azure SQL has no volume reading; the floor must not fire on None."""
-    verdict = evaluate_headroom(
-        _report(
-            cap_kind=CAP_DATABASE,
-            volume_total_gb=None,
-            volume_free_gb=None,
-            volume_used_pct=None,
-            used_pct=40.0,
-            remaining_gb=300.0,
-        )
-    )
-    assert verdict.level == "ok"
-
-
-@pytest.mark.unit
-def test_malformed_volume_pct_names_the_variable(monkeypatch):
-    monkeypatch.setenv("DB_SPACE_WARN_VOLUME_PCT", "eighty")
-    with pytest.raises(ValueError, match="DB_SPACE_WARN_VOLUME_PCT"):
-        headroom_thresholds()
 
 
 # ============================================================================

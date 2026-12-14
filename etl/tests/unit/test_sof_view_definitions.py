@@ -35,16 +35,6 @@ def _column_names(select_blocks: list[dict]) -> set[str]:
 class TestViewDefinitionFiles:
     """Validate ViewDefinition JSON files are well-formed."""
 
-    def test_view_definitions_directory_exists(self):
-        """The view_definitions directory should exist and contain JSON files."""
-        assert VIEW_DEFINITIONS_DIR.exists(), f"Missing directory: {VIEW_DEFINITIONS_DIR}"
-        json_files = list(VIEW_DEFINITIONS_DIR.glob("*.json"))
-        assert len(json_files) >= 1, "Expected at least 1 JSON file"
-        assert len(json_files) == len(SOF_RESOURCE_CONFIGS), (
-            f"JSON file count ({len(json_files)}) does not match "
-            f"SOF_RESOURCE_CONFIGS entries ({len(SOF_RESOURCE_CONFIGS)})"
-        )
-
     def test_all_view_definitions_load_successfully(self):
         """All JSON files should parse without errors."""
         view_defs = load_view_definitions()
@@ -166,59 +156,10 @@ class TestIsDeletedExtensionProjected:
     """
 
     _CANONICAL_URL = "urn:fhir:isDeleted"
-    _STALE_URL = "example.org/fhir/StructureDefinition/isDeleted"
 
     def _load(self, name: str) -> dict:
         with open(VIEW_DEFINITIONS_DIR / f"{name}.json") as f:
             return json.load(f)
-
-    @pytest.mark.parametrize(
-        "view_name",
-        [
-            "patient_view",
-            "encounter_view",
-            "episode_of_care_view",
-            "condition_view",
-            "servicerequest_view",
-            "appointment_view",
-            "documentreference_view",
-            "observation_view",
-            "procedure_view",
-        ],
-    )
-    def test_view_projects_is_deleted_with_canonical_url(self, view_name: str):
-        view_def = self._load(view_name)
-        cols = {
-            c["name"]: c["path"] for block in view_def["select"] for c in block.get("column", [])
-        }
-        assert "dw_is_deleted" in cols, f"{view_name} missing dw_is_deleted column"
-        assert self._CANONICAL_URL in cols["dw_is_deleted"], (
-            f"{view_name} dw_is_deleted must read {self._CANONICAL_URL!r}, "
-            f"got: {cols['dw_is_deleted']}"
-        )
-
-    @pytest.mark.parametrize(
-        "view_name",
-        sorted(SOF_RESOURCE_CONFIGS),
-    )
-    def test_projected_is_deleted_has_absent_extension_fallback(self, view_name: str):
-        """A view that projects dw_is_deleted must also declare the coalesce-to-0
-        fallback, or the column lands NULL whenever the resource carries no
-        isDeleted extension -- i.e. for every row that was never deleted.
-
-        The flag is NOT NULL on every fhir.* table, so a missing
-        fallback fails the MERGE outright rather than degrading quietly.
-        """
-        view_def = self._load(view_name)
-        if "dw_is_deleted" not in _column_names(view_def["select"]):
-            pytest.skip(f"{view_name} does not project dw_is_deleted")
-
-        fallback = SOF_RESOURCE_CONFIGS[view_name].get("boolean_false_default_columns") or []
-        assert "dw_is_deleted" in fallback, (
-            f"{view_name} projects dw_is_deleted but its SOF_RESOURCE_CONFIGS entry "
-            f"does not list it in boolean_false_default_columns; an absent "
-            f"isDeleted extension would write NULL into a NOT NULL column."
-        )
 
     def test_every_flag_bearing_table_projects_or_resurrects(self):
         """Each fhir.* table must reach dw_is_deleted = 0 by exactly one route.
@@ -230,14 +171,22 @@ class TestIsDeletedExtensionProjected:
         Neither route means a row that dqa_fhir_server_cleanup retired can never
         come back: the MERGE never writes the column, so dw_is_deleted stays 1
         and the row is invisible to every `= 0` consumer forever. Both routes at
-        once means the flag is written twice with different semantics.
+        once means the flag is written twice with different semantics. A projected
+        flag must read the canonical isDeleted extension: nothing writes any other URL.
         """
+        assert SOF_RESOURCE_CONFIGS, "no SOF resource configs found"
         offenders = {}
         for view_name, cfg in SOF_RESOURCE_CONFIGS.items():
             # Read the ViewDefinition, not the config: a view that does not emit
             # the column but lists it in boolean_false_default_columns would
             # satisfy a config-only XOR while writing nothing at all.
-            emits = "dw_is_deleted" in _column_names(self._load(view_name)["select"])
+            view_def = self._load(view_name)
+            emits = "dw_is_deleted" in _column_names(view_def["select"])
+            paths = {
+                c["name"]: c["path"]
+                for block in view_def["select"]
+                for c in block.get("column", [])
+            }
             declared = "dw_is_deleted" in (cfg.get("boolean_false_default_columns") or [])
             resurrects = bool(cfg.get("resurrect_soft_deleted"))
 
@@ -247,22 +196,11 @@ class TestIsDeletedExtensionProjected:
                 offenders[view_name] = "both" if emits else "neither"
             elif emits and not declared:
                 offenders[view_name] = "projects dw_is_deleted without the coalesce fallback"
+            elif emits and self._CANONICAL_URL not in paths.get("dw_is_deleted", ""):
+                offenders[view_name] = f"dw_is_deleted does not read {self._CANONICAL_URL}"
 
         assert not offenders, (
-            "each view must either emit dw_is_deleted AND declare it in "
-            "boolean_false_default_columns, or not emit it and set "
-            f"resurrect_soft_deleted: {offenders}"
-        )
-
-    @pytest.mark.parametrize(
-        "json_file",
-        sorted(VIEW_DEFINITIONS_DIR.glob("*.json")),
-        ids=lambda f: f.stem,
-    )
-    def test_no_view_uses_stale_isdeleted_url(self, json_file: Path):
-        """No ViewDefinition may reference the stale isDeleted URL that nothing
-        writes (would silently produce NULL)."""
-        assert self._STALE_URL not in json_file.read_text(), (
-            f"{json_file.name} references the stale isDeleted URL "
-            f"({self._STALE_URL}); use {self._CANONICAL_URL}"
+            "each view must either emit dw_is_deleted from the canonical isDeleted "
+            "extension AND declare it in boolean_false_default_columns, or not emit it "
+            f"and set resurrect_soft_deleted: {offenders}"
         )

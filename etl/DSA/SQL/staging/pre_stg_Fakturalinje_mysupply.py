@@ -26,6 +26,8 @@ from utils.sql.tax_id_sql import sql_cvr_cleancode_from_column
         AssetKey(["arc_mysupply_statistic_invoice_header"]),
         AssetKey(["arc_mysupply_metadata"]),
         AssetKey(["arc_mysupply_statistic_invoice_line"]),
+        AssetKey(["arc_mysupply_statistic_invoice_header_allowance_charge"]),
+        AssetKey(["arc_mysupply_statistic_invoice_line_allowance_charge"]),
     ],
     tags={
         "domain": "erp",
@@ -47,6 +49,9 @@ def pre_stg_Fakturalinje_mysupply(
     - arc.mysupply_statistic_invoice_header: Header with kreditor info (main entity)
     - arc.mysupply_metadata: 1:1 with header - kreditor enrichment
     - arc.mysupply_statistic_invoice_line: 0..M with header - line-level data
+    - arc.mysupply_statistic_invoice_header_allowance_charge and
+      arc.mysupply_statistic_invoice_line_allowance_charge: not joined here (read by the stg
+      assets), but a changed row there selects its header for reprocessing
 
     CleanCodes are generated inline in SQL (the arc tables contain raw data only).
 
@@ -97,7 +102,8 @@ def pre_stg_Fakturalinje_mysupply(
         context.log.info("Full rebuild: processing all headers from arc.mysupply_*")
     else:
         # Approach C: changed-header set. Reprocess a header WHOLE if the header,
-        # any of its lines, or its metadata changed since min_checkpoint.
+        # any of its lines, its metadata or any allowance/charge row of the header or its
+        # lines changed since min_checkpoint.
         header_where = f"""h.id IS NOT NULL AND h.id IN (
             SELECT id FROM [arc].[mysupply_statistic_invoice_header]
                 WHERE dw_timestamp_update > '{min_checkpoint}'
@@ -108,6 +114,15 @@ def pre_stg_Fakturalinje_mysupply(
             SELECT h2.id FROM [arc].[mysupply_statistic_invoice_header] h2
                 JOIN [arc].[mysupply_metadata] m2 ON m2.id = h2.metadata_id
                 WHERE m2.dw_timestamp_update > '{min_checkpoint}'
+            UNION
+            SELECT statistic_invoice_header_id
+                FROM [arc].[mysupply_statistic_invoice_header_allowance_charge]
+                WHERE dw_timestamp_update > '{min_checkpoint}'
+            UNION
+            SELECT l3.statistic_invoice_header_id FROM [arc].[mysupply_statistic_invoice_line] l3
+                JOIN [arc].[mysupply_statistic_invoice_line_allowance_charge] lac
+                    ON lac.statistic_invoice_line_id = l3.id
+                WHERE lac.dw_timestamp_update > '{min_checkpoint}'
         )"""
         context.log.info(f"Approach C: reprocessing headers changed since {min_checkpoint}")
 

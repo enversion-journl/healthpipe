@@ -87,7 +87,7 @@ def _fetch_real_rows(limit: int) -> list[dict[str, Any]]:
 def _strip_resource_ids(dicts_list: list[tuple[str, dict]]) -> list[tuple[str, dict]]:
     """Remove top-level `id` from each dict so we can compare structural content.
 
-    `id` is assigned via uuid.uuid4() for resources not in the pre-loaded
+    `id` is a new ``new_resource_id()`` for resources not in the pre-loaded
     identifier cache. Between two runs with empty dev FHIR db, the uuids
     will differ. Every OTHER field is deterministic given the same input
     row + resolved cache state.
@@ -107,7 +107,7 @@ def _index_by_source_id(dicts_list: list[tuple[str, dict]]) -> dict[str, dict]:
     """Key each output dict by its source OBJEKT_ID (extracted from the
     identifier array), not by the random FHIR UUID in the tuple key.
 
-    Baseline and chunked runs produce DIFFERENT uuid.uuid4() values for
+    Baseline and chunked runs produce DIFFERENT new ids for
     the top-level `id`; keying by UUID would make every row look different.
     Keying by source OBJEKT_ID lets us compare the same logical row
     across runs.

@@ -13,7 +13,7 @@ Tests the end-to-end flow: create ViewDefinition -> query sof view -> verify dat
 import pytest
 from DSA.FHIR.utils.sql_on_fhir.sof_utils import (
     SOF_RESOURCE_CONFIGS,
-    _build_sof_extract_query,
+    build_sof_extract_query,
     ensure_view_definition,
     load_view_definitions,
 )
@@ -28,7 +28,7 @@ def extract_sof_view(
     partition_end: str | None = None,
 ) -> list[dict]:
     """Run the production SoF extract query and return the rows as dicts."""
-    sql, params = _build_sof_extract_query(
+    sql, params = build_sof_extract_query(
         view_name=view_name,
         resource_table=resource_table,
         id_column=id_column,

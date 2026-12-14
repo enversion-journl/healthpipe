@@ -18,11 +18,11 @@ import json
 import re
 import time
 from collections.abc import Sequence
-from uuid import uuid4
 
 from core.fhir.aidbox_json import transform_references_for_aidbox
 from core.fhir.alias_lookup import alias_resources
 from fhir.resources.R4B.resource import Resource
+from utils.fhir.resource_ids import new_resource_id
 
 
 class IdentityWriteConflict(ValueError):
@@ -157,7 +157,11 @@ def batch_upsert_by_identity(
                             matches = {known}
                         if len(matches) > 1:
                             raise IdentityWriteConflict("Multiple resources match one identity")
-                        fid = next(iter(matches)) if matches else payload.get("id") or str(uuid4())
+                        fid = (
+                            next(iter(matches))
+                            if matches
+                            else payload.get("id") or new_resource_id()
+                        )
                         assigned.append(fid)
                         if matches and only_new:
                             continue

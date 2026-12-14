@@ -29,7 +29,6 @@ from core.resources import (
 )
 from DSA.FHIR.utils.dfm_query import build_fhir_archive_query
 from DSA.FHIR.utils.fhir_checkpoint import advance_fhir_checkpoint
-from DSA.FHIR.utils.fhir_utils import fhir_datetime
 from DSA.FHIR.utils.ifdb.arc_lookup import chunked_in_fetch_grouped
 from DSA.FHIR.utils.ifdb.fhir_posting import (
     post_resources_direct,
@@ -37,10 +36,13 @@ from DSA.FHIR.utils.ifdb.fhir_posting import (
 )
 from DSA.FHIR.utils.ifdb.patient_cpr_fallback import build_patient_cpr_fallback
 from DSA.FHIR.utils.ifdb.posting_config import TAG_CHUNK_SIZE, TAG_MAX_WORKERS
-from DSA.FHIR.utils.ifdb.transforms import is_true_flag, normalize_oracle_id, parse_clob_datetime
+from DSA.FHIR.utils.ifdb.transforms import (
+    ifdb_datetime_to_fhir,
+    is_true_flag,
+    normalize_oracle_id,
+    parse_ifdb_datetime,
+)
 from DSA.FHIR.utils.ifdb.ward_unit_bed import (
-    archive_datetime_to_dt,
-    archive_datetime_to_fhir,
     bed_physical_type,
     build_absence_extension,
 )
@@ -203,39 +205,10 @@ def _transform_encounters_to_fhir(
         # Map status (IFDB soft-delete -> FHIR entered-in-error)
         status = map_encounter_status(encounter_status_text, is_deleted=is_deleted_flag)
 
-        # Parse period_start
-        period_start_fhir = None
-        period_start_dt = None
-        if enc_row.get("PERIOD_START"):
-            try:
-                parsed_dt = parse_clob_datetime(enc_row["PERIOD_START"])
-                if parsed_dt:
-                    period_start_fhir = fhir_datetime(parsed_dt)
-                    period_start_dt = parsed_dt
-                else:
-                    period_start_fhir = fhir_datetime(enc_row["PERIOD_START"])
-                    period_start_dt = enc_row["PERIOD_START"]
-            except Exception as e:
-                raise ValueError(
-                    f"Failed to parse PERIOD_START '{enc_row['PERIOD_START']}': {e}"
-                ) from e
-
-        # Parse period_end
-        period_end_fhir = None
-        period_end_dt = None
-        if enc_row.get("PERIOD_END"):
-            try:
-                parsed_dt = parse_clob_datetime(enc_row["PERIOD_END"])
-                if parsed_dt:
-                    period_end_fhir = fhir_datetime(parsed_dt)
-                    period_end_dt = parsed_dt
-                else:
-                    period_end_fhir = fhir_datetime(enc_row["PERIOD_END"])
-                    period_end_dt = enc_row["PERIOD_END"]
-            except Exception as e:
-                raise ValueError(
-                    f"Failed to parse PERIOD_END '{enc_row['PERIOD_END']}': {e}"
-                ) from e
+        period_start_fhir = ifdb_datetime_to_fhir(enc_row.get("PERIOD_START"))
+        period_start_dt = parse_ifdb_datetime(period_start_fhir)
+        period_end_fhir = ifdb_datetime_to_fhir(enc_row.get("PERIOD_END"))
+        period_end_dt = parse_ifdb_datetime(period_end_fhir)
 
         # Create period
         period = Period(start=period_start_fhir, end=period_end_fhir)
@@ -257,34 +230,10 @@ def _transform_encounters_to_fhir(
 
             sor_value = normalize_oracle_id(raw_sorcode)
 
-            # Parse location dates
-            loc_period_start_fhir = None
-            loc_period_start_dt = None
-            if loc_data.get("PERIOD_START"):
-                try:
-                    parsed_dt = parse_clob_datetime(loc_data["PERIOD_START"])
-                    if parsed_dt:
-                        loc_period_start_fhir = fhir_datetime(parsed_dt)
-                        loc_period_start_dt = parsed_dt
-                    else:
-                        loc_period_start_fhir = fhir_datetime(loc_data["PERIOD_START"])
-                        loc_period_start_dt = loc_data["PERIOD_START"]
-                except Exception as e:
-                    context.log.warning(f"Failed to parse location PERIOD_START: {e}")
-
-            loc_period_end_fhir = None
-            loc_period_end_dt = None
-            if loc_data.get("PERIOD_END"):
-                try:
-                    parsed_dt = parse_clob_datetime(loc_data["PERIOD_END"])
-                    if parsed_dt:
-                        loc_period_end_fhir = fhir_datetime(parsed_dt)
-                        loc_period_end_dt = parsed_dt
-                    else:
-                        loc_period_end_fhir = fhir_datetime(loc_data["PERIOD_END"])
-                        loc_period_end_dt = loc_data["PERIOD_END"]
-                except Exception as e:
-                    context.log.warning(f"Failed to parse location PERIOD_END: {e}")
+            loc_period_start_fhir = ifdb_datetime_to_fhir(loc_data.get("PERIOD_START"))
+            loc_period_start_dt = parse_ifdb_datetime(loc_period_start_fhir)
+            loc_period_end_fhir = ifdb_datetime_to_fhir(loc_data.get("PERIOD_END"))
+            loc_period_end_dt = parse_ifdb_datetime(loc_period_end_fhir)
 
             # Determine location status (Required field in FHIR)
             # Use location-specific period if available, otherwise use encounter period
@@ -313,10 +262,10 @@ def _transform_encounters_to_fhir(
             if not bed_id:
                 continue
 
-            bed_start_dt = archive_datetime_to_dt(bed_data.get("PERIOD_START_REGISTRATION"))
-            bed_end_dt = archive_datetime_to_dt(bed_data.get("PERIOD_END_REGISTRATION"))
-            bed_start_fhir = archive_datetime_to_fhir(bed_start_dt)
-            bed_end_fhir = archive_datetime_to_fhir(bed_end_dt)
+            bed_start_fhir = ifdb_datetime_to_fhir(bed_data.get("PERIOD_START_REGISTRATION"))
+            bed_start_dt = parse_ifdb_datetime(bed_start_fhir)
+            bed_end_fhir = ifdb_datetime_to_fhir(bed_data.get("PERIOD_END_REGISTRATION"))
+            bed_end_dt = parse_ifdb_datetime(bed_end_fhir)
 
             location_status = map_encounter_location_status(
                 encounter_status_text=encounter_status_text,

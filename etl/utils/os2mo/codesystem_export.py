@@ -200,7 +200,7 @@ class CodesystemExportSpec:
     @property
     def filename_pattern(self) -> str:
         """The delivered files' name, for descriptions and docs."""
-        return f"rsyd_{self.name.lower()}_<YYYYMMDD_HHMMSS>.csv"
+        return f"region_{self.name.lower()}_<YYYYMMDD_HHMMSS>.csv"
 
     def filename(self, built_at: datetime) -> str:
         """The delivered file's name: one distinct name per built set.
@@ -209,7 +209,7 @@ class CodesystemExportSpec:
         of the same set sends the same name — and Magenta can tell which
         deliveries they have already processed.
         """
-        return f"rsyd_{self.name.lower()}_{built_at:%Y%m%d_%H%M%S}.csv"
+        return f"region_{self.name.lower()}_{built_at:%Y%m%d_%H%M%S}.csv"
 
 
 def format_export_date(value: Any) -> str:

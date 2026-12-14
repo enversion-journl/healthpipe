@@ -16,22 +16,22 @@ dso_lineage:
     maskerer ikke felterne; maskering er datamartens ansvar.
 
   SourceSystems:
-    - sydax: [Kreditor.Kreditortransaktion, Finans.Finanspostering]
+    - sydax: [Kreditor.Kreditortransaktion, Kreditor.Kreditor, Finans.Finanspostering, Finans.Finanskonto]
 
   Columns:
-    dw_ek_Postering:          { Type: PK, DataType: INT }
-    bk_ref_ledgertrans_id:     { DataType: BIGINT, Source: [sydax.Finans.Finanspostering.ref_LedgertransId] }
-    ref_vend_trans_id:          { DataType: BIGINT, Source: [sydax.Kreditor.Kreditortransaktion.ref_VendTransId] }
-    dokument_id:               { DataType: BIGINT, Source: [sydax.Kreditor.Kreditortransaktion.DokumentId] }
-    kreditornummer:           { DataType: NVARCHAR(50), Source: [sydax.Kreditor.Kreditortransaktion.Kreditornummer] }
-    kreditornavn:             { DataType: NVARCHAR(255), Source: [sydax.Kreditor.Kreditortransaktion.Kreditornavn] }
-    juridisk_enhed:            { DataType: NVARCHAR(255), Source: [sydax.Kreditor.Kreditortransaktion.JuridiskEnhed] }
-    kontonummer:              { DataType: NVARCHAR(255), Source: [sydax.Finans.Finanspostering.Kontonummer] }
-    faktura_nr:                { DataType: NVARCHAR(100), Source: [sydax.Kreditor.Kreditortransaktion.Fakturanummer] }
-    sidst_udlignet_bilagsnummer: { DataType: NVARCHAR(100), Source: [sydax.Kreditor.Kreditortransaktion.SidstUdlignetBilagsnummer] }
-    bilagsnummer_trans:       { DataType: NVARCHAR(100), Source: [sydax.Kreditor.Kreditortransaktion.bilagsnr] }
-    bilagsnummer_postering:   { DataType: NVARCHAR(100), Source: [sydax.Finans.Finanspostering.bilagsnr] }
-    valutakode_trans:         { DataType: NVARCHAR(10), Source: [sydax.Kreditor.Kreditortransaktion.Valutakode] }
-    valutakode_postering:     { DataType: NVARCHAR(10), Source: [sydax.Finans.Finanspostering.Valutakode] }
-    transaktionstekst:        { DataType: NVARCHAR(MAX), Source: [sydax.Kreditor.Kreditortransaktion.Transaktionstekst] }
-    posteringstekst:          { DataType: NVARCHAR(MAX), Source: [sydax.Finans.Finanspostering.Posteringstekst] }
+    dw_ek_Postering:          { Type: PK, DataType: INT, Description: "Nøgle til posteringen; bruges til at koble andre tabeller til posteringen." }
+    bk_ref_ledgertrans_id:     { DataType: BIGINT, Source: [sydax.Finans.Finanspostering.ref_LedgertransId], Description: "Posteringens id i SydAX; identificerer finansposteringen entydigt." }
+    ref_vend_trans_id:          { DataType: BIGINT, Source: [sydax.Kreditor.Kreditortransaktion.ref_VendTransId], Description: "Id på den tilhørende kreditortransaktion i SydAX." }
+    dokument_id:               { DataType: BIGINT, Source: [sydax.Kreditor.Kreditortransaktion.DokumentId], Description: "Id på det dokument, kreditortransaktionen er knyttet til." }
+    kreditornummer:           { DataType: NVARCHAR(50), Source: [sydax.Kreditor.Kreditor.Kreditornummer], Description: "Kreditorens nummer på kreditortransaktionen." }
+    kreditornavn:             { DataType: NVARCHAR(255), Source: [sydax.Kreditor.Kreditor.Kreditornavn], Description: "Kreditorens navn på kreditortransaktionen." }
+    juridisk_enhed:            { DataType: NVARCHAR(255), Source: [sydax.Kreditor.Kreditortransaktion.JuridiskEnhed], Description: "Identifikator for kreditorens juridiske enhed; kan være et CVR-nummer eller et personnummer." }
+    kontonummer:              { DataType: NVARCHAR(255), Source: [sydax.Finans.Finanskonto.Kontonummer], Description: "Kontonummeret på finansposteringen." }
+    faktura_nr:                { DataType: NVARCHAR(100), Source: [sydax.Kreditor.Kreditortransaktion.Fakturanummer], Description: "Fakturanummeret på kreditortransaktionen." }
+    sidst_udlignet_bilagsnummer: { DataType: NVARCHAR(100), Source: [sydax.Kreditor.Kreditortransaktion.SidstUdlignetBilagsnummer], Description: "Bilagsnummeret på den seneste udligning af kreditortransaktionen." }
+    bilagsnummer_trans:       { DataType: NVARCHAR(100), Source: [sydax.Kreditor.Kreditortransaktion.Bilagsnummer], Description: "Bilagsnummeret på kreditortransaktionen." }
+    bilagsnummer_postering:   { DataType: NVARCHAR(100), Source: [sydax.Finans.Finanspostering.Bilagsnummer], Description: "Bilagsnummeret på finansposteringen." }
+    valutakode_trans:         { DataType: NVARCHAR(10), Source: [sydax.Kreditor.Kreditortransaktion.Valutakode], Description: "Valutakoden på kreditortransaktionen." }
+    valutakode_postering:     { DataType: NVARCHAR(10), Source: [sydax.Finans.Finanspostering.Valutakode], Description: "Valutakoden på finansposteringen." }
+    transaktionstekst:        { DataType: NVARCHAR(MAX), Source: [sydax.Kreditor.Kreditortransaktion.Transaktionstekst], Description: "Fritekst på kreditortransaktionen." }
+    posteringstekst:          { DataType: NVARCHAR(MAX), Source: [sydax.Finans.Finanspostering.Posteringstekst], Description: "Fritekst på finansposteringen." }

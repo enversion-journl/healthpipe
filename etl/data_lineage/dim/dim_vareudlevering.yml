@@ -8,45 +8,43 @@ dso_lineage:
   Type: dimension
   TableName: dim.Vareudlevering
   Domain: [ERP]
-  Description: >
-    Transaktionsdimension: dw_ek_Vareudlevering er en delt nøgle med
-    fct.Vareudlevering via map.Vareudlevering.
+  Description: "Transaktionsdimension: dw_ek_Vareudlevering er en delt nøgle med fct.Vareudlevering."
   Grain: "Én række pr. vareudlevering"
 
   SourceSystems:
     - ils: [dbo.udlev, dbo.projekt, dbo.lgrvare, dbo.varetype2]
 
   Columns:
-    dw_ek_Vareudlevering:     { Type: PK, DataType: INT }
-    clean_code_Vareudlevering: { DataType: NVARCHAR(500), Source: [ils.dbo.udlev.prrowid] }
-    rekvisitionsnummer:          { DataType: INT, Source: [ils.dbo.udlev.rvis] }
-    foelgeseddelnummer:       { DataType: NVARCHAR(100), Source: [ils.dbo.udlev.flgsednr] }
+    dw_ek_Vareudlevering:     { Type: PK, DataType: INT, Description: "Nøgle til vareudleveringen; samme nøgle som i fct.Vareudlevering." }
+    clean_code_Vareudlevering: { DataType: NVARCHAR(500), Source: [ils.dbo.udlev.prrowid], Description: "Forretningsnøgle, der identificerer vareudleveringen entydigt; dannet af udleveringens id i ILS." }
+    rekvisitionsnummer:          { DataType: INT, Source: [ils.dbo.udlev.rvis], Description: "Nummeret på rekvisitionen, udleveringen er sket på." }
+    foelgeseddelnummer:       { DataType: NVARCHAR(100), Source: [ils.dbo.udlev.flgsednr], Description: "Følgesedlens nummer." }
     brik:                     { DataType: NVARCHAR(100), Source: [ils.dbo.udlev.brik] }
-    leverandoernummer:        { DataType: NVARCHAR(100), Source: [ils.dbo.udlev.lnr] }
-    ordrenummer:              { DataType: NVARCHAR(100), Source: [ils.dbo.udlev.ordre] }
-    ordrelinje:               { DataType: NVARCHAR(100), Source: [ils.dbo.udlev.ordlinie] }
-    sw_direkte_udlevering:    { DataType: NVARCHAR(10), Source: [ils.dbo.udlev.sw_direkte_udlevering] }
-    sw_pakkeseddel:           { DataType: NVARCHAR(10), Source: [ils.dbo.udlev.sw_pakkeseddel] }
-    sw_foelgeseddel:          { DataType: NVARCHAR(10), Source: [ils.dbo.udlev.sw_foelgeseddel] }
+    leverandoernummer:        { DataType: NVARCHAR(100), Source: [ils.dbo.udlev.lnr], Description: "Nummeret på leverandøren i ILS." }
+    ordrenummer:              { DataType: NVARCHAR(100), Source: [ils.dbo.udlev.ordre], Description: "Nummeret på ordren, udleveringen hører til." }
+    ordrelinje:               { DataType: NVARCHAR(100), Source: [ils.dbo.udlev.ordlinie], Description: "Nummeret på ordrelinjen, udleveringen hører til." }
+    sw_direkte_udlevering:    { DataType: NVARCHAR(10), Source: [ils.dbo.udlev.sw_direkte], Description: "Markering af direkte udlevering." }
+    sw_pakkeseddel:           { DataType: NVARCHAR(10), Source: [ils.dbo.udlev.sw_paksdl] }
+    sw_foelgeseddel:          { DataType: NVARCHAR(10), Source: [ils.dbo.udlev.sw_flgsdl] }
     sw_fly:                   { DataType: NVARCHAR(10), Source: [ils.dbo.udlev.sw_fly] }
-    sw_haster:                { DataType: NVARCHAR(10), Source: [ils.dbo.udlev.sw_haster] }
-    sw_erstat:                { DataType: NVARCHAR(10), Source: [ils.dbo.udlev.sw_erstat] }
-    projektnummer:            { DataType: NVARCHAR(100), Source: [ils.dbo.udlev.projnr] }
-    projektnavn:              { DataType: NVARCHAR(80), Source: [ils.dbo.projekt.navn] }
-    kontonummer_kode:         { DataType: NVARCHAR(100), Source: [ils.dbo.udlev.kto] }
-    bk_prrowid:               { DataType: NVARCHAR(100), Source: [ils.dbo.udlev.id] }
-    referencenummer:          { DataType: NVARCHAR(100), Source: [ils.dbo.udlev.refnr] }
-    referencelinje:           { DataType: NVARCHAR(100), Source: [ils.dbo.udlev.reflinie] }
-    salgsordre:               { DataType: NVARCHAR(100), Source: [ils.dbo.udlev.salgsordre] }
-    salgsordre_id:             { DataType: NVARCHAR(100), Source: [ils.dbo.udlev.salgsordreint] }
-    salgsfakturanummer:       { DataType: NVARCHAR(100), Source: [ils.dbo.udlev.salgsfaknr] }
-    rekvisitionsvare_id:         { DataType: NVARCHAR(100), Source: [ils.dbo.udlev.rvisvareid] }
-    plukvarer_id:              { DataType: NVARCHAR(100), Source: [ils.dbo.udlev.plukvareid] }
-    afleveringsoperatoer:     { DataType: NVARCHAR(100), Source: [ils.dbo.udlev.aflevoper] }
-    afleveringstekst:         { DataType: NVARCHAR(100), Source: [ils.dbo.udlev.aflevtxt] }
-    afleveringsstregkode:     { DataType: NVARCHAR(100), Source: [ils.dbo.udlev.aflevstreg] }
-    vognnummer:               { DataType: NVARCHAR(100), Source: [ils.dbo.udlev.vognnummer] }
-    lgrlok:                   { DataType: NVARCHAR(16), Source: [ils.dbo.udlev.lgrlok] }
-    ekspeditionsnummer:       { DataType: INT, Source: [ils.dbo.udlev.udtraknr3] }
-    lager_varetype:           { DataType: NVARCHAR(12), Source: [ils.dbo.lgrvare.varetype2] , Description: "ILS varetype2 (kode) fra lgrvare på sgh+lgr+vnr; SAS ILS_GRD_DB_Forbrug.varetype2"   }
-    lager_varetype_navn:       { DataType: NVARCHAR(80), Source: [ils.dbo.varetype2.navn] , Description: "ILS varetype2.navn; SAS ILS_GRD_DB_Forbrug.varetype2_navn"   }
+    sw_haster:                { DataType: NVARCHAR(10), Source: [ils.dbo.udlev.sw_haster], Description: "Markering af, at udleveringen haster." }
+    sw_erstat:                { DataType: NVARCHAR(10), Source: [ils.dbo.udlev.sw_erstat], Description: "Markering af, at der er tale om en erstatningsvare." }
+    projektnummer:            { DataType: NVARCHAR(100), Source: [ils.dbo.udlev.projnr], Description: "Nummeret på det projekt, udleveringen er knyttet til." }
+    projektnavn:              { DataType: NVARCHAR(80), Source: [ils.dbo.projekt.navn], Description: "Navnet på det projekt, udleveringen er knyttet til." }
+    kontonummer_kode:         { DataType: NVARCHAR(100), Source: [ils.dbo.udlev.kto], Description: "Kontonummer, udleveringen er bogført på." }
+    bk_prrowid:               { DataType: NVARCHAR(100), Source: [ils.dbo.udlev.id], Description: "Udleveringens id i ILS." }
+    referencenummer:          { DataType: NVARCHAR(100), Source: [ils.dbo.udlev.refnr], Description: "Referencenummer for udleveringen." }
+    referencelinje:           { DataType: NVARCHAR(100), Source: [ils.dbo.udlev.reflinie], Description: "Referencelinje for udleveringen." }
+    salgsordre:               { DataType: NVARCHAR(100), Source: [ils.dbo.udlev.salgsordre], Description: "Salgsordrenummer for udleveringen." }
+    salgsordre_id:             { DataType: NVARCHAR(100), Source: [ils.dbo.udlev.salgsordreint], Description: "Salgsordrens interne id." }
+    salgsfakturanummer:       { DataType: NVARCHAR(100), Source: [ils.dbo.udlev.salgsfaknr], Description: "Nummeret på salgsfakturaen for udleveringen." }
+    rekvisitionsvare_id:         { DataType: NVARCHAR(100), Source: [ils.dbo.udlev.rvisvareid], Description: "Id på rekvisitionslinjen, udleveringen hører til." }
+    plukvarer_id:              { DataType: NVARCHAR(100), Source: [ils.dbo.udlev.plukvareid], Description: "Id på plukningen af varen." }
+    afleveringsoperatoer:     { DataType: NVARCHAR(100), Source: [ils.dbo.udlev.aflevoper], Description: "Operatøren, der har afleveret varen." }
+    afleveringstekst:         { DataType: NVARCHAR(100), Source: [ils.dbo.udlev.aflevtxt], Description: "Fritekst om afleveringen." }
+    afleveringsstregkode:     { DataType: NVARCHAR(100), Source: [ils.dbo.udlev.aflevstreg], Description: "Stregkode på afleveringen." }
+    vognnummer:               { DataType: NVARCHAR(100), Source: [ils.dbo.udlev.vognnummer], Description: "Nummeret på vognen, varen er leveret med." }
+    lgrlok:                   { DataType: NVARCHAR(16), Source: [ils.dbo.udlev.lgrlok], Description: "Lagerets placering." }
+    ekspeditionsnummer:       { DataType: INT, Source: [ils.dbo.udlev.udtraknr3], Description: "Ekspeditionsnummer for udleveringen." }
+    lager_varetype:           { DataType: NVARCHAR(12), Source: [ils.dbo.lgrvare.varetype2] , Description: "Kode for lagervarens varetype 2 i ILS, hentet på sygehus, lager og varenummer."   }
+    lager_varetype_navn:       { DataType: NVARCHAR(80), Source: [ils.dbo.varetype2.navn] , Description: "Navn på lagervarens varetype 2 i ILS."   }

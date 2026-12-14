@@ -9,6 +9,67 @@ example from 1.0.8 to 1.0.9.
 
 ## [Unreleased]
 
+## [1.3.1] - 2026-12-14
+
+### Added
+
+- `fhir.RelatedPerson` from DATAFORDELER (CPR): the current spouse or registered partner
+  of a citizen. The view `vw_fhir.RelatedPerson` shows the personal number only when the
+  spouse is a known patient without name and address protection.
+- `fhir.Patient` has the columns `legal_gender_change_date`, `person_status_code`,
+  `person_status_date`, `parish_code` and `parish_name` from the CPR register.
+  `fhir.Patient_Address` has `parish_code` and `parish_name`, and it also keeps the
+  historical CPR addresses.
+- `dim.Borger` has the columns `statuskode`, `statusdato`, `doedsdato`,
+  `juridisk_koensskifte_dato` and `aegtefaelle_cpr_nummer`.
+- `fhir.ServiceRequest` has the fields of the rehabilitation plan: `plan_version`,
+  `notification_identifier`, `sender_afdeling_kode` and `sender_afdeling_kodetekst`.
+- `fct.DRGKontakt`, `fct.Udredningsforloeb` and `fct.UdredningsretMarkoer` have
+  `dw_sk_Borger` and `populationsansvar`.
+- `dim.Kontoplan` has more columns from SYDAX: the main account, the cost center
+  (`dw_ek_Okosted`), the department, the segments and the validity periods.
+- The IFDB archive unpacks the XML of the activity results and the RIS services into
+  their own archive tables. A new schedule loads their history.
+- DQA reconciles the FHIR child tables with their SQL-on-FHIR views. DQA runs the
+  archive remediation of MySupply automatically after the weekly check.
+
+### Changed
+
+- `dim.Postering` also reads `Kreditor.Kreditor` and `Finans.Finanskonto` from SYDAX. The
+  creditor transaction bridge uses `ref_VendTransId` as its key. Migrations reset the
+  checkpoints, so the next run builds the bridge, `dim.Postering` and the journal lines
+  again.
+- `dim.Kontoplan` finds the main account through the link table, and the path through the
+  cost center of the account. A migration resets its DSO checkpoint, so the next run
+  syncs it in full.
+- `fct.DRGKontakt` also reads the diagnoses and the procedures of SDS DRG.
+- RIS orders get their diagnosis, the episode of the diagnosis and the requester. A
+  migration resets the checkpoint of `fhir.ServiceRequest`, so the next run posts the
+  referrals and the RIS orders again.
+- The IFDB timestamps have the Danish UTC offset. New FHIR resource IDs are UUIDv7.
+- `dim.Okosted` derives `active` for the parent nodes and the outdated codes.
+- MySupply loads the late fee and discount rows.
+- The daily IFDB chain starts at 23:00. The DRG queue starts at 07:00 and skips a run while
+  the DRG publish job runs. The full-load sensor and the SFI completion sensor are off by
+  default.
+- The default `max_concurrent` of the executor is 16, not 8.
+- The OS2mo delivery files have the prefix `region_`, for example
+  `region_okosted_<YYYYMMDD_HHMMSS>.csv`.
+- `python -m utils.fhir.fhir_helper open` compares the host of a profile URL, not a
+  part of the URL text, before it selects the base URL.
+- `etl/docs/data_protection.md` describes `MSSQL_TRUST_SERVER_CERTIFICATE`,
+  `LDAP_TLS_VALIDATE` and `LDAP_TLS_CA_FILE` correctly.
+- CodeQL, Scorecard and dependency review always run. A repository variable no longer
+  switches them off.
+- CodeQL does not analyze the test folders `etl/tests` and `etl/scripts/tests`
+  (`.github/codeql/codeql-config.yml`).
+- `.gitignore` and `.dockerignore` no longer list the folders of local editor tools.
+
+### Removed
+
+- The devcontainer no longer sets up commit signing. Each commit needs a DCO sign-off
+  (`git commit -s`).
+
 ## [1.3.0] - 2026-12-14
 
 ### Added
@@ -587,7 +648,8 @@ example from 1.0.8 to 1.0.9.
 
 - First public release.
 
-[Unreleased]: https://github.com/enversion-journl/healthpipe/compare/v1.3.0...HEAD
+[Unreleased]: https://github.com/enversion-journl/healthpipe/compare/v1.3.1...HEAD
+[1.3.1]: https://github.com/enversion-journl/healthpipe/compare/v1.3.0...v1.3.1
 [1.3.0]: https://github.com/enversion-journl/healthpipe/compare/v1.2.0...v1.3.0
 [1.2.0]: https://github.com/enversion-journl/healthpipe/compare/v1.1.1...v1.2.0
 [1.1.1]: https://github.com/enversion-journl/healthpipe/compare/v1.1.0...v1.1.1

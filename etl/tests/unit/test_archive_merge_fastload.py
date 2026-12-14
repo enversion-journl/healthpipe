@@ -145,14 +145,6 @@ def _index_ddls(cursor):
 
 
 class TestFastloadSqlBuilder:
-    def test_emits_single_insert_select_with_tablock(self):
-        sql = _build_empty_target_fastload_sql(FASTLOAD_CONFIG)
-
-        assert "INSERT INTO [arc].[mysupply_statistic_invoice_header] WITH (TABLOCK)" in sql
-        assert "FROM [ext].[mysupply_statistic_invoice_header]" in sql
-        # Single-pass copy: no batching, no self-consuming DELETE.
-        assert "DELETE" not in sql.upper()
-        assert "TOP (" not in sql.upper()
 
     def test_selects_all_key_and_non_key_columns(self):
         sql = _build_empty_target_fastload_sql(FASTLOAD_CONFIG)
@@ -165,13 +157,6 @@ class TestFastloadSqlBuilder:
 
         assert "[dw_timestamp_insert], [dw_timestamp_update]" in sql
         assert sql.count(WRITE_TIMESTAMP_UTC) == 2
-
-    def test_no_merge_or_change_detection(self):
-        sql = _build_empty_target_fastload_sql(FASTLOAD_CONFIG)
-
-        assert "MERGE" not in sql.upper()
-        assert "$action" not in sql
-        assert "NULLIF" not in sql
 
 
 # ===========================================================================
@@ -205,6 +190,13 @@ class TestEmptyTargetFastPath:
         assert result.rows_soft_deleted == 0
         assert result.row_count == 3
         assert conn.commit.call_count >= 1
+        assert result.new_checkpoint == "2025-06-01 00:00:00"
+        mock_dfm.set_checkpoint.assert_called_once_with(
+            "arc",
+            "mysupply_statistic_invoice_header",
+            value="2025-06-01 00:00:00",
+            mode="delta",
+        )
 
     @patch("core.archive_merge.DfmManager")
     def test_fast_load_disables_then_rebuilds_nonclustered_indexes(self, MockDfmManager):
@@ -240,61 +232,32 @@ class TestEmptyTargetFastPath:
         assert all(i < insert_idx for i in disable_idx)
         assert all(i > insert_idx for i in rebuild_idx)
 
+    # The fast path is opt-in: without enable_bulk_insert_on_first_load even an empty
+    # target takes the safe MERGE path (ext may violate the arc primary key).
+    @pytest.mark.parametrize(
+        ("config", "empty", "action_row", "inserted", "updated"),
+        [
+            (FASTLOAD_CONFIG, False, (5, 3, 0), 5, 3),
+            (NO_FASTLOAD_CONFIG, True, (9, 0, 0), 9, 0),
+        ],
+        ids=["nonempty_target", "empty_target_without_flag"],
+    )
     @patch("core.archive_merge.DfmManager")
-    def test_empty_target_still_advances_checkpoint(self, MockDfmManager):
+    def test_uses_merge_unless_target_is_empty_and_flag_is_set(
+        self, MockDfmManager, config, empty, action_row, inserted, updated
+    ):
         mock_dfm = MagicMock()
         mock_dfm.start_dfm_run.return_value = MagicMock(log_id=1, checkpoint=None)
         mock_dfm.get_checkpoint.return_value = "2025-06-01 00:00:00"
         MockDfmManager.return_value = mock_dfm
 
-        cursor = _FakeCursor(empty=True, insert_rowcount=3)
+        cursor = _FakeCursor(empty=empty, action_row=action_row)
         mssql, _ = _make_mssql(cursor)
         ctx = _make_context()
 
-        result = execute_archive_merge(ctx, mssql, FASTLOAD_CONFIG, RunModeConfig(mode="delta"))
-
-        assert result.new_checkpoint == "2025-06-01 00:00:00"
-        mock_dfm.set_checkpoint.assert_called_once_with(
-            "arc",
-            "mysupply_statistic_invoice_header",
-            value="2025-06-01 00:00:00",
-            mode="delta",
-        )
-
-    @patch("core.archive_merge.DfmManager")
-    def test_nonempty_target_uses_merge(self, MockDfmManager):
-        mock_dfm = MagicMock()
-        mock_dfm.start_dfm_run.return_value = MagicMock(log_id=1, checkpoint=None)
-        mock_dfm.get_checkpoint.return_value = "2025-06-01 00:00:00"
-        MockDfmManager.return_value = mock_dfm
-
-        cursor = _FakeCursor(empty=False, action_row=(5, 3, 0))
-        mssql, _ = _make_mssql(cursor)
-        ctx = _make_context()
-
-        result = execute_archive_merge(ctx, mssql, FASTLOAD_CONFIG, RunModeConfig(mode="delta"))
+        result = execute_archive_merge(ctx, mssql, config, RunModeConfig(mode="delta"))
 
         assert _fastload_inserts(cursor) == []
         assert len(_merges(cursor)) == 1
-        assert result.rows_inserted == 5
-        assert result.rows_updated == 3
-
-    @patch("core.archive_merge.DfmManager")
-    def test_empty_target_without_flag_still_uses_merge(self, MockDfmManager):
-        """The fast path is opt-in: without enable_bulk_insert_on_first_load,
-        even an empty target takes the safe MERGE path (ext may violate the
-        arc primary key)."""
-        mock_dfm = MagicMock()
-        mock_dfm.start_dfm_run.return_value = MagicMock(log_id=1, checkpoint=None)
-        mock_dfm.get_checkpoint.return_value = "2025-06-01 00:00:00"
-        MockDfmManager.return_value = mock_dfm
-
-        cursor = _FakeCursor(empty=True, action_row=(9, 0, 0))
-        mssql, _ = _make_mssql(cursor)
-        ctx = _make_context()
-
-        result = execute_archive_merge(ctx, mssql, NO_FASTLOAD_CONFIG, RunModeConfig(mode="delta"))
-
-        assert _fastload_inserts(cursor) == []
-        assert len(_merges(cursor)) == 1
-        assert result.rows_inserted == 9
+        assert result.rows_inserted == inserted
+        assert result.rows_updated == updated

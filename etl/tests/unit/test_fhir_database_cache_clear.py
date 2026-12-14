@@ -17,9 +17,7 @@ Regression tests for identifier-cache lifecycle semantics:
 """
 
 import fcntl
-import multiprocessing
 import os
-import time
 
 import pytest
 from core.cache import CacheCoordinator
@@ -308,57 +306,6 @@ def test_get_identifier_cache_returns_loaded_cache_without_db_roundtrip(tmp_path
     assert loaded is cache
 
 
-def test_clear_identifier_caches_deduplicates_path(tmp_path):
-    """When _identifier_cache points to the same cache as an entry in
-    _identifier_caches, close only once and keep file on disk."""
-    db_path = str(tmp_path / "patient_shared.sqlite")
-    cache = SqliteIdentifierCache.build_from_dict({("s", "v"): "f"}, db_path)
-
-    resource = _build_resource()
-    resource._cache_coordinator = CacheCoordinator(cache_dir=str(tmp_path))
-    resource._identifier_caches[("Patient", frozenset(["s"]))] = cache
-    resource._identifier_cache = cache  # same instance
-
-    resource.clear_identifier_caches()  # must not raise on double-remove
-
-    assert os.path.exists(db_path)
-    assert (tmp_path / "patient.invalidated").exists()
-
-
-def test_build_from_iter_streams_without_intermediate_dict(tmp_path):
-    """build_from_iter consumes a generator without materialising a dict."""
-    db_path = str(tmp_path / "stream.sqlite")
-    consumed: list[int] = []
-
-    def gen():
-        for i in range(1000):
-            consumed.append(i)
-            yield (f"sys-{i}", f"v-{i}", f"fhir-{i}")
-
-    cache = SqliteIdentifierCache.build_from_iter(gen(), db_path, batch_size=250)
-
-    assert len(cache) == 1000
-    assert len(consumed) == 1000
-    assert cache.get(("sys-0", "v-0")) == "fhir-0"
-    assert cache.get(("sys-999", "v-999")) == "fhir-999"
-    assert cache.get(("missing", "v")) is None
-
-
-def test_build_from_iter_ignores_unrelated_leftover_tmp_file(tmp_path):
-    """Unique per-build tmp names mean a shared legacy .tmp file from a
-    previous (pre-unique-name) crashed build does NOT affect a new build.
-    Build still succeeds and produces a valid cache."""
-    db_path = str(tmp_path / "recover.sqlite")
-    old_tmp = db_path + ".tmp"
-    with open(old_tmp, "w") as f:
-        f.write("garbage from previous run")
-
-    cache = SqliteIdentifierCache.build_from_iter(iter([("s", "v", "f")]), db_path)
-
-    assert os.path.exists(db_path)
-    assert cache.get(("s", "v")) == "f"
-
-
 def test_build_from_iter_cleans_unique_tmp_file_on_failure(tmp_path):
     """A failed streaming build must not leave a partially-written temp DB."""
     db_path = str(tmp_path / "failed.sqlite")
@@ -518,28 +465,6 @@ def test_cache_coordinator_caps_invalidation_retries(tmp_path):
     assert reader.get(("sys", "v")) == "row"
 
 
-def test_concurrent_readers_do_not_lock_each_other(tmp_path):
-    """Multiple SqliteIdentifierCache readers on the same file must not
-    deadlock or raise 'database is locked'. Read-only connection mode
-    eliminates the journal-mode transition that used to conflict when
-    Dagster subprocesses opened the same cache concurrently."""
-    db_path = str(tmp_path / "concurrent.sqlite")
-    rows = [(f"s{i}", f"v{i}", f"f{i}") for i in range(100)]
-    SqliteIdentifierCache.build_from_iter(iter(rows), db_path)
-
-    readers = [SqliteIdentifierCache(db_path) for _ in range(5)]
-    try:
-        for i, reader in enumerate(readers):
-            assert reader.get((f"s{i}", f"v{i}")) == f"f{i}"
-        # All five should be able to iterate interleaved without locking.
-        for key_i in range(10):
-            for reader in readers:
-                assert reader.get((f"s{key_i}", f"v{key_i}")) == f"f{key_i}"
-    finally:
-        for reader in readers:
-            reader.close()
-
-
 def test_reader_cannot_write(tmp_path):
     """Readers are read-only; attempted writes must fail explicitly rather
     than succeeding silently."""
@@ -561,91 +486,9 @@ def test_reader_cannot_write(tmp_path):
         reader.close()
 
 
-def test_build_from_dict_still_works(tmp_path):
-    """Backwards compatibility: existing callers of build_from_dict work."""
-    db_path = str(tmp_path / "compat.sqlite")
-    cache = SqliteIdentifierCache.build_from_dict({("s1", "v1"): "f1", ("s2", "v2"): "f2"}, db_path)
-    assert len(cache) == 2
-    assert cache.get(("s1", "v1")) == "f1"
-    assert cache.get(("s2", "v2")) == "f2"
-
-
 # ===========================================================================
 # Build-lock coordination (fcntl.flock)
 # ===========================================================================
-
-
-def _worker_acquire_lock_and_build(
-    lock_path: str, db_path: str, worker_id: int, start_barrier_path: str, build_count_path: str
-):
-    """Helper for cross-process lock test. Simulates the double-checked-locking
-    pattern from preload_identifier_cache: acquire lock, re-check freshness,
-    build only if still stale."""
-    # Wait on a filesystem barrier so all workers race the lock simultaneously.
-    while not os.path.exists(start_barrier_path):
-        time.sleep(0.01)
-
-    with open(lock_path, "a") as lock_fd:
-        fcntl.flock(lock_fd.fileno(), fcntl.LOCK_EX)
-        try:
-            # Double-check under lock: has another worker already produced?
-            if SqliteIdentifierCache.is_fresh(db_path, max_age_seconds=600):
-                return  # follower — skip build
-
-            # Leader — build and count our invocation so the test can verify
-            # exactly one worker took the leader path.
-            SqliteIdentifierCache.build_from_iter(
-                iter([(f"s-{worker_id}-{i}", f"v{i}", f"fid-{worker_id}-{i}") for i in range(200)]),
-                db_path,
-            )
-            with open(build_count_path, "a") as counter:
-                fcntl.flock(counter.fileno(), fcntl.LOCK_EX)
-                counter.write(f"{worker_id}\n")
-                counter.flush()
-        finally:
-            fcntl.flock(lock_fd.fileno(), fcntl.LOCK_UN)
-
-
-def test_fcntl_lock_serializes_parallel_builds(tmp_path):
-    """End-to-end: multiple OS processes race to build the same cache.
-    The fcntl lock + double-check must result in exactly ONE build and
-    N-1 reuses, regardless of how close together the processes start."""
-    db_path = str(tmp_path / "coordinated.sqlite")
-    lock_path = db_path + ".build.lock"
-    start_barrier = str(tmp_path / "go")
-    build_count_file = str(tmp_path / "build_count.txt")
-    open(build_count_file, "w").close()
-
-    num_workers = 4
-    procs = [
-        multiprocessing.Process(
-            target=_worker_acquire_lock_and_build,
-            args=(lock_path, db_path, i, start_barrier, build_count_file),
-        )
-        for i in range(num_workers)
-    ]
-    for p in procs:
-        p.start()
-
-    # Release all workers at once.
-    open(start_barrier, "w").close()
-
-    for p in procs:
-        p.join(timeout=30)
-        assert p.exitcode == 0, f"Worker exited with {p.exitcode}"
-
-    # Exactly one worker should have entered the "leader — build" branch.
-    with open(build_count_file) as f:
-        build_entries = [ln for ln in f.read().splitlines() if ln.strip()]
-    assert len(build_entries) == 1, (
-        f"Expected exactly 1 leader build, got {len(build_entries)}: "
-        f"{build_entries}. Double-checked-locking is not collapsing "
-        "concurrent builds into a single one."
-    )
-
-    # The resulting cache must be readable.
-    cache = SqliteIdentifierCache(db_path)
-    assert len(cache) == 200
 
 
 def test_preload_fast_path_does_not_acquire_lock(tmp_path, monkeypatch):

@@ -134,8 +134,7 @@ tests/
 │   └── datawarehouse/             # (New) Per-domain DW pipelines live here
 ├── unit/
 │   ├── test_ifdb_transforms.py    # IFDB-specific transform coverage
-│   ├── test_transforms.py         # Shared transform utilities
-│   └── test_yaml_loader.py        # Configuration loader coverage
+│   └── test_transforms.py         # Shared transform utilities
 └── utils/                         # Test utilities
     ├── materialize_helpers.py     # Asset materialization helpers
     ├── query_helpers.py           # Query modification helpers
@@ -684,7 +683,7 @@ def test_erp_pipeline(
 **Run with Mocks (Default):**
 ```bash
 # Uses mock resources by default
-pytest tests/unit/test_fixture_setups.py
+pytest tests/unit/
 ```
 
 **Run with Real Resources:**
@@ -693,7 +692,7 @@ pytest tests/unit/test_fixture_setups.py
 export USE_REAL_DB_FOR_TESTS=true
 export TEST_ENV=dev
 
-pytest tests/unit/test_fixture_setups.py -m real_resources
+pytest tests/integration/ -m "real_resources and read_only"
 ```
 
 ### Best Practices

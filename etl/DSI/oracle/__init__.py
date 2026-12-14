@@ -25,8 +25,17 @@ from DSI.oracle.ifdb_archive import (
 from DSI.oracle.ifdb_extract import (
     ifdb_archive_extract_assets,
 )
+from DSI.oracle.ifdb_ris_ydelse_xml_archive import ifdb_ris_ydelse_xml_archive_assets
+from DSI.oracle.ifdb_xml_archive import ifdb_xml_archive_assets
+from DSI.oracle.ifdb_xml_read_switch_asset import ifdb_xml_read_source
 
-all_ifdb_archive_assets = [*ifdb_archive_extract_assets, *ifdb_archive_assets]
+all_ifdb_archive_assets = [
+    *ifdb_archive_extract_assets,
+    *ifdb_archive_assets,
+    *ifdb_xml_archive_assets,
+    ifdb_xml_read_source,
+    *ifdb_ris_ydelse_xml_archive_assets,
+]
 
 all_epji_archive_assets = [
     *epji_location_extract_assets,

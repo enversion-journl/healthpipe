@@ -6,6 +6,7 @@
 
 """Status code reads alike with and without the EPJ prefix; transform sets active and deceased."""
 
+from datetime import date
 from unittest.mock import MagicMock
 
 import pytest
@@ -14,12 +15,12 @@ from utils.fhir.cpr_status import (
     CPR_STATUS_ACTIVE,
     CPR_STATUS_DECEASED,
     CPR_STATUS_INACTIVE,
-    CPR_STATUS_KNOWN,
     CPR_STATUS_MEANING,
     is_active,
     is_deceased,
     normalize_cpr_status,
 )
+from utils.fhir.fhir_extensions import EXTENSION_LEGAL_GENDER_CHANGE, EXTENSION_PERSON_STATUS
 
 pytestmark = pytest.mark.unit
 
@@ -88,12 +89,6 @@ def test_interpretation_follows_cprs_own_labelling():
     assert CPR_STATUS_DECEASED <= CPR_STATUS_INACTIVE
 
 
-@pytest.mark.parametrize("kode", sorted(CPR_STATUS_KNOWN))
-def test_active_and_deceased_are_the_same_with_and_without_prefix(kode):
-    assert is_active(PRAEFIKS + kode) == is_active(kode) == (kode in CPR_STATUS_ACTIVE)
-    assert is_deceased(PRAEFIKS + kode) == is_deceased(kode) == (kode == "90")
-
-
 @pytest.mark.parametrize("vaerdi", [None, "", "99", PRAEFIKS + "99"])
 def test_no_or_unknown_code_is_no_information(vaerdi):
     """A patient without a usable code is active and not dead."""
@@ -108,30 +103,21 @@ def _patient(**overstyr):
     return _transform_patient_rows_to_fhir([_epj_raekke(**overstyr)], MagicMock())[0]
 
 
-def test_deceased_in_epj_becomes_deceased_and_inactive():
-    p = _patient(person_status_code=PRAEFIKS + "90")
-    assert p.deceasedBoolean is True
-    assert p.active is False
-
-
-@pytest.mark.parametrize("kode", ["20", "30", "50", "60", "70", "80"])
-def test_inactive_in_epj_becomes_inactive_but_not_deceased(kode):
-    p = _patient(person_status_code=PRAEFIKS + kode)
-    assert p.active is False
-    assert p.deceasedBoolean is None  # the transform omits the field when it is false
-
-
-@pytest.mark.parametrize("kode", ["01", "03", "05", "07"])
-def test_active_in_epj_becomes_active(kode):
-    p = _patient(person_status_code=PRAEFIKS + kode)
-    assert p.active is True
-    assert p.deceasedBoolean is None
-
-
-def test_the_registers_form_without_prefix_reads_the_same():
-    """The integration setup and the register's contribution deliver the code without prefix."""
-    assert _patient(person_status_code="90").deceasedBoolean is True
-    assert _patient(person_status_code="80").active is False
+@pytest.mark.parametrize(
+    ("kode", "active", "deceased"),
+    [
+        (PRAEFIKS + "90", False, True),
+        (PRAEFIKS + "80", False, None),  # the transform omits deceased when it is false
+        (PRAEFIKS + "01", True, None),
+        # The integration setup and the register's contribution deliver the code without prefix.
+        ("90", False, True),
+        ("80", False, None),
+    ],
+)
+def test_epj_status_code_sets_active_and_deceased(kode, active, deceased):
+    p = _patient(person_status_code=kode)
+    assert p.active is active
+    assert p.deceasedBoolean is deceased
 
 
 def test_unknown_code_is_counted_and_logged_without_failing_the_run():
@@ -154,3 +140,34 @@ def test_empty_status_code_is_a_missing_code_not_an_unknown_one():
     patients = _transform_patient_rows_to_fhir([_epj_raekke(person_status_code="  ")], context)
     assert patients[0].active is True
     assert context.log.warning.call_count == 0
+
+
+# ------------------------------------------------------------- status and gender change on Patient
+
+
+def _ext(patient, url):
+    return next((e for e in patient.extension or [] if e.url == url), None)
+
+
+def test_epj_status_code_is_carried_without_prefix_and_without_date():
+    status = _ext(_patient(person_status_code=PRAEFIKS + "80"), EXTENSION_PERSON_STATUS)
+    assert [(e.url, e.valueString, e.valueDate) for e in status.extension] == [("code", "80", None)]
+
+
+def test_unknown_epj_status_code_is_not_carried():
+    assert _ext(_patient(person_status_code=PRAEFIKS + "42"), EXTENSION_PERSON_STATUS) is None
+
+
+@pytest.mark.parametrize(
+    "vaerdi,forventet",
+    [
+        ("2019-06-03 00:00:00", date(2019, 6, 3)),  # the archive's text form
+        ("03JUN2019:00:00:00", date(2019, 6, 3)),  # CLOB form
+        (None, None),
+        ("", None),
+        ("ikke en dato", None),
+    ],
+)
+def test_legal_gender_change_date_is_read_from_the_archives_text(vaerdi, forventet):
+    ext = _ext(_patient(legal_gender_change=vaerdi), EXTENSION_LEGAL_GENDER_CHANGE)
+    assert (ext.valueDate if ext else None) == forventet

@@ -24,8 +24,13 @@ the fhir.* projections, not from any source system directly.
                                   population responsibility (mapping in code)
   * ref.ILSAendringslog        — ILS dbo.changelog as-is (prrowid PK, raw
                                   Noegle without FK resolution)
+  * ref.CPRAdresseUUID         — street name and postcode per CPR address UUID,
+                                  for the historical addresses
+  * ref.CPRVejadresse          — street name and postcode per CPR road code and
+                                  house number, where the UUID gives no street
 """
 
+from .cpr_vejadresse import ref_cpr_vejadresse
 from .faktura_to_postering import ref_faktura_to_postering
 from .fakturalinje_matchkeys import ref_fakturalinje_matchkeys
 from .ils_aendringslog import ref_ILSAendringslog
@@ -48,6 +53,7 @@ all_assets = [
     ref_RekvirentUndtagelse,
     ref_KommuneToPopulationsansvar,
     ref_ILSAendringslog,
+    ref_cpr_vejadresse,
 ]
 
 __all__ = ["all_assets"]

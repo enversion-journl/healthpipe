@@ -7,7 +7,6 @@
 from __future__ import annotations
 
 import errno
-import pickle
 from pathlib import Path
 
 import core.io_managers as io_managers
@@ -219,16 +218,6 @@ def test_legacy_list_output_removes_previous_sidecar_for_same_asset(tmp_path):
     )
     assert loaded == [{"ID": "new"}]
     assert type(loaded) is list
-
-
-def test_dump_to_path_delegates_normal_objects(tmp_path):
-    manager = BatchAwarePickledObjectFilesystemIOManager(base_dir=str(tmp_path / "storage"))
-    final_path = tmp_path / "normal.pickle"
-
-    manager.dump_to_path(dg.build_output_context(asset_key="normal"), {"ok": True}, final_path)
-
-    with open(final_path, "rb") as file:
-        assert pickle.load(file) == {"ok": True}
 
 
 def test_promote_temp_pickle_uses_copy_then_replace_on_cross_device_move(

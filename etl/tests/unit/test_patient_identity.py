@@ -57,9 +57,21 @@ def test_epj_duplicates_with_same_personal_number_are_one_person():
     assert person.fhir_id is None
 
 
-def test_primary_row_is_the_latest_updated_among_the_active():
-    rows = [_row("P1", PNR_A, opdateret="2026-01-01"), _row("P2", PNR_A, opdateret="2026-06-01")]
-    assert [r["PATIENT_ID"] for r in order_rows(rows)] == ["P2", "P1"]
+@pytest.mark.parametrize(
+    ("first", "second", "expected"),
+    [
+        # The SQL's DESC puts NULL last; an empty time must not win over a real one.
+        pytest.param(("P1", None), ("P2", "2026-01-01"), ["P2", "P1"], id="null-time-last"),
+        pytest.param(("P1", ""), ("P2", "2026-01-01"), ["P2", "P1"], id="empty-time-last"),
+        pytest.param(
+            ("P1", "2024-05-01"), ("P2", "2024-05-01 10:00"), ["P2", "P1"], id="longer-timestamp"
+        ),
+        pytest.param(("P2", "2026-01-01"), ("P1", "2026-01-01"), ["P1", "P2"], id="tie-lowest-id"),
+    ],
+)
+def test_order_rows_puts_the_newest_first(first, second, expected):
+    rows = [_row(pid, PNR_A, opdateret=ts) for pid, ts in (first, second)]
+    assert [r["PATIENT_ID"] for r in order_rows(rows)] == expected
 
 
 def test_primary_row_follows_the_producers_dedup_rule():
@@ -75,34 +87,21 @@ def test_primary_row_follows_the_producers_dedup_rule():
     assert order_rows(rows)[0]["PATIENT_ID"] == _dedup_rows_by_cpr(rows)[0]["PATIENT_ID"] == "P3"
 
 
-def test_row_without_update_time_is_not_the_newest():
-    """The SQL's DESC puts NULL last; an empty time must not win over a real one."""
-    rows = [_row("P1", PNR_A, opdateret=None), _row("P2", PNR_A, opdateret="2026-01-01")]
-    assert [r["PATIENT_ID"] for r in order_rows(rows)] == ["P2", "P1"]
-    rows = [_row("P1", PNR_A, opdateret=""), _row("P2", PNR_A, opdateret="2026-01-01")]
-    assert [r["PATIENT_ID"] for r in order_rows(rows)] == ["P2", "P1"]
-
-
-def test_the_longer_of_two_timestamps_with_same_start_is_newest():
-    rows = [
-        _row("P1", PNR_A, opdateret="2024-05-01"),
-        _row("P2", PNR_A, opdateret="2024-05-01 10:00"),
-    ]
-    assert [r["PATIENT_ID"] for r in order_rows(rows)] == ["P2", "P1"]
-
-
-def test_same_time_is_settled_by_lowest_patient_id():
-    rows = [_row("P2", PNR_A, opdateret="2026-01-01"), _row("P1", PNR_A, opdateret="2026-01-01")]
-    assert [r["PATIENT_ID"] for r in order_rows(rows)] == ["P1", "P2"]
-
-
 @pytest.mark.parametrize(
-    ("slettet", "forventet"),
-    [("0", False), ("0.0", False), (None, False), (0, False), ("1", True), ("", True)],
+    ("row", "forventet"),
+    [
+        ({"SLETTET": "0"}, False),
+        ({"SLETTET": "0.0"}, False),
+        ({"SLETTET": None}, False),
+        ({"SLETTET": 0}, False),
+        ({}, False),
+        ({"SLETTET": "1"}, True),
+        ({"SLETTET": ""}, True),
+    ],
 )
-def test_deleted_follows_the_sql_rule(slettet, forventet):
+def test_deleted_follows_the_sql_rule(row, forventet):
     """ISNULL(SLETTET, '0') IN ('0', '0.0') is live; an empty text is deleted."""
-    assert row_is_deleted({"PATIENT_ID": "P1", "SLETTET": slettet}) is forventet
+    assert row_is_deleted({"PATIENT_ID": "P1", **row}) is forventet
 
 
 def test_row_without_personal_number_is_its_own_person():
@@ -309,13 +308,6 @@ def test_identities_are_normalised_for_whitespace():
     )
     assert res.persons[0].key == PNR_A
     assert res.by_ifdb_id["P1"].epj_ids == ("P1",)
-
-
-def test_deleted_flag_is_read_as_the_producer_does():
-    assert row_is_deleted({"SLETTET": "1"}) is True
-    assert row_is_deleted({"SLETTET": "0.0"}) is False
-    assert row_is_deleted({"SLETTET": None}) is False
-    assert row_is_deleted({}) is False
 
 
 # ------------------------------------------------------------------ several resources today

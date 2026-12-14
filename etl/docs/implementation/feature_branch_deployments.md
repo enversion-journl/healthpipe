@@ -16,10 +16,11 @@ what it does — and does not — isolate.
 
 When `DAGSTER_BRANCH_POSTFIX` is set **and starts with `feature`**, every asset, job
 and schedule name is postfixed with that value, preventing collisions between
-deployments.
+deployments. The code location `development` (`DAGSTER_CODE_LOCATION_NAME=development`)
+is never postfixed, although its deployment sets `DAGSTER_BRANCH_POSTFIX=feature-development`.
 
 Branches that do not start with `feature` are **not** postfixed — production
-deployments on `main`, `development` or `hotfix-*` are unaffected.
+deployments on `main` or `hotfix-*` are unaffected.
 
 ```
 # Without postfix (production / main):

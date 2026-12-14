@@ -6,11 +6,10 @@
 
 """Schedule for the HAIBA ingest job.
 
-05:00 CET, one hour before ``ifdb_dfm_daily_schedule``. That ordering is the
-point of the time: a delivery that landed overnight has its stub patients in
-Aidbox before the 06:00 DFM base job, so the SOF+Borger chain the base-job
-sensor triggers projects them the same morning and haiba_publish_sensor can
-publish that same day with the citizen keys already resolved.
+05:00 CET. A delivery that landed overnight has its stub patients in Aidbox
+that morning; ``ifdb_dfm_daily_job`` (23:00) projects them through its
+SOF+Borger chain the following night, and haiba_publish_sensor publishes after
+that run with the citizen keys resolved.
 
 Daily rather than weekly even though SDS delivers weekly: the delivery
 detection in DSI/csv_files/haiba.py makes the run without a new delivery a
@@ -38,8 +37,8 @@ haiba_ingest_daily_schedule = dg.ScheduleDefinition(
     default_status=get_schedule_default_status(),
     description=(
         "Load the newest HAIBA delivery per HAI type and create stub patients, "
-        "daily at 05:00 CET — before the 06:00 DFM base job, so the stubs are "
-        "projected to ref.PatientToBorger the same morning. A day without a "
+        "daily at 05:00 CET. The stubs are projected to ref.PatientToBorger by "
+        "ifdb_dfm_daily_job at 23:00 the same day. A day without a "
         "new delivery is a data no-op."
     ),
 )

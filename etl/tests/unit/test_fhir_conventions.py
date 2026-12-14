@@ -115,62 +115,27 @@ class TestFhirAssetNamingConventions:
     def test_all_fhir_assets_in_sanctioned_groups_with_conforming_keys(self):
         from DSA.FHIR.assets import all_assets
 
+        assert all_assets, "no FHIR assets found — the import is broken"
         violations = _group_and_key_violations(all_assets)
         assert not violations, "FHIR asset naming/group violations:\n" + "\n".join(violations)
-
-    def test_guard_flags_unknown_group(self):
-        @dg.asset(name="fhir_seeded_bulk_asset", group_name="fhir_ifdb_bulk")
-        def seeded():
-            return None
-
-        violations = _group_and_key_violations([seeded])
-        assert violations and "not a sanctioned FHIR group" in violations[0]
-
-    def test_guard_flags_key_that_breaks_group_grammar(self):
-        @dg.asset(name="fhir_seeded_weekly_ifdb", group_name="fhir_ifdb_daily")
-        def seeded():
-            return None
-
-        violations = _group_and_key_violations([seeded])
-        assert violations and "does not match the grammar" in violations[0]
-
-    def test_guard_accepts_conforming_key(self):
-        @dg.asset(name="fhir_seeded_daily_ifdb", group_name="fhir_ifdb_daily")
-        def seeded():
-            return None
-
-        assert _group_and_key_violations([seeded]) == []
 
 
 class TestNoStrayUriLiterals:
     def test_no_stray_uri_literals_under_dsa_fhir(self):
         violations = []
+        scanned = 0
         for path in sorted(FHIR_PACKAGE_ROOT.rglob("*.py")):
             if "__pycache__" in path.parts:
                 continue
+            scanned += 1
             relpath = path.relative_to(FHIR_PACKAGE_ROOT).as_posix()
             violations.extend(_uri_literal_violations(path.read_text(encoding="utf-8"), relpath))
+        assert scanned, f"no Python files under {FHIR_PACKAGE_ROOT} — the scan is broken"
         assert not violations, (
             "URI literals outside the constant modules "
             "(move to utils/fhir/identifier_systems.py or fhir_extensions.py):\n"
             + "\n".join(violations)
         )
-
-    def test_scan_flags_inline_uri_literal(self):
-        source = 'def build():\n    return {"system": "urn:source:ifdb:seeded"}\n'
-        assert _uri_literal_violations(source, "Seeded/Seeded_IFDB.py")
-
-    def test_scan_flags_new_module_level_uri_constant(self):
-        source = 'SYSTEM_SEEDED = "http://example.org/fhir/CodeSystem/seeded"\n'
-        assert _uri_literal_violations(source, "Seeded/Seeded_IFDB.py")
-
-    def test_scan_allows_module_level_hl7_terminology_constant(self):
-        source = '_SYSTEM = "http://terminology.hl7.org/CodeSystem/v3-ActCode"\n'
-        assert _uri_literal_violations(source, "Seeded/Seeded_IFDB.py") == []
-
-    def test_scan_flags_inline_hl7_terminology_literal(self):
-        source = 'def f():\n    return "http://terminology.hl7.org/CodeSystem/v3-ActCode"\n'
-        assert _uri_literal_violations(source, "Seeded/Seeded_IFDB.py")
 
 
 class TestPatientAssetsAreRegistered:

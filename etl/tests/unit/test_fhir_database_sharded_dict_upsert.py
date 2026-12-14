@@ -14,7 +14,6 @@ parallelism layer:
 - worker resolution honours the row/batch/cap bounds
 - sharded execution opens one connection per shard and routes the right
   rows to the right shard (correct txid offsets, no overlap)
-- pipeline mode is engaged for the executemany batches
 - worker-thread exceptions propagate
 """
 
@@ -104,97 +103,36 @@ def _sample_dict_resources(n: int) -> list[tuple[str, dict]]:
 
 
 class TestResolveDictUpsertWorkers:
-    def test_zero_rows_collapses_to_one_worker(self) -> None:
+    @pytest.mark.parametrize(
+        ("n_rows", "batch_size", "requested", "expected"),
+        [
+            (0, 2000, None, 1),
+            # Floor division: two shards need at least MIN rows each.
+            (_DB_UPSERT_MIN_ROWS_PER_WORKER * 2 - 1, 500, None, 1),
+            (_DB_UPSERT_MIN_ROWS_PER_WORKER * 2, 500, None, 2),
+            (
+                _DB_UPSERT_MIN_ROWS_PER_WORKER * (_DB_UPSERT_MAX_WORKERS + 5),
+                2000,
+                None,
+                _DB_UPSERT_MAX_WORKERS,
+            ),
+            # One batch only: the n_batches bound dominates.
+            (
+                _DB_UPSERT_MIN_ROWS_PER_WORKER * _DB_UPSERT_MAX_WORKERS,
+                _DB_UPSERT_MIN_ROWS_PER_WORKER * _DB_UPSERT_MAX_WORKERS,
+                None,
+                1,
+            ),
+            (_DB_UPSERT_MIN_ROWS_PER_WORKER * _DB_UPSERT_MAX_WORKERS * 4, 2000, 2, 2),
+        ],
+        ids=["zero_rows", "below_double_min", "double_min", "max_cap", "batch_cap", "requested"],
+    )
+    def test_resolve_workers(self, n_rows, batch_size, requested, expected) -> None:
         assert (
             FHIRDatabaseResource._resolve_dict_upsert_workers(
-                n_rows=0, batch_size=2000, requested=None
+                n_rows=n_rows, batch_size=batch_size, requested=requested
             )
-            == 1
-        )
-
-    def test_small_payload_stays_single_shard(self) -> None:
-        # 1 batch worth of rows → cannot split, must be 1 shard
-        assert (
-            FHIRDatabaseResource._resolve_dict_upsert_workers(
-                n_rows=500, batch_size=2000, requested=None
-            )
-            == 1
-        )
-
-    def test_below_min_rows_per_worker_stays_single_shard(self) -> None:
-        # Many batches but still under the per-worker rows floor → 1 shard
-        n_rows = _DB_UPSERT_MIN_ROWS_PER_WORKER - 1
-        assert (
-            FHIRDatabaseResource._resolve_dict_upsert_workers(
-                n_rows=n_rows, batch_size=500, requested=None
-            )
-            == 1
-        )
-
-    def test_just_over_min_rows_collapses_to_one_shard(self) -> None:
-        # Floor-division semantics: a payload only just past the MIN
-        # threshold must NOT split into two shards (each shard would see
-        # ~MIN/2 rows, defeating the per-shard fixed-cost amortisation).
-        n_rows = _DB_UPSERT_MIN_ROWS_PER_WORKER + 1
-        assert (
-            FHIRDatabaseResource._resolve_dict_upsert_workers(
-                n_rows=n_rows, batch_size=500, requested=None
-            )
-            == 1
-        )
-
-    def test_exact_double_min_rows_authorises_two_shards(self) -> None:
-        # Floor-division: 2x MIN is the smallest payload that authorises
-        # 2 shards, and each shard then sees exactly MIN rows.
-        n_rows = _DB_UPSERT_MIN_ROWS_PER_WORKER * 2
-        assert (
-            FHIRDatabaseResource._resolve_dict_upsert_workers(
-                n_rows=n_rows, batch_size=500, requested=None
-            )
-            == 2
-        )
-
-    def test_one_below_double_min_rows_stays_one_shard(self) -> None:
-        # 2*MIN - 1 cannot satisfy "two shards each with >= MIN rows" →
-        # falls back to 1 shard.
-        n_rows = _DB_UPSERT_MIN_ROWS_PER_WORKER * 2 - 1
-        assert (
-            FHIRDatabaseResource._resolve_dict_upsert_workers(
-                n_rows=n_rows, batch_size=500, requested=None
-            )
-            == 1
-        )
-
-    def test_caps_at_configured_max(self) -> None:
-        # Plenty of rows → cap kicks in
-        n_rows = _DB_UPSERT_MIN_ROWS_PER_WORKER * (_DB_UPSERT_MAX_WORKERS + 5)
-        assert (
-            FHIRDatabaseResource._resolve_dict_upsert_workers(
-                n_rows=n_rows, batch_size=2000, requested=None
-            )
-            == _DB_UPSERT_MAX_WORKERS
-        )
-
-    def test_caps_at_n_batches(self) -> None:
-        # Force the n_batches bound to dominate by using a huge batch_size
-        n_rows = _DB_UPSERT_MIN_ROWS_PER_WORKER * _DB_UPSERT_MAX_WORKERS
-        assert (
-            FHIRDatabaseResource._resolve_dict_upsert_workers(
-                n_rows=n_rows,
-                batch_size=n_rows,  # 1 batch only
-                requested=None,
-            )
-            == 1
-        )
-
-    def test_explicit_request_overrides_default_cap(self) -> None:
-        # Caller can ask for fewer than the env cap allows
-        n_rows = _DB_UPSERT_MIN_ROWS_PER_WORKER * _DB_UPSERT_MAX_WORKERS * 4
-        assert (
-            FHIRDatabaseResource._resolve_dict_upsert_workers(
-                n_rows=n_rows, batch_size=2000, requested=2
-            )
-            == 2
+            == expected
         )
 
 
@@ -228,56 +166,24 @@ class TestShardedDictUpsert:
             )
         return result, connections
 
-    def test_opens_one_connection_per_shard_plus_one_for_txid_lookup(self) -> None:
-        rows = _sample_dict_resources(8)  # 4 shards × 2 rows each
+    def test_each_shard_commits_its_rows_with_contiguous_txids(self) -> None:
+        rows = _sample_dict_resources(6)  # 3 shards × 2 rows
         (successes, failures, failed_ids), connections = self._run_sharded(
-            rows=rows, workers=4, batch_size=2
+            rows=rows, workers=3, batch_size=2
         )
 
-        assert successes == 8
+        assert successes == 6
         assert failures == 0
         assert failed_ids == []
-        # 1 connection for SELECT MAX(txid) reservation + 4 shard connections
-        assert len(connections) == 5
-
-    def test_each_shard_commits_its_own_connection(self) -> None:
-        rows = _sample_dict_resources(6)  # 3 shards × 2 rows
-        _, connections = self._run_sharded(rows=rows, workers=3, batch_size=2)
-
-        # The first connection is the txid-reservation one (no commit expected).
-        # All shard connections must commit exactly once.
-        commit_counts = [c.commit.call_count for c in connections]
-        # Order isn't deterministic, but exactly one connection should have 0
-        # commits (the txid-reservation one) and all others should have 1.
-        assert sorted(commit_counts) == [0, 1, 1, 1]
-
-    def test_pipeline_mode_is_used_for_each_executemany(self) -> None:
-        rows = _sample_dict_resources(4)
-        _, connections = self._run_sharded(rows=rows, workers=2, batch_size=2)
-
-        # Skip the txid-reservation connection (it never enters pipeline mode).
-        shard_connections = [c for c in connections if c.commit.call_count == 1]
-        assert len(shard_connections) == 2
-        for conn in shard_connections:
-            # One executemany per batch → one pipeline-block per batch.
-            executemany_calls = conn._test_cursor.executemany.call_count
-            pipeline_calls = conn.pipeline.call_count
-            assert executemany_calls == pipeline_calls
-            assert executemany_calls >= 1
-
-    def test_txid_offsets_are_contiguous_and_non_overlapping(self) -> None:
-        # 6 rows split into 3 shards of 2 → expect txids 100..105 across
-        # shards (100 from the mocked SELECT MAX(txid)).
-        rows = _sample_dict_resources(6)
-        _, connections = self._run_sharded(rows=rows, workers=3, batch_size=2)
-
-        observed_txids: list[int] = []
-        for conn in connections:
-            cur = conn._test_cursor
-            for call in cur.executemany.call_args_list:
-                params = call.args[1]
-                observed_txids.extend(p[1] for p in params)
-
+        # The txid-reservation connection never commits; every shard commits once.
+        assert sorted(c.commit.call_count for c in connections) == [0, 1, 1, 1]
+        # 100 comes from the mocked SELECT MAX(txid).
+        observed_txids = [
+            params[1]
+            for conn in connections
+            for call in conn._test_cursor.executemany.call_args_list
+            for params in call.args[1]
+        ]
         assert sorted(observed_txids) == [100, 101, 102, 103, 104, 105]
 
     def test_worker_exception_propagates_to_caller(self) -> None:

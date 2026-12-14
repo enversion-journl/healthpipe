@@ -19,9 +19,9 @@ dso_lineage:
     - lager_codesystem: [codesystem.LagerConcept]
 
   Columns:
-    dw_ek_Varemodtagelse:      { Type: PK, DataType: INT, FK-Target: dim.Varemodtagelse }
-    clean_code_Varemodtagelse: { DataType: NVARCHAR(100), Expr: "ORDVLEV_{prrowid}" }
-    bk_prrowid:                { DataType: NVARCHAR(100), Source: [ils.dbo.ordvlev.prrowid] }
+    dw_ek_Varemodtagelse:      { Type: PK, DataType: INT, FK-Target: dim.Varemodtagelse, Description: "Nøgle til modtagelseslinjen; samme nøgle som i dim.Varemodtagelse." }
+    clean_code_Varemodtagelse: { DataType: NVARCHAR(100), Expr: "ORDVLEV_{prrowid}", Description: "Forretningsnøgle, der identificerer modtagelseslinjen entydigt; dannet af linjens id i ILS." }
+    bk_prrowid:                { DataType: NVARCHAR(100), Source: [ils.dbo.ordvlev.prrowid], Description: "Modtagelseslinjens id i ILS." }
 
     dw_ek_Lager:
       Type: FK
@@ -51,7 +51,7 @@ dso_lineage:
     dw_ek_Dato_udloeb:     { Type: FK, DataType: INT, Source: [ils.dbo.ordvlev.udlobdto], Description: "Udløbsdato for den modtagne vare. Datoer uden for datodimensionens interval peger på før-/efter-medlemmet." }
     dato_tid_udloeb:       { DataType: DATETIME2, Source: [ils.dbo.ordvlev.udlobdto], Description: "Udløbsdatoen som i kilden, også når den er urealistisk" }
     dw_ek_Dato_ajourfoert: { Type: FK, DataType: INT, Source: [ils.dbo.ordvlev.sysdato], Description: "Dato for seneste ajourføring af modtagelseslinjen i ILS" }
-    dato_tid_ajourfoert:   { DataType: DATETIME2, Source: [ils.dbo.ordvlev.sysdato] }
+    dato_tid_ajourfoert:   { DataType: DATETIME2, Source: [ils.dbo.ordvlev.sysdato], Description: "Tidspunktet, hvor modtagelseslinjen senest blev ajourført." }
 
     modtaget_antal: { Type: Measure, DataType: DECIMAL(18,3), Source: [ils.dbo.ordvlev.modtant], Description: "Modtaget antal (ILS 'ModtAntal') i ordrelinjens enhed. Negative værdier er rettelser; urealistiske værdier står som i kilden." }
     lager_antal:    { Type: Measure, DataType: DECIMAL(18,3), Source: [ils.dbo.ordvlev.lagerantal], Description: "Antal ifølge ILS' lagerantal. Er 0 på de fleste linjer; betydningen er ikke afklaret." }

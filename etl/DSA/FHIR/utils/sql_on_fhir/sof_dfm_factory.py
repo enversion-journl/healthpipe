@@ -42,6 +42,7 @@ from DSA.FHIR.utils.sql_on_fhir.sof_utils import (
     extract_and_merge_sof_view,
     fhir_table_lock_name,
     next_sof_slice_bound,
+    sof_checkpoint_resource,
     sof_slice_settings,
 )
 
@@ -50,7 +51,6 @@ def create_sof_dfm_asset(
     *,
     asset_name: str,
     config_key: str,
-    checkpoint_resource: str,
     deps: Sequence[str],
     description: str | None = None,
     group_name: str = "fhir_sof_dfm",
@@ -59,9 +59,8 @@ def create_sof_dfm_asset(
 
     Args:
         asset_name: Dagster asset name, e.g. ``"sof_procedure_dfm"``.
-        config_key: Key into ``SOF_RESOURCE_CONFIGS``, e.g. ``"procedure_view"``.
-        checkpoint_resource: ``meta.DFMState`` table name under the ``fhir``
-            scope, e.g. ``"Procedure"``. Must be unique per flat table.
+        config_key: Key into ``SOF_RESOURCE_CONFIGS``, e.g. ``"procedure_view"``. The
+            checkpoint is the view's ``sof_checkpoint_resource`` row in ``meta.DFMState``.
         deps: Upstream asset names. List *every* producer of the flat table —
             an omitted producer can post after this asset has read the view,
             which delays those rows by a cycle.
@@ -73,6 +72,7 @@ def create_sof_dfm_asset(
             dependency guaranteeing its own producer finished first.
     """
     cfg = SOF_RESOURCE_CONFIGS[config_key]
+    checkpoint_resource = sof_checkpoint_resource(config_key)
 
     def _load(
         context: dg.AssetExecutionContext,

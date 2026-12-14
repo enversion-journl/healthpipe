@@ -211,11 +211,18 @@ ifdb_dfm_daily_job = dg.define_asset_job(
     selection=ifdb_archive_assets | fhir_ifdb_dfm_assets | fhir_sof_dfm_assets | ...,
 )
 
-ifdb_dfm_daily_schedule = dg.ScheduleDefinition(
+@dg.schedule(
     job=ifdb_dfm_daily_job,
-    cron_schedule="0 6 * * *",
+    cron_schedule="0,20,40 23 * * *",
     execution_timezone="Europe/Copenhagen",
 )
+def ifdb_dfm_daily_schedule(context: dg.ScheduleEvaluationContext):
+    tick = context.scheduled_execution_time
+    job_name = get_postfixed_name(ifdb_dfm_daily_job.name)
+    if job_run_active(context.instance, job_name, created_after=tick - ACTIVE_RUN_MAX_AGE):
+        return dg.SkipReason("An ifdb_dfm_daily_job run is still active")
+    ...
+    return dg.RunRequest()
 ```
 
 ## Asset groups
@@ -238,6 +245,7 @@ ifdb_dfm_daily_schedule = dg.ScheduleDefinition(
 | `udredningsret_dimension` | SDS udredningsret dims: `UdredningsretKlassifikation`, `Udredningsforloeb` (shared PK), `Forloebsmarkoer` | DSA |
 | `udredningsret_fact` | SDS udredningsret facts: `fct.Udredningsforloeb`, `fct.UdredningsretMarkoer` | DSA |
 | `udredningsret_dso_sync` | SDS udredningsret CPR-free dim/fct sync to DSO (three dims, then `fct.Udredningsforloeb`, then `fct.UdredningsretMarkoer` — FK order on DSO); all watermark on `dw_timestamp_update`. No maps, no `arc`/`ext`/`meta` | DSO |
+| `dwh_borger_keys` | `dw_sk_Borger` and `populationsansvar` on the fct/dm tables in `BORGER_KEYS_CONFIG`, one asset per table; run by the source's publish job and by `dwh_borger_keys_job` (see `docs/architecture/dwh_borger_keys.md`) | DSA |
 | `staging_infrastructure` / `dso_infrastructure` | DDL and schema setup | Infrastructure |
 | `dqa_fhir` / `dqa_dwh` / `dqa_arc` / `dqa_dso` | Data quality checks per track | DQA |
 

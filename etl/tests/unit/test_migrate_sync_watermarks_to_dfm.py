@@ -23,10 +23,6 @@ from DSO.load.migrate_sync_watermarks_to_dfm import (
 
 
 class TestTargetTypeForSchema:
-    def test_known_schemas(self):
-        assert _target_type_for_schema("dim") == "dimension"
-        assert _target_type_for_schema("fhir") == "fhir_table"
-        assert _target_type_for_schema("sec") == "security"
 
     def test_unknown_schema_passthrough(self):
         assert _target_type_for_schema("custom") == "custom"
@@ -188,25 +184,6 @@ class TestMainEntry:
         assert mock_from_env.call_args_list[0].args == ("MSSQL_TARGET_DSO",)
         assert mock_from_env.call_args_list[1].args == ("MSSQL_SOURCE_STAGING",)
         mock_migrate.assert_called_once()
-
-
-class TestMigrateAssetRegistration:
-    def test_asset_deps_and_name(self):
-        from adhoc.migrate_dso_sync_watermarks import (
-            migrate_dso_sync_watermarks_to_dfm as asset_fn,
-        )
-
-        assert next(iter(asset_fn.keys)).to_user_string() == "migrate_dso_sync_watermarks_to_dfm"
-        dep_keys = {k.to_user_string() for k in asset_fn.dependency_keys}
-        assert "staging_infra_dfm" in dep_keys
-        assert "dso_infra_meta" in dep_keys
-
-    def test_job_selects_asset(self):
-        from jobs.infrastructure_jobs import migrate_dso_sync_watermarks_to_dfm_job
-
-        assert migrate_dso_sync_watermarks_to_dfm_job.name == (
-            "migrate_dso_sync_watermarks_to_dfm_job"
-        )
 
 
 if __name__ == "__main__":

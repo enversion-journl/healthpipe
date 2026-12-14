@@ -8,13 +8,17 @@
 Unit tests for transform functions and utilities.
 """
 
-from datetime import UTC
+import logging
+from datetime import date, datetime
 
 import pytest
-from DSA.FHIR.utils.fhir_utils import fhir_date, fhir_datetime, find_identifier
+from DSA.FHIR.utils.fhir_utils import fhir_date
+from DSA.FHIR.utils.ifdb.transforms import (
+    ifdb_datetime_to_fhir,
+    parse_xml_compact_datetime_safe,
+    to_fhir_instant,
+)
 from DSI.connectors.mssql.extractor import clean_ils_data as _clean_ils_data
-from fhir.resources.R4B.patient import Patient
-from utils.fhir.identifier_systems import SYSTEM_CPR, SYSTEM_IFDB_PATIENT_ID
 
 
 @pytest.mark.unit
@@ -39,50 +43,40 @@ def test_fhir_date_conversion():
 
 
 @pytest.mark.unit
-def test_fhir_datetime_conversion():
-    """Test FHIR datetime conversion utility."""
-    from datetime import datetime
-
-    # Test with datetime (UTC)
-    test_dt = datetime(1990, 1, 1, 12, 30, 0, tzinfo=UTC)
-    result = fhir_datetime(test_dt)
-    # fhir_datetime may return a string or datetime object
-    result_str = str(result)
-    # Check that it contains the expected date and time components
-    assert "1990-01-01" in result_str
-    assert "12:30:00" in result_str
-
-    # Test with naive datetime (assumed UTC)
-    test_dt = datetime(1990, 1, 1, 12, 30, 0)
-    result = fhir_datetime(test_dt)
-    result_str = str(result)
-    assert "1990-01-01" in result_str
-    assert "12:30:00" in result_str
+@pytest.mark.parametrize(
+    ("convert", "value", "expected"),
+    [
+        (ifdb_datetime_to_fhir, datetime(2025, 1, 15, 8, 30), "2025-01-15T08:30:00+01:00"),
+        (ifdb_datetime_to_fhir, datetime(2025, 7, 1, 8, 30), "2025-07-01T08:30:00+02:00"),
+        (ifdb_datetime_to_fhir, "2025-10-26 02:30:00", "2025-10-26T02:30:00+02:00"),
+        (ifdb_datetime_to_fhir, "2025-10-26 03:00:00", "2025-10-26T03:00:00+01:00"),
+        (ifdb_datetime_to_fhir, "2025-03-30T02:30:00", "2025-03-30T02:30:00+01:00"),
+        (ifdb_datetime_to_fhir, "2025-03-30T03:00:00", "2025-03-30T03:00:00+02:00"),
+        (ifdb_datetime_to_fhir, "16MAY2025:11:39:05", "2025-05-16T11:39:05+02:00"),
+        (ifdb_datetime_to_fhir, "2025-01-15 00:00:00", "2025-01-15T00:00:00+01:00"),
+        (ifdb_datetime_to_fhir, "2025-01-15T08:30:00+00:00", "2025-01-15T08:30:00+00:00"),
+        (ifdb_datetime_to_fhir, "2025-01-15", "2025-01-15"),
+        (ifdb_datetime_to_fhir, date(2025, 7, 1), "2025-07-01"),
+        (ifdb_datetime_to_fhir, "  ", None),
+        (to_fhir_instant, "2025-07-01", "2025-07-01T00:00:00+02:00"),
+        (parse_xml_compact_datetime_safe, "202607011423", "2026-07-01T14:23:00+02:00"),
+        (parse_xml_compact_datetime_safe, "20260701142305", "2026-07-01T14:23:05+02:00"),
+        (parse_xml_compact_datetime_safe, "20260701", "2026-07-01"),
+    ],
+)
+def test_ifdb_timestamp_gets_danish_offset(convert, value, expected):
+    assert convert(value) == expected
 
 
 @pytest.mark.unit
-def test_find_identifier():
-    """Test finding identifier in FHIR resource."""
-    from fhir.resources.R4B.identifier import Identifier
-
-    # Create patient with identifiers
-    patient = Patient(
-        identifier=[
-            Identifier(system=SYSTEM_CPR, value="0101901234"),
-            Identifier(system=SYSTEM_IFDB_PATIENT_ID, value="12345"),
-        ]
-    )
-
-    # Find by system
-    cpr = find_identifier(patient, SYSTEM_CPR)
-    assert cpr == "0101901234"
-
-    patient_id = find_identifier(patient, SYSTEM_IFDB_PATIENT_ID)
-    assert patient_id == "12345"
-
-    # Non-existent system
-    missing = find_identifier(patient, "urn:non-existent")
-    assert missing is None
+@pytest.mark.parametrize(
+    "value", ["15-01-2025 08:30", "32JAN2025:08:30:00", "202613011423", "1025-07-01 08:30:00"]
+)
+def test_unparseable_ifdb_timestamp_is_logged_and_left_empty(value, caplog):
+    with caplog.at_level(logging.WARNING):
+        result = parse_xml_compact_datetime_safe(value)
+    assert result is None
+    assert value in caplog.text
 
 
 @pytest.mark.unit

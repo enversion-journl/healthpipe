@@ -8,7 +8,7 @@
 
 import pytest
 from core.fhir import alias_lookup as modul
-from core.fhir.alias_lookup import alias_matches, alias_resources, lookup_values, needle
+from core.fhir.alias_lookup import alias_matches, alias_resources, lookup_values
 from utils.fhir.identifier_systems import SYSTEM_CPR
 
 pytestmark = pytest.mark.unit
@@ -35,10 +35,6 @@ class _Cur:
     @property
     def indekstvang(self):
         return [k for k in self.alle_kald if "enable_seqscan" not in k[0]] != self.alle_kald
-
-
-def test_needle_is_a_one_element_identifier_list():
-    assert needle("s", "v") == '[{"system": "s", "value": "v"}]'
 
 
 def test_every_value_is_probed_by_containment_through_unnest():

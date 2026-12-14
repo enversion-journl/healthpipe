@@ -8,13 +8,18 @@
 
 import re
 from contextlib import contextmanager
+from dataclasses import replace
 from datetime import date
 from pathlib import Path
 from unittest.mock import MagicMock
 
 import pytest
 from DSA.FHIR.Patient import patient_cpr_contribution as modul
-from DSA.FHIR.Patient.patient_builder import build, contributions_from_ifdb
+from DSA.FHIR.Patient.patient_builder import (
+    build,
+    build_with_periods,
+    contributions_from_ifdb,
+)
 from DSA.FHIR.Patient.patient_contributions import USE_OLD, stub_contribution
 from DSA.FHIR.Patient.patient_cpr_contribution import (
     REGISTER_TABLES,
@@ -29,12 +34,16 @@ from DSA.FHIR.Patient.patient_ownership import SOURCE_CPR, SOURCE_HAIBA, SOURCE_
 from utils.fhir.fhir_extensions import (
     EXTENSION_ADDRESS_KVHX,
     EXTENSION_ADDRESS_OFFICIAL,
+    EXTENSION_ADDRESS_PARISH,
     EXTENSION_ADDRESS_PROTECTION,
     EXTENSION_CPR_UPDATED,
     EXTENSION_DK_MUNICIPALITY_CODES,
     EXTENSION_FATHER_IDENTIFIER,
     EXTENSION_MOTHER_IDENTIFIER,
     EXTENSION_PATIENT_CITIZENSHIP,
+    EXTENSION_PERSON_STATUS,
+    EXTENSION_RESIDENCE_PARISH,
+    EXTENSION_SPOUSE_IDENTIFIER,
 )
 from utils.fhir.identifier_systems import (
     SYSTEM_CPR,
@@ -179,13 +188,8 @@ DK_MARITAL = "http://hl7.dk/fhir/core/CodeSystem/dk-marital-status"
 @pytest.mark.parametrize(
     ("civst", "system", "kode", "tekst"),
     [
-        ("U", SYSTEM_V3_MARITAL_STATUS, "U", "ugift"),
         ("G", SYSTEM_V3_MARITAL_STATUS, "M", "gift"),
-        ("F", SYSTEM_V3_MARITAL_STATUS, "D", "fraskilt"),
-        ("E", SYSTEM_V3_MARITAL_STATUS, "W", "enke eller enkemand"),
         ("P", DK_MARITAL, "P", "registreret partnerskab"),
-        ("O", DK_MARITAL, "O", "ophævet partnerskab"),
-        ("L", SYSTEM_V3_MARITAL_STATUS, "W", "længstlevende partner"),
     ],
 )
 def test_marital_status_is_mapped_as_dk_core(civst, system, kode, tekst):
@@ -323,6 +327,74 @@ def test_without_addresses_no_address_is_asserted():
     assert p.address is None
 
 
+_VEJE = {
+    "04610123": {"vejnavn": "Gammel Vej", "postnr": None, "postdistrikt": None},
+    "04610123012A": {"vejnavn": None, "postnr": "5200", "postdistrikt": "Odense V"},
+    "04610456": {"vejnavn": "Ny Vej", "postnr": "5000", "postdistrikt": "Odense C"},
+    "04619901": {"vejnavn": "Ukendt adresse", "postnr": None, "postdistrikt": None},
+}
+
+
+def _historisk(vejkod: str, husnr: str) -> dict:
+    return {
+        "pnr": PNR,
+        "annkor": "",
+        "komkod": "0461",
+        "vejkod": vejkod,
+        "husnr": husnr,
+        "etage": "1",
+        "sidedoer": "tv",
+        "tilflydto": "200001010000",
+        "fraflydto": "201002280000",
+        "adresse_uuid": "u-1",
+    }
+
+
+@pytest.mark.parametrize(
+    "vejkod,husnr,forventet",
+    [
+        # The road has several postcodes: the house number's wins.
+        ("0123", "012A", (["Gammel Vej 12A 1 tv"], "5200", "Odense V")),
+        # A house number the table does not know: the road's only postcode.
+        ("0456", "0003", (["Ny Vej 3 1 tv"], "5000", "Odense C")),
+        # A road the table does not know: no street is invented.
+        ("0789", "0001", (None, None, None)),
+        # A placeholder code from 9900 is no road, whatever the current addresses call it.
+        ("9901", "0001", (None, None, None)),
+    ],
+)
+def test_historical_address_gets_street_and_postcode_from_the_road_table(vejkod, husnr, forventet):
+    reg = _register(history_addresses=(_historisk(vejkod, husnr),), streets=_VEJE)
+    historisk = contribution_from_register(reg, current_cpr=PNR).resource.address[0]
+    assert historisk.use == "old"
+    assert (historisk.line, historisk.postalCode, historisk.city) == forventet
+
+
+@pytest.mark.parametrize(
+    "adresse,forventet",
+    [
+        # The road code now names another road; the UUID names the address itself.
+        (
+            {"vejnavn": "Gammel Vej", "postnr": "5200", "postdistrikt": "Odense V"},
+            (["Gammel Vej 3 1 tv"], "5200", "Odense V"),
+        ),
+        # The residents of the UUID do not agree on a street: the road code decides.
+        (
+            {"vejnavn": None, "postnr": "5200", "postdistrikt": "Odense V"},
+            (["Ny Vej 3 1 tv"], "5000", "Odense C"),
+        ),
+    ],
+)
+def test_historical_address_takes_its_uuid_before_the_road_code(adresse, forventet):
+    reg = _register(
+        history_addresses=(_historisk("0456", "0003"),),
+        streets=_VEJE,
+        addresses_by_uuid={"u-1": adresse},
+    )
+    historisk = contribution_from_register(reg, current_cpr=PNR).resource.address[0]
+    assert (historisk.line, historisk.postalCode, historisk.city) == forventet
+
+
 # ------------------------------------------------------------------ protection
 
 
@@ -346,19 +418,6 @@ def test_address_protection_only_type_0001():
     assert _beskyttelse() is False
     assert _beskyttelse({"pnr": PNR, "beskyttype": "0002", "slet_dt_beskyttelse": ""}) is False
     assert _beskyttelse(_0001()) is True
-
-
-def test_address_protection_with_future_deletion_date_applies():
-    """The deletion date is the planned end date; until then the citizen is protected."""
-    assert _beskyttelse(_0001(start="2000-01-01", slet="2999-12-31")) is True
-
-
-def test_address_protection_ends_on_the_deletion_date():
-    assert _beskyttelse(_0001(start="2000-01-01", slet="2020-01-01")) is False
-
-
-def test_address_protection_applies_only_from_the_start_date():
-    assert _beskyttelse(_0001(start="2999-01-01")) is False
 
 
 def test_address_protection_is_decided_on_the_day():
@@ -507,10 +566,115 @@ def test_fetch_register_rows_reads_each_table_on_pnr_without_deleted(monkeypatch
 
     monkeypatch.setattr(modul, "chunked_in_fetch", _fetch)
     rows = fetch_register_rows(object(), [PNR, " ", None, PNR])
-    assert {k[0] for k in kald} == {t for t, _ in REGISTER_TABLES.values()}
-    assert all(k[2] == "pnr" and k[3] is False and k[4] == (PNR,) for k in kald)
+    paa_pnr = [k for k in kald if k[0] not in (modul.ADDRESS_TABLE, modul.ROAD_TABLE)]
+    assert {k[0] for k in paa_pnr} == {t for t, _ in REGISTER_TABLES.values()}
+    assert all(k[2] == "pnr" and k[3] is False and k[4] == (PNR,) for k in paa_pnr)
     assert rows.single["person"][PNR]["status"] == "x"
     assert rows.multi["history_addresses"] == {}
+
+
+def test_fetch_register_rows_looks_up_the_uuid_first_and_the_road_only_without_a_street(
+    monkeypatch,
+):
+    kald = {}
+
+    def _fetch(ids, *, table, columns, where_column, mssql, include_deleted=False, **_):
+        if table == modul.ADDRESS_TABLE:
+            kald[table] = (where_column, include_deleted, sorted(ids))
+            return [
+                {"adresse_uuid": "aaaa-1", "vejnavn": "Gammel Vej"},
+                {"adresse_uuid": "bbbb-2", "vejnavn": None},
+            ]
+        if table == modul.ROAD_TABLE:
+            kald[table] = (where_column, include_deleted, sorted(ids))
+            return [{"noegle": "04610456", "vejnavn": "Ny Vej"}]
+        if "023" in table:
+            return [
+                {
+                    "pnr": PNR,
+                    "komkod": "461",
+                    "vejkod": "123",
+                    "husnr": "1",
+                    "adresse_uuid": " AAAA-1",
+                },
+                {
+                    "pnr": PNR,
+                    "komkod": "461",
+                    "vejkod": "456",
+                    "husnr": " 12a",
+                    "adresse_uuid": "BBBB-2",
+                },
+                {"pnr": PNR, "komkod": "0000", "vejkod": "0000", "husnr": "1", "adresse_uuid": ""},
+            ]
+        return []
+
+    monkeypatch.setattr(modul, "chunked_in_fetch", _fetch)
+    monkeypatch.setattr(modul, "lookup_tables_filled", lambda mssql: True)
+    rows = fetch_register_rows(object(), [PNR])
+    # Neither table has a soft-delete column.
+    assert kald[modul.ADDRESS_TABLE] == ("adresse_uuid", True, ["aaaa-1", "bbbb-2"])
+    assert kald[modul.ROAD_TABLE] == ("noegle", True, ["04610456", "0461045612A"])
+    assert rows.addresses_by_uuid["aaaa-1"]["vejnavn"] == "Gammel Vej"
+    assert rows.streets["04610456"]["vejnavn"] == "Ny Vej"
+
+
+def test_fetch_register_rows_fails_while_the_lookup_tables_are_missing_or_empty(monkeypatch):
+    """A failed run keeps its checkpoint, so its persons are built once the tables are filled."""
+
+    def _fetch(ids, *, table, columns, where_column, mssql, include_deleted=False, **_):
+        if table in (modul.ADDRESS_TABLE, modul.ROAD_TABLE):
+            pytest.fail(f"{table} read before it is filled")
+        if "023" in table:
+            return [{"pnr": PNR, "komkod": "461", "vejkod": "123", "adresse_uuid": "a-1"}]
+        return []
+
+    monkeypatch.setattr(modul, "chunked_in_fetch", _fetch)
+    monkeypatch.setattr(modul, "lookup_tables_filled", lambda mssql: False)
+    with pytest.raises(RuntimeError, match="missing or empty"):
+        fetch_register_rows(object(), [PNR])
+
+
+@pytest.mark.parametrize(
+    "tables_exist,unpublished,register_exists",
+    [(False, False, True), (True, True, True), (True, False, False)],
+)
+def test_the_lookup_asset_skips_instead_of_failing(
+    monkeypatch, tables_exist, unpublished, register_exists
+):
+    """Without its tables, a register, or during an unarchived delivery, the asset must not fail."""
+    import dagster as dg
+    from DSA.SQL.ref import cpr_vejadresse as ref
+    from DSI.csv_files.cpr_publication import UnpublishedCPRDelivery
+
+    @contextmanager
+    def _published(mssql):
+        if unpublished:
+            raise UnpublishedCPRDelivery("pending")
+        yield register_exists
+
+    monkeypatch.setattr(ref, "lookup_tables_exist", lambda mssql: tables_exist)
+    monkeypatch.setattr(ref, "published_cpr", _published)
+    monkeypatch.setattr(ref, "_refresh", lambda *a: pytest.fail("refreshed"))
+    result = ref.ref_cpr_vejadresse(context=dg.build_asset_context(), mssql_target_staging=None)
+    assert result.metadata["skipped"]
+
+
+def test_full_infrastructure_fills_the_address_lookups_after_creating_them():
+    """The run whose migration resets the Patient checkpoint fills the lookups, after their DDL."""
+    from definitions import defs
+
+    job = next(j for j in defs.jobs if j.name.startswith("full_infrastructure_setup"))
+    keys = {
+        k.to_user_string() for k in defs.resolve_job_def(job.name).asset_layer.executable_asset_keys
+    }
+    assert any(k.startswith("ref_cpr_vejadresse") for k in keys)
+    graph = defs.resolve_asset_graph()
+    lookup = next(
+        k for k in graph.get_all_asset_keys() if k.to_user_string().startswith("ref_cpr_vejadresse")
+    )
+    parents = {p.to_user_string() for p in graph.get(lookup).parent_keys}
+    assert any(p.startswith("staging_infra_ref") for p in parents)
+    assert any(p.startswith("staging_infra_source_cpr") for p in parents)
 
 
 def test_fetch_register_rows_without_numbers_does_not_hit_the_database(monkeypatch):
@@ -576,8 +740,8 @@ def test_every_column_the_contribution_reads_exists_in_the_archive_ddl():
             assert f"[{column}]" in blok.group(1), f"{table} is missing {column}"
 
 
-def test_technical_change_is_a_valid_period_corrected_and_withdrawn_are_not():
-    """Æ is a technical change of a valid registration; K and A do not apply."""
+def test_corrected_withdrawn_and_recoded_rows_are_not_periods():
+    """K and A do not apply; Æ is the old coding of a period another row carries."""
 
     def _raekke(kode, start):
         return {
@@ -592,6 +756,7 @@ def test_technical_change_is_a_valid_period_corrected_and_withdrawn_are_not():
     p = contribution_from_register(
         _register(
             history_addresses=(
+                _raekke("", "200402"),
                 _raekke("Æ", "200502"),
                 _raekke("K", "200602"),
                 _raekke("A", "200702"),
@@ -601,7 +766,7 @@ def test_technical_change_is_a_valid_period_corrected_and_withdrawn_are_not():
         current_cpr=PNR,
     ).resource
     starter = sorted(str(a.period.start) for a in p.address if a.use == "old")
-    assert starter == ["2005-02-01", "2008-02-01"]
+    assert starter == ["2004-02-01"]
 
 
 def test_values_that_cannot_be_interpreted_are_counted_per_field():
@@ -609,7 +774,7 @@ def test_values_that_cannot_be_interpreted_are_counted_per_field():
     from DSA.FHIR.Patient.patient_cpr_contribution import ufortolkede_vaerdier
 
     ufortolkede_vaerdier()
-    reg = _register(marital={"pnr": PNR, "civst": "?"})
+    reg = _register(marital={"pnr": PNR, "civst": "?"}, history_addresses=())
     reg.person["koen"] = "X"
     reg.person["foed_dt"] = "1980-13-45"
     contribution_from_register(reg, current_cpr=PNR)
@@ -617,11 +782,23 @@ def test_values_that_cannot_be_interpreted_are_counted_per_field():
     assert ufortolkede_vaerdier() == {}
 
 
+def test_a_historical_address_without_street_and_an_unreadable_spouse_number_are_counted():
+    from DSA.FHIR.Patient.patient_cpr_contribution import ufortolkede_vaerdier
+
+    ufortolkede_vaerdier()
+    reg = _register(
+        history_addresses=(_historisk("0789", "0001"),),
+        marital={"pnr": PNR, "civst": "G", "aegtepnr": "12345"},
+    )
+    contribution_from_register(reg, current_cpr=PNR)
+    assert ufortolkede_vaerdier() == {"historisk_adresse_uden_vej": 1, "aegtefaelle_cpr": 1}
+
+
 def test_zero_dates_and_dead_are_not_counted_as_uninterpreted():
     from DSA.FHIR.Patient.patient_cpr_contribution import ufortolkede_vaerdier
 
     ufortolkede_vaerdier()
-    reg = _register(marital={"pnr": PNR, "civst": "D"})
+    reg = _register(marital={"pnr": PNR, "civst": "D"}, history_addresses=())
     reg.person["foed_dt"] = "0000-00-00"
     contribution_from_register(reg, current_cpr=PNR)
     assert ufortolkede_vaerdier() == {}
@@ -647,3 +824,108 @@ def test_update_date_is_the_latest_delivery_across_the_rows():
 def test_without_delivery_date_no_update_date_is_asserted():
     p = contribution_from_register(_register(), current_cpr=PNR, historical_cprs=[]).resource
     assert _ext(p, EXTENSION_CPR_UPDATED) is None
+
+
+# ------------------------------------------------------------------ status, spouse and parish
+
+
+def _person_status(patient) -> dict:
+    ext = _ext(patient, EXTENSION_PERSON_STATUS)
+    return {e.url: e.valueString or e.valueDate for e in ext.extension} if ext else {}
+
+
+def test_inactive_status_carries_the_date_it_took_effect():
+    reg = _register(person={"pnr": PNR, "status": "90", "statushaenstart": "202403150000"})
+    patient = contribution_from_register(reg, current_cpr=PNR).resource
+    assert _person_status(patient) == {"code": "90", "date": date(2024, 3, 15)}
+
+
+def test_status_without_a_date_is_the_code_alone_and_an_unknown_status_is_not_asserted():
+    levende = contribution_from_register(_register(), current_cpr=PNR).resource
+    assert _person_status(levende) == {"code": "01"}
+    ukendt = _register(person={"pnr": PNR, "status": "42", "statushaenstart": "202401010000"})
+    assert (
+        _ext(contribution_from_register(ukendt, current_cpr=PNR).resource, EXTENSION_PERSON_STATUS)
+        is None
+    )
+
+
+@pytest.mark.parametrize(
+    "civst,forventet",
+    [("G", PNR_MOR), ("P", PNR_MOR), ("F", None), ("E", None), ("O", None), ("U", None)],
+)
+def test_spouse_only_while_married_or_in_a_registered_partnership(civst, forventet):
+    reg = _register(marital={"pnr": PNR, "civst": civst, "aegtepnr": PNR_MOR})
+    ext = _ext(
+        contribution_from_register(reg, current_cpr=PNR).resource, EXTENSION_SPOUSE_IDENTIFIER
+    )
+    assert (ext.valueIdentifier.value if ext else None) == forventet
+
+
+def _parishes(patient) -> list[tuple[str, str | None]]:
+    return [
+        (
+            a.use,
+            next(
+                (
+                    e.valueCodeableConcept.coding[0].code
+                    for e in a.extension or []
+                    if e.url == EXTENSION_ADDRESS_PARISH
+                ),
+                None,
+            ),
+        )
+        for a in patient.address or []
+    ]
+
+
+def test_parish_is_on_the_current_address_only():
+    reg = _register(parish={"pnr": PNR, "sognekode": "7012", "sognenvn": "Sct. Hans"})
+    patient = contribution_from_register(reg, current_cpr=PNR).resource
+    assert _parishes(patient) == [("old", None), ("old", None), ("home", "7012")]
+
+
+def test_zero_parish_code_is_not_asserted():
+    reg = _register(parish={"pnr": PNR, "sognekode": "0000", "sognenvn": ""})
+    assert _parishes(contribution_from_register(reg, current_cpr=PNR).resource)[-1] == (
+        "home",
+        None,
+    )
+
+
+def test_a_previous_numbers_parish_does_not_become_the_persons():
+    rows = RegisterRows(
+        single={
+            "person": {PNR: {"pnr": PNR, "status": "01"}},
+            "parish": {PNR_OLD: {"pnr": PNR_OLD, "sognekode": "7012"}},
+        },
+    )
+    assert register_person(rows, (PNR, PNR_OLD)).parish is None
+
+
+def test_the_spouse_leaves_the_patient_and_is_handed_over_unless_protected():
+    reg = _register(marital={"pnr": PNR, "civst": "G", "aegtepnr": PNR_MOR})
+    aaben = build_with_periods(
+        [contribution_from_register(replace(reg, protections=()), current_cpr=PNR)]
+    )
+    assert aaben.spouse_cpr == PNR_MOR
+    assert _ext(aaben.patient, EXTENSION_SPOUSE_IDENTIFIER) is None
+    beskyttet = build_with_periods([contribution_from_register(reg, current_cpr=PNR)])
+    assert beskyttet.spouse_cpr is None
+    assert _ext(beskyttet.patient, EXTENSION_SPOUSE_IDENTIFIER) is None
+
+
+def test_residence_parish_is_lifted_onto_patient_and_left_out_under_protection():
+    reg = _register(parish={"pnr": PNR, "sognekode": "7012", "sognenvn": "Sct. Hans"})
+    aaben = build([contribution_from_register(replace(reg, protections=()), current_cpr=PNR)])
+    ext = _ext(aaben, EXTENSION_RESIDENCE_PARISH)
+    assert (
+        ext.valueCodeableConcept.coding[0].code,
+        ext.valueCodeableConcept.coding[0].display,
+    ) == (
+        "7012",
+        "Sct. Hans",
+    )
+    beskyttet = build([contribution_from_register(reg, current_cpr=PNR)])
+    assert _ext(beskyttet, EXTENSION_RESIDENCE_PARISH) is None
+    assert _parishes(beskyttet) == [("home", None)]

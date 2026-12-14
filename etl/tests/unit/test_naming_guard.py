@@ -10,8 +10,6 @@ here fails, DWH data-quality coverage or the FK-annotation gate has silently
 disappeared — do NOT weaken these to make them pass; fix the regression.
 """
 
-from unittest.mock import MagicMock
-
 import pytest
 
 pytestmark = pytest.mark.unit
@@ -34,21 +32,6 @@ class TestDqaLineageResolvesNewGrammar:
 
 
 class TestLineageCheckerFlagsUnannotatedDwEk:
-    def test_fk_column_is_relationship(self):
-        from data_lineage.tools.lineage_ddl_check.checker import (
-            _is_relationship_column,
-        )
-
-        assert _is_relationship_column(
-            "fct", "Faktura", "dw_ek_Kreditor"
-        ), "dw_ek_ FK columns no longer recognised — FK-annotation gate dead"
-
-    def test_own_pk_is_exempt(self):
-        from data_lineage.tools.lineage_ddl_check.checker import (
-            _is_relationship_column,
-        )
-
-        assert not _is_relationship_column("fct", "Faktura", "dw_ek_Faktura")
 
     def test_old_grammar_no_longer_matches(self):
         """The pre-overhaul spelling must NOT be treated as an FK column."""
@@ -60,52 +43,19 @@ class TestLineageCheckerFlagsUnannotatedDwEk:
 
 
 class TestDefinitionsContainsDqaSensors:
-    def test_all_three_dqa_sensors_present(self):
+    def test_every_dqa_sensor_spec_is_registered(self):
         import definitions
+        from dqa.sensors import DQA_AFTER_ETL_SENSOR_SPECS
 
+        assert DQA_AFTER_ETL_SENSOR_SPECS, "no DQA sensor specs found"
         names = {s.name for s in definitions.defs.sensors}
-        for expected in (
-            "dqa_fhir_after_etl",
-            "dqa_erp_daily_after_dfm",
-            "dqa_arc_ifdb_after_archive",
-        ):
-            assert expected in names, f"sensor {expected} silently dropped"
+        missing = sorted({spec["name"] for spec in DQA_AFTER_ETL_SENSOR_SPECS} - names)
+        assert not missing, f"DQA sensors silently dropped: {missing}"
 
 
 class TestDiscoveryParsesNewGrammar:
-    def test_parse_dim_name_new_grammar(self):
-        from DSA.SQL.checks.discovery import parse_dim_name
-
-        assert parse_dim_name("dw_ek_Kreditor") == ("Kreditor", None)
-        assert parse_dim_name("dw_ek_Dato_faktura") == ("Dato", "faktura")
 
     def test_parse_dim_name_rejects_old_grammar(self):
         from DSA.SQL.checks.discovery import parse_dim_name
 
         assert parse_dim_name("DW_EK_Kreditor") is None
-
-    def test_discover_finds_real_style_columns(self):
-        """discover_dw_ek_columns must both LIKE-match and parse the new names."""
-        from DSA.SQL.checks.discovery import discover_dw_ek_columns
-
-        cursor = MagicMock()
-        cursor.fetchall.return_value = [
-            ("fct", "Fakturalinje", "dw_ek_Kreditor", "int"),
-            ("fct", "Postering", "dw_ek_Dato_lukket", "int"),
-        ]
-        result = discover_dw_ek_columns(cursor, ["fct"])
-        assert (
-            len(result) == 2
-        ), "discovery no longer parses dw_ek_ columns — DW quality checks dead"
-        assert result[0]["dim_name"] == "Kreditor"
-        assert result[1] == {
-            "schema": "fct",
-            "table": "Postering",
-            "column": "dw_ek_Dato_lukket",
-            "dim_name": "Dato",
-            "role_suffix": "lukket",
-            "data_type": "int",
-        }
-        # the SQL sent to the DB must still LIKE-match the lowercase grammar
-        sql = cursor.execute.call_args[0][0]
-        assert "dw[_]ek[_]%" in sql

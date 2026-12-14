@@ -15,8 +15,11 @@ Shared logic for:
 
 import json
 import os
+import re
 import time
 import uuid
+from collections.abc import Iterator
+from contextlib import contextmanager
 from dataclasses import dataclass
 from datetime import UTC, datetime
 from pathlib import Path
@@ -105,6 +108,7 @@ SOF_DEFAULT_BACKFILL_MIN_RATIO = 0.10
 # Portionsnummer på staging-tabellen; tildeles med DENSE_RANK over nøglen, så alle
 # rækker med samme nøgle lander i samme portion (dedup pr. portion er så korrekt).
 SOF_STAGE_BATCH_COLUMN = "__sof_batch"
+SOF_PARENT_ID_COLUMN = "sof_parent_id"
 
 # Delta slices: a delta window is cut into slices of at most this many resources,
 # each with its own checkpoint. 0 switches slicing or the time budget off.
@@ -464,6 +468,8 @@ def fhir_table_lock_name(mssql_table: str) -> str:
 #   - id_column: Column in the sof view that matches r.id in the raw table
 #   - mssql_table: Target table in MSSQL fhir schema
 #   - primary_keys: Primary key column(s) for the MSSQL MERGE
+#   - checkpoint_resource: ``meta.DFMState`` table name of the view's SoF asset;
+#     defaults to mssql_table, see sof_checkpoint_resource
 SOF_RESOURCE_CONFIGS: dict[str, dict[str, Any]] = {
     "patient_view": {
         "view_name": "patient_view",
@@ -504,6 +510,8 @@ SOF_RESOURCE_CONFIGS: dict[str, dict[str, Any]] = {
                 "municipality_code",
                 "region_code",
                 "kvhx",
+                "parish_code",
+                "parish_name",
             ],
         },
     },
@@ -575,7 +583,7 @@ SOF_RESOURCE_CONFIGS: dict[str, dict[str, Any]] = {
         # Absent isDeleted extension must land 0, not NULL -- see patient_view.
         "boolean_false_default_columns": ["dw_is_deleted"],
         "normalized_datetime_columns": ["period_start", "period_end"],
-        # IFDB sends Danish local time labelled +00:00; keep the clock time as sent.
+        # IFDB sends Danish local time; keep the clock time as sent.
         "keep_datetime_wall_clock": True,
     },
     "location_view": {
@@ -793,6 +801,7 @@ SOF_RESOURCE_CONFIGS: dict[str, dict[str, Any]] = {
         "id_column": "ward_unit_id",
         "mssql_table": "WardUnit",
         "primary_keys": ["ward_unit_id"],
+        "checkpoint_resource": "Sengeenhed",
         "boolean_false_default_columns": ["dw_is_deleted"],
     },
     "ward_unit_capacity_view": {
@@ -801,6 +810,7 @@ SOF_RESOURCE_CONFIGS: dict[str, dict[str, Any]] = {
         "id_column": "observation_id",
         "mssql_table": "WardUnit_Capacity",
         "primary_keys": ["observation_id"],
+        "checkpoint_resource": "Sengeenhed_Kapacitet",
         "boolean_false_default_columns": ["dw_is_deleted"],
     },
     "bed_view": {
@@ -850,6 +860,14 @@ SOF_RESOURCE_CONFIGS: dict[str, dict[str, Any]] = {
         # rewritten Encounter carries one period fewer. Only the reconcile
         # retires the row the source no longer has.
         "child_grain_reconcile": True,
+    },
+    "related_person_view": {
+        "view_name": "related_person_view",
+        "resource_table": "relatedperson",
+        "id_column": "related_person_id",
+        "mssql_table": "RelatedPerson",
+        "primary_keys": ["related_person_id"],
+        "boolean_false_default_columns": ["dw_is_deleted"],
     },
     "practitioner_view": {
         "view_name": "practitioner_view",
@@ -901,6 +919,7 @@ SOF_RESOURCE_CONFIGS: dict[str, dict[str, Any]] = {
         "resource_table": "questionnaireresponse",
         "id_column": "qr_id",
         "mssql_table": "QuestionnaireResponse",
+        "single_scan_extract": True,
         # Absent isDeleted extension must land 0, not NULL -- see patient_view.
         "boolean_false_default_columns": ["dw_is_deleted"],
         "primary_keys": ["qr_id"],
@@ -924,6 +943,7 @@ SOF_RESOURCE_CONFIGS: dict[str, dict[str, Any]] = {
         "resource_table": "questionnaireresponse",
         "id_column": "qr_id",
         "mssql_table": "QuestionnaireResponse_item",
+        "single_scan_extract": True,
         "primary_keys": ["qr_id", "link_id", "item_key", "answer_index"],
         "null_sentinel_columns": ["link_id", "item_key", "answer_index"],
         "backfill_mode": True,
@@ -940,6 +960,12 @@ SOF_RESOURCE_CONFIGS: dict[str, dict[str, Any]] = {
         "child_grain_reconcile": True,
     },
 }
+
+
+def sof_checkpoint_resource(config_key: str) -> str:
+    """``meta.DFMState`` table name, under the ``fhir`` schema, of the SoF asset for a view."""
+    cfg = SOF_RESOURCE_CONFIGS[config_key]
+    return cfg.get("checkpoint_resource", cfg["mssql_table"])
 
 
 def _questionnaire_canonical_expressions(alias: str) -> dict[str, str]:
@@ -1257,27 +1283,78 @@ def check_sof_required_indexes(
 # =============================================================================
 
 
-def _build_sof_extract_query(
+def _fetch_sof_view_body(
+    pg_conn: Any, view_name: str, resource_table: str, id_column: str
+) -> str | None:
+    """SELECT of sof.<view_name> when it reads ``resource_table r`` exactly once, else None."""
+    with pg_conn.cursor() as cursor:
+        cursor.execute("SELECT pg_get_viewdef(to_regclass(%s))", [f"sof.{view_name}"])
+        row = cursor.fetchone()
+    body = str(row[0] if row and row[0] else "").strip().rstrip(";")
+    table = re.escape(resource_table)
+    if (
+        re.match(rf"SELECT (r\.)?id AS {re.escape(id_column)}\b", body)
+        and re.search(rf"\sFROM \(*{table} r\b", body)
+        and len(re.findall(rf"\b{table}\b", body)) == 1
+    ):
+        return body
+    return None
+
+
+def _split_streamed_parent_ids(
+    chunk: list[tuple[Any, ...]], parent_ids: list[Any], id_index: int
+) -> list[tuple[Any, ...]]:
+    """Add each new parent id of the chunk to ``parent_ids``; return the rows of the children."""
+    for row in chunk:
+        if not parent_ids or row[-1] != parent_ids[-1]:
+            parent_ids.append(row[-1])
+    return [row[:-1] for row in chunk if row[id_index] is not None]
+
+
+def build_sof_extract_query(
     view_name: str,
     resource_table: str,
     id_column: str,
     partition_start: str | None = None,
     partition_end: str | None = None,
+    columns: list[str] | None = None,
+    view_body: str | None = None,
+    with_parent_ids: bool = False,
 ) -> tuple[str, list[Any]]:
-    """Build SQL and params for extracting rows from a materialized SoF view."""
+    """SQL and params for the view rows of resources with ``partition_start <= ts < partition_end``.
+
+    Without ``columns`` every view column is read, plus the resource's ``ts`` and ``cts``.
+    """
+    select = (
+        ", ".join(f"v.{column}" for column in columns)
+        if columns
+        else "v.*, r.ts AS last_updated, r.cts AS created_at"
+    )
     sql = f"""
-        SELECT v.*, r.ts AS last_updated, r.cts AS created_at
+        SELECT {select}
         FROM sof.{view_name} v
         JOIN {resource_table} r ON r.id = v.{id_column}
     """
+    if view_body:
+        if partition_start or partition_end:
+            view_body = view_body.replace("%", "%%")
+        parent_id = f", r.id AS {SOF_PARENT_ID_COLUMN}" if with_parent_ids else ""
+        join = "LEFT JOIN" if with_parent_ids else "JOIN"
+        sql = f"""
+        SELECT {select}{parent_id}
+        FROM {resource_table} r {join} LATERAL (WITH {resource_table} AS (SELECT r.*) {view_body}) v ON true
+    """
 
+    conditions: list[str] = []
     params: list[Any] = []
-    if partition_start and partition_end:
-        sql += " WHERE r.ts >= %s AND r.ts < %s"
-        params = [partition_start, partition_end]
-    elif partition_start:
-        sql += " WHERE r.ts >= %s"
-        params = [partition_start]
+    if partition_start:
+        conditions.append("r.ts >= %s")
+        params.append(partition_start)
+    if partition_end:
+        conditions.append("r.ts < %s")
+        params.append(partition_end)
+    if conditions:
+        sql += " WHERE " + " AND ".join(conditions)
 
     # No ORDER BY: rows are staged into #SofTemp (insertion order is irrelevant),
     # then a CLUSTERED INDEX on primary keys is built, then MERGE runs set-based
@@ -1437,6 +1514,105 @@ def _mark_child_rows_deleted(
     return mssql_cursor.rowcount
 
 
+@contextmanager
+def pinned_cursor_tuple_fraction(pg_conn: Any, context: Any = None) -> Iterator[str | None]:
+    """Pin ``cursor_tuple_fraction`` to ``SOF_CURSOR_TUPLE_FRACTION`` for the block.
+
+    Yields the previous value, or None when it could not be pinned. The connection may be
+    pooled, so the setting is reset on exit.
+    """
+    original: str | None = None
+    try:
+        with pg_conn.cursor() as cursor:
+            cursor.execute("SHOW cursor_tuple_fraction")
+            original = cursor.fetchone()[0]
+            cursor.execute(f"SET cursor_tuple_fraction = {SOF_CURSOR_TUPLE_FRACTION}")
+    except Exception as exc:
+        if context:
+            context.log.warning(f"[SOF_DIAG] could not pin cursor_tuple_fraction: {exc}")
+    try:
+        yield original
+    finally:
+        if original is not None:
+            try:
+                with pg_conn.cursor() as cursor:
+                    cursor.execute("RESET cursor_tuple_fraction")
+            except Exception as exc:
+                if context:
+                    context.log.warning(f"[SOF_DIAG] could not reset cursor_tuple_fraction: {exc}")
+
+
+class SofRowPreparer:
+    """Rewrites a SoF view row into the values the MERGE keys on and stores.
+
+    Values are rewritten in place, so a staging table, INSERT and bulkcopy mapping built from
+    ``columns`` need no adjustment.
+    """
+
+    def __init__(
+        self,
+        columns: list[str],
+        table_name: str,
+        table_cfg: dict[str, Any] | None,
+        *,
+        null_sentinel_columns: list[str] | None,
+        normalized_datetime_columns: list[str] | None,
+    ) -> None:
+        cfg = table_cfg or {}
+        normalized = set(normalized_datetime_columns or [])
+        sentinels = set(null_sentinel_columns or [])
+        false_defaults = set(cfg.get("boolean_false_default_columns") or [])
+        self.normalized_columns = sorted(normalized)
+        self._keep_wall_clock = bool(cfg.get("keep_datetime_wall_clock"))
+        self._normalize = [idx for idx, col in enumerate(columns) if col in normalized]
+        # An absent value in a normalised column becomes the datetime sentinel; the
+        # empty-string sentinel only applies to columns that stay character-typed.
+        self._datetime_sentinel = {
+            idx for idx, col in enumerate(columns) if col in normalized and col in sentinels
+        }
+        self._sentinel = [
+            idx for idx, col in enumerate(columns) if col in sentinels and col not in normalized
+        ]
+        self._false_default = [idx for idx, col in enumerate(columns) if col in false_defaults]
+        # Historiske ServiceRequests mangler sourceTable-extensionen.
+        # Afled værdien inden staging, så sammenligning og skrivning bruger
+        # samme payload, og genindlæsning ikke flytter DSO-vandmærket.
+        self._source_table = (
+            (columns.index("source_table"), columns.index("identifier_system"))
+            if table_name == "ServiceRequest"
+            and {"source_table", "identifier_system"}.issubset(columns)
+            else None
+        )
+        self.unparseable_count = 0
+        self.unparseable_samples: list[str] = []
+
+    def __call__(self, row: Any) -> tuple[Any, ...]:
+        if not (self._sentinel or self._normalize or self._false_default or self._source_table):
+            return tuple(row)
+        values = list(row)
+        for idx in self._sentinel:
+            if values[idx] is None:
+                values[idx] = ""
+        for idx in self._normalize:
+            raw = values[idx]
+            if is_unparseable(raw):
+                self.unparseable_count += 1
+                if len(self.unparseable_samples) < 5:
+                    self.unparseable_samples.append(str(raw))
+            if idx in self._datetime_sentinel:
+                values[idx] = normalize_fhir_datetime(raw, keep_wall_clock=self._keep_wall_clock)
+            else:
+                values[idx] = parse_fhir_datetime(raw, keep_wall_clock=self._keep_wall_clock)
+        for idx in self._false_default:
+            if values[idx] is None:
+                values[idx] = 0
+        if self._source_table is not None:
+            source_idx, system_idx = self._source_table
+            if values[source_idx] is None:
+                values[source_idx] = _SERVICE_REQUEST_SOURCE_TABLES.get(values[system_idx])
+        return tuple(values)
+
+
 def extract_and_merge_sof_view(
     fhir_database: FHIRDatabaseResource,
     mssql_target: MSSQLResource,
@@ -1479,7 +1655,7 @@ def extract_and_merge_sof_view(
     Returns:
         Tuple: (source_row_count, rows_affected_by_merge)
     """
-    sql, params = _build_sof_extract_query(
+    sql, params = build_sof_extract_query(
         view_name=view_name,
         resource_table=resource_table,
         id_column=id_column,
@@ -1512,20 +1688,30 @@ def extract_and_merge_sof_view(
     child_grain_mask = table_cfg.get("child_grain_mask") if table_cfg else None
     full_load = partition_start is None
     parent_ids: list[Any] = []
+    stream_parent_ids = False
 
-    with fhir_database.get_connection() as pg_conn:
-        # Pin the cursor planner to the bare-SELECT plan. The PG connection may
-        # be pooled, so this is session-scoped and reset in a finally below.
-        _ctf_original: str | None = None
-        try:
-            with pg_conn.cursor() as _ctf_cur:
-                _ctf_cur.execute("SHOW cursor_tuple_fraction")
-                _ctf_original = _ctf_cur.fetchone()[0]
-                _ctf_cur.execute(f"SET cursor_tuple_fraction = {SOF_CURSOR_TUPLE_FRACTION}")
-        except Exception as _ctf_exc:
-            if context:
-                context.log.warning(f"[SOF_DIAG] could not pin cursor_tuple_fraction: {_ctf_exc}")
-
+    with (
+        fhir_database.get_connection() as pg_conn,
+        pinned_cursor_tuple_fraction(pg_conn, context) as _ctf_original,
+    ):
+        if table_cfg and table_cfg.get("single_scan_extract"):
+            view_body = _fetch_sof_view_body(pg_conn, view_name, resource_table, id_column)
+            if view_body:
+                stream_parent_ids = child_grain_reconcile and not full_load
+                sql, params = build_sof_extract_query(
+                    view_name=view_name,
+                    resource_table=resource_table,
+                    id_column=id_column,
+                    partition_start=partition_start,
+                    partition_end=partition_end,
+                    view_body=view_body,
+                    with_parent_ids=stream_parent_ids,
+                )
+            elif context:
+                context.log.warning(
+                    f"sof.{view_name} does not have the expected single-table shape; "
+                    "the extract joins the view to the resource table"
+                )
         # Diagnostic: log the (now pinned) cursor planner setting and the
         # bare-SELECT EXPLAIN top so any future divergence is visible.
         if context:
@@ -1546,7 +1732,7 @@ def extract_and_merge_sof_view(
         # Parent ids must be loaded before DECLARE CURSOR occupies the
         # connection. The view extract misses patients who now have zero
         # address rows; those still need mark-all.
-        if child_grain_reconcile and not full_load:
+        if child_grain_reconcile and not full_load and not stream_parent_ids:
             parent_ids = _fetch_changed_parent_ids(
                 pg_conn, resource_table, partition_start, partition_end
             )
@@ -1564,6 +1750,12 @@ def extract_and_merge_sof_view(
             pg_cursor.execute(sql, params or None)
             _t_declare = time.perf_counter() - _t_declare_start
             columns = [desc[0] for desc in (pg_cursor.description or [])]
+            if stream_parent_ids:
+                if columns.pop() != SOF_PARENT_ID_COLUMN:
+                    raise RuntimeError(
+                        f"sof.{view_name}: the last extract column is not {SOF_PARENT_ID_COLUMN}"
+                    )
+                id_index = columns.index(id_column)
             if context:
                 context.log.info(
                     f"[SOF_TIMING] declare_cursor elapsed={_t_declare:.2f}s "
@@ -1575,41 +1767,13 @@ def extract_and_merge_sof_view(
                 return 0, 0
             _validate_sof_columns(view_name, columns, primary_keys)
 
-            normalized_names = set(normalized_datetime_columns or [])
-            sentinel_names = set(null_sentinel_columns or [])
-            false_default_names = set((table_cfg or {}).get("boolean_false_default_columns") or [])
-            keep_wall_clock = bool((table_cfg or {}).get("keep_datetime_wall_clock"))
-            # Rewritten in place, so the temp table DDL, INSERT and bulkcopy
-            # mappings — all driven off `columns` — need no adjustment.
-            normalize_indexes = [idx for idx, col in enumerate(columns) if col in normalized_names]
-            # An absent value in a normalised column becomes the datetime
-            # sentinel; the empty-string sentinel only applies to columns that
-            # stay character-typed.
-            datetime_sentinel_indexes = {
-                idx
-                for idx, col in enumerate(columns)
-                if col in normalized_names and col in sentinel_names
-            }
-            sentinel_indexes = [
-                idx
-                for idx, col in enumerate(columns)
-                if col in sentinel_names and col not in normalized_names
-            ]
-            false_default_indexes = [
-                idx for idx, col in enumerate(columns) if col in false_default_names
-            ]
-            # Historiske ServiceRequests mangler sourceTable-extensionen.
-            # Afled værdien inden staging, så sammenligning og skrivning bruger
-            # samme payload, og genindlæsning ikke flytter DSO-vandmærket.
-            source_table_indexes = (
-                (columns.index("source_table"), columns.index("identifier_system"))
-                if table_name == "ServiceRequest"
-                and {"source_table", "identifier_system"}.issubset(columns)
-                else None
+            preparer = SofRowPreparer(
+                columns,
+                table_name,
+                table_cfg,
+                null_sentinel_columns=null_sentinel_columns,
+                normalized_datetime_columns=normalized_datetime_columns,
             )
-
-            unparseable_count = 0
-            unparseable_samples: list[str] = []
 
             _t_mssql_conn_start = time.perf_counter()
             with mssql_target.get_connection() as mssql_conn:
@@ -1640,13 +1804,10 @@ def extract_and_merge_sof_view(
                 stage_table = f"##SofTemp_{uuid.uuid4().hex}"
                 try:
                     _t_colmap_start = time.perf_counter()
-                    col_type_map = _get_target_column_types(
-                        mssql_cursor, table_name, placeholder="?"
-                    )
+                    ddl = build_sof_stage_ddl(mssql_cursor, table_name, stage_table, columns)
                     _t_colmap = time.perf_counter() - _t_colmap_start
-                    col_defs = _temp_table_col_defs(columns, col_type_map)
                     _t_create_start = time.perf_counter()
-                    mssql_cursor.execute(f"CREATE TABLE {stage_table} ({col_defs})")
+                    mssql_cursor.execute(ddl)
                     # bulkcopy() opens a second internal connection for the TDS
                     # bulk insert; it must read the staging table's metadata, so
                     # the CREATE TABLE schema lock has to be released (committed)
@@ -1684,44 +1845,9 @@ def extract_and_merge_sof_view(
 
                         # TIMING: row preparation (sentinel substitution + tuple build)
                         _t_prep_start = time.perf_counter()
-                        prepared_rows: list[tuple[Any, ...]] = []
-                        if (
-                            sentinel_indexes
-                            or normalize_indexes
-                            or false_default_indexes
-                            or source_table_indexes is not None
-                        ):
-                            for row in chunk:
-                                row_values = list(row)
-                                for sentinel_idx in sentinel_indexes:
-                                    if row_values[sentinel_idx] is None:
-                                        row_values[sentinel_idx] = ""
-                                for idx in normalize_indexes:
-                                    raw = row_values[idx]
-                                    if is_unparseable(raw):
-                                        unparseable_count += 1
-                                        if len(unparseable_samples) < 5:
-                                            unparseable_samples.append(str(raw))
-                                    if idx in datetime_sentinel_indexes:
-                                        row_values[idx] = normalize_fhir_datetime(
-                                            raw, keep_wall_clock=keep_wall_clock
-                                        )
-                                    else:
-                                        row_values[idx] = parse_fhir_datetime(
-                                            raw, keep_wall_clock=keep_wall_clock
-                                        )
-                                for idx in false_default_indexes:
-                                    if row_values[idx] is None:
-                                        row_values[idx] = 0
-                                if source_table_indexes is not None:
-                                    source_idx, system_idx = source_table_indexes
-                                    if row_values[source_idx] is None:
-                                        row_values[source_idx] = _SERVICE_REQUEST_SOURCE_TABLES.get(
-                                            row_values[system_idx]
-                                        )
-                                prepared_rows.append(tuple(row_values))
-                        else:
-                            prepared_rows = [tuple(row) for row in chunk]
+                        if stream_parent_ids:
+                            chunk = _split_streamed_parent_ids(chunk, parent_ids, id_index)
+                        prepared_rows = [preparer(row) for row in chunk]
                         _t_prep = time.perf_counter() - _t_prep_start
                         _t_prep_total += _t_prep
 
@@ -1775,6 +1901,11 @@ def extract_and_merge_sof_view(
                             _t_stage_total += time.perf_counter() - _t_stage_start
 
                     if context:
+                        if stream_parent_ids:
+                            context.log.info(
+                                f"Child-grain reconcile: {len(parent_ids)} changed "
+                                f"{resource_table} id(s) since {partition_start}"
+                            )
                         context.log.info(
                             f"[SOF_TIMING] stage_loop_done chunks={chunk_num} "
                             f"rows={source_row_count:,} "
@@ -1782,14 +1913,14 @@ def extract_and_merge_sof_view(
                             f"prep_total={_t_prep_total:.2f}s "
                             f"stage_total={_t_stage_total:.2f}s"
                         )
-                        if unparseable_count:
+                        if preparer.unparseable_count:
                             context.log.warning(
-                                f"{unparseable_count:,} row(s) had an unparseable value in "
-                                f"{sorted(normalized_names)} and fell back to the "
+                                f"{preparer.unparseable_count:,} row(s) had an unparseable value "
+                                f"in {preparer.normalized_columns} and fell back to the "
                                 f"{PERIOD_START_SENTINEL:%Y-%m-%d} sentinel or NULL. Samples: "
-                                f"{unparseable_samples}. Multiple unparseable values for the same "
-                                f"parent collapse onto one key and are deduplicated — investigate "
-                                f"before they silently drop a real period."
+                                f"{preparer.unparseable_samples}. Multiple unparseable values for "
+                                f"the same parent collapse onto one key and are deduplicated — "
+                                f"investigate before they silently drop a real period."
                             )
 
                     # Backfill-tilstand (portioneret MERGE, indeks fra) afgøres af
@@ -2132,18 +2263,6 @@ def extract_and_merge_sof_view(
                 finally:
                     mssql_cursor.close()
 
-        # Restore cursor_tuple_fraction so the pooled PG connection doesn't
-        # carry the override into unrelated callers.
-        if _ctf_original is not None:
-            try:
-                with pg_conn.cursor() as _ctf_reset:
-                    _ctf_reset.execute("RESET cursor_tuple_fraction")
-            except Exception as _ctf_reset_exc:
-                if context:
-                    context.log.warning(
-                        f"[SOF_DIAG] could not reset cursor_tuple_fraction: {_ctf_reset_exc}"
-                    )
-
     if context:
         context.log.info(
             f"Streaming merge complete for fhir.{table_name}: "
@@ -2180,6 +2299,25 @@ def _build_payload_diff_predicate(columns: list[str], primary_keys: list[str]) -
     src_cols = ", ".join(f"src.[{c}]" for c in diff_cols)
     tgt_cols = ", ".join(f"tgt.[{c}]" for c in diff_cols)
     return f"EXISTS (SELECT {src_cols} EXCEPT SELECT {tgt_cols})"
+
+
+def build_sof_key_match_sql(
+    primary_keys: list[str],
+    exact_match_keys: dict[str, str] | None,
+    *,
+    target_alias: str = "tgt",
+    source_alias: str = "src",
+) -> str:
+    """Predicate matching a ``fhir.*`` row to a staged SoF row on the key, as the MERGE does."""
+    return " AND ".join(
+        (
+            f"{target_alias}.[{exact_match_keys[pk]}] = {source_alias}.[{pk}] "
+            f"COLLATE {EXACT_MATCH_COLLATION}"
+            if exact_match_keys and pk in exact_match_keys
+            else f"{target_alias}.[{pk}] = {source_alias}.[{pk}]"
+        )
+        for pk in primary_keys
+    )
 
 
 def build_fhir_merge_sql(
@@ -2232,14 +2370,7 @@ def build_fhir_merge_sql(
     """
     target = f"[fhir].[{table_name}]"
 
-    on_clause = " AND ".join(
-        (
-            f"tgt.[{exact_match_keys[pk]}] = src.[{pk}] COLLATE {EXACT_MATCH_COLLATION}"
-            if exact_match_keys and pk in exact_match_keys
-            else f"tgt.[{pk}] = src.[{pk}]"
-        )
-        for pk in primary_keys
-    )
+    on_clause = build_sof_key_match_sql(primary_keys, exact_match_keys)
     payload_diff_predicate = _build_payload_diff_predicate(columns, primary_keys)
 
     update_cols = [c for c in columns if c not in primary_keys]
@@ -2502,6 +2633,12 @@ def _temp_table_col_defs(columns: list[str], col_type_map: dict[str, str]) -> st
         collate = _TEMP_COLLATE if sql_type.upper().startswith(_CHAR_TYPE_PREFIXES) else ""
         defs.append(f"[{c}] {sql_type}{collate} NULL")
     return ", ".join(defs)
+
+
+def build_sof_stage_ddl(cursor: Any, table_name: str, stage_table: str, columns: list[str]) -> str:
+    """``CREATE TABLE`` for a staging table whose columns are typed like ``fhir.<table_name>``."""
+    col_type_map = _get_target_column_types(cursor, table_name, placeholder="?")
+    return f"CREATE TABLE {stage_table} ({_temp_table_col_defs(columns, col_type_map)})"
 
 
 def apply_null_sentinels(

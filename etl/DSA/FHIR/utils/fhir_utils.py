@@ -4,24 +4,13 @@
 # This file is part of Healthpipe. See the LICENSE file in the project
 # root for the full AGPL-3.0 license text.
 
-from datetime import UTC, datetime
+from datetime import datetime
 
-from fhir.resources.R4B.fhirtypes import Date, DateTime
+from fhir.resources.R4B.fhirtypes import Date
 from fhir.resources.resource import Resource
 
 
 # FHIR scalar helpers (R4B)
-def fhir_datetime(value: datetime | str) -> str:
-    """
-    Coerce Python datetime or ISO8601 string to FHIR-compliant dateTime string.
-    """
-    if isinstance(value, datetime):
-        if value.tzinfo is None:
-            value = value.replace(tzinfo=UTC)
-        return DateTime.validate(value.isoformat())
-    return DateTime.validate(str(value))
-
-
 def fhir_date(value: datetime | str) -> str:
     """
     Coerce to FHIR date string (YYYY-MM-DD). Accepts datetime or string.

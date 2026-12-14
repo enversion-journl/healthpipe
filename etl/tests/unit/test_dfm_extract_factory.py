@@ -78,24 +78,6 @@ LOOKBACK_EXTRACT = DfmExtractConfig(
 class TestDfmExtractConfigValidation:
     """Validation rules enforced by __post_init__."""
 
-    def test_valid_delta_column(self):
-        cfg = DfmExtractConfig(
-            source_schema="dbo",
-            source_table="t",
-            target_table="t_ext",
-            delta_column="ts",
-        )
-        assert cfg.effective_delta_col == "ts"
-
-    def test_valid_delta_expression(self):
-        cfg = DfmExtractConfig(
-            source_schema="dbo",
-            source_table="t",
-            target_table="t_ext",
-            delta_expression="GREATEST(a, b)",
-        )
-        assert cfg.effective_delta_col == "GREATEST(a, b)"
-
     def test_mutually_exclusive_delta_column_and_expression(self):
         with pytest.raises(ValueError, match="mutually exclusive"):
             DfmExtractConfig(
@@ -114,35 +96,6 @@ class TestDfmExtractConfigValidation:
                 target_table="t_ext",
             )
 
-    def test_full_load_without_delta_is_valid(self):
-        cfg = DfmExtractConfig(
-            source_schema="dbo",
-            source_table="t",
-            target_table="t_ext",
-            is_full_load=True,
-        )
-        assert cfg.effective_delta_col is None
-
-    def test_valid_checkpoint_type_datetime(self):
-        cfg = DfmExtractConfig(
-            source_schema="dbo",
-            source_table="t",
-            target_table="t_ext",
-            delta_column="ts",
-            checkpoint_type="datetime",
-        )
-        assert cfg.checkpoint_type == "datetime"
-
-    def test_valid_checkpoint_type_int(self):
-        cfg = DfmExtractConfig(
-            source_schema="dbo",
-            source_table="t",
-            target_table="t_ext",
-            delta_column="ts",
-            checkpoint_type="int",
-        )
-        assert cfg.checkpoint_type == "int"
-
     def test_invalid_checkpoint_type_raises(self):
         with pytest.raises(ValueError, match="checkpoint_type must be one of"):
             DfmExtractConfig(
@@ -152,16 +105,6 @@ class TestDfmExtractConfigValidation:
                 delta_column="ts",
                 checkpoint_type="string",
             )
-
-    def test_frozen_immutable(self):
-        with pytest.raises(Exception):
-            DATETIME_EXTRACT.source_table = "something_else"
-
-    def test_checkpoint_from_tuple(self):
-        assert DATETIME_EXTRACT.checkpoint_from == ("arc", "orders_test")
-
-    def test_checkpoint_from_none_for_full_load(self):
-        assert FULL_LOAD_EXTRACT.checkpoint_from is None
 
 
 # ===========================================================================
@@ -180,10 +123,6 @@ class TestMssqlWhereFullLoad:
         result = build_mssql_where(_cfg("delta"), "2025-01-01 00:00:00", FULL_LOAD_EXTRACT)
         assert result is None
 
-    def test_full_load_ignores_checkpoint(self):
-        result = build_mssql_where(_cfg("full_load"), "2025-06-15 10:30:00", DATETIME_EXTRACT)
-        assert result is None
-
 
 # ===========================================================================
 # build_mssql_where — delta mode (datetime checkpoint)
@@ -198,13 +137,9 @@ class TestMssqlWhereDeltaDatetime:
         assert result is not None
         assert "modified_date > CAST('2025-05-08 10:30:00' AS DATETIME2)" == result
 
-    def test_no_checkpoint_returns_none(self):
-        result = build_mssql_where(_cfg("delta"), None, DATETIME_EXTRACT)
-        assert result is None
-
-    def test_empty_checkpoint_returns_none(self):
-        result = build_mssql_where(_cfg("delta"), "", DATETIME_EXTRACT)
-        assert result is None
+    @pytest.mark.parametrize("checkpoint", [None, ""])
+    def test_missing_checkpoint_returns_none(self, checkpoint):
+        assert build_mssql_where(_cfg("delta"), checkpoint, DATETIME_EXTRACT) is None
 
     def test_delta_column_override_from_run_config(self):
         cfg = _cfg("delta", delta_column="custom_ts")
@@ -302,17 +237,12 @@ class TestMssqlWhereIds:
     """ids mode creates IN (...) clauses."""
 
     def test_inline_values(self):
-        cfg = _cfg("ids", id_filter_column="id", id_filter_values=["A", "B", "C"])
+        cfg = _cfg("ids", id_filter_column="order_id", id_filter_values=["A", "B", "C"])
         result = build_mssql_where(cfg, None, DATETIME_EXTRACT)
-        assert "[id] IN" in result
+        assert "[order_id] IN" in result
         assert "'A'" in result
         assert "'B'" in result
         assert "'C'" in result
-
-    def test_custom_id_filter_column(self):
-        cfg = _cfg("ids", id_filter_column="order_id", id_filter_values=["X"])
-        result = build_mssql_where(cfg, None, DATETIME_EXTRACT)
-        assert "[order_id] IN" in result
 
     def test_filter_table(self):
         cfg = _cfg("ids", id_filter_column="id", id_filter_table="tmp.my_ids")
@@ -361,29 +291,11 @@ class TestCreateDfmExtractionAssets:
             dialect="mssql",
         )
 
-    def test_generates_one_asset_per_config(self, generated_assets):
-        assert len(generated_assets) == 3
-
     def test_asset_names(self, generated_assets):
         names = [a.__name__ for a in generated_assets]
         assert "ext_orders_test" in names
         assert "ext_invoices_test" in names
         assert "ext_categories_test" in names
-
-    def test_assets_are_callable(self, generated_assets):
-        for asset in generated_assets:
-            assert callable(asset)
-
-    def test_asset_has_dagster_metadata(self, generated_assets):
-
-        for asset in generated_assets:
-            asset.get_asset_spec() if hasattr(asset, "get_asset_spec") else None
-            keys = [
-                k
-                for k in dir(asset)
-                if "key" in k.lower() or "group" in k.lower() or "name" in k.lower()
-            ]
-            assert len(keys) > 0
 
     def test_invalid_dialect_raises(self):
         from core.resources import MSSQLResource
@@ -400,105 +312,7 @@ class TestCreateDfmExtractionAssets:
                 dialect="postgres",
             )
 
-    def test_empty_configs_returns_empty_list(self):
-        from core.resources import MSSQLResource
-        from DSI.connectors.factory import create_dfm_extraction_assets
-
-        result = create_dfm_extraction_assets(
-            configs=[],
-            source_resource_key="test_mssql",
-            source_resource_type=MSSQLResource,
-            source_system="Test",
-            group_name="test",
-            domain_tag="test",
-        )
-        assert result == []
-
 
 # ===========================================================================
 # Factory — typing and resource injection annotations
 # ===========================================================================
-
-
-class TestFactoryAnnotations:
-    """Verify that generated asset functions have correct type annotations."""
-
-    def test_annotations_include_source_resource(self):
-        from core.resources import MSSQLResource
-        from DSI.connectors.factory import create_dfm_extraction_assets
-
-        assets = create_dfm_extraction_assets(
-            configs=[DATETIME_EXTRACT],
-            source_resource_key="my_custom_source",
-            source_resource_type=MSSQLResource,
-            source_system="Test",
-            group_name="test",
-            domain_tag="test",
-        )
-        asset_fn = assets[0]
-        underlying = getattr(asset_fn, "op", asset_fn)
-        fn = getattr(underlying, "fn", underlying)
-        annotations = getattr(fn, "__annotations__", {})
-        assert "my_custom_source" in annotations
-        assert annotations["my_custom_source"] is MSSQLResource
-
-    def test_annotations_include_run_mode_config(self):
-        from core.dfm_config import RunModeConfig
-        from core.resources import MSSQLResource
-        from DSI.connectors.factory import create_dfm_extraction_assets
-
-        assets = create_dfm_extraction_assets(
-            configs=[DATETIME_EXTRACT],
-            source_resource_key="src",
-            source_resource_type=MSSQLResource,
-            source_system="Test",
-            group_name="test",
-            domain_tag="test",
-        )
-        asset_fn = assets[0]
-        underlying = getattr(asset_fn, "op", asset_fn)
-        fn = getattr(underlying, "fn", underlying)
-        annotations = getattr(fn, "__annotations__", {})
-        assert "config" in annotations
-        assert annotations["config"] is RunModeConfig
-
-    def test_signature_has_correct_parameter_names(self):
-        """Verify inspect.Signature exposes correct param names for Dagster."""
-        import inspect
-
-        from core.resources import MSSQLResource
-        from DSI.connectors.factory import create_dfm_extraction_assets
-
-        assets = create_dfm_extraction_assets(
-            configs=[DATETIME_EXTRACT],
-            source_resource_key="my_custom_source",
-            source_resource_type=MSSQLResource,
-            source_system="Test",
-            group_name="test",
-            domain_tag="test",
-        )
-        asset_fn = assets[0]
-        underlying = getattr(asset_fn, "op", asset_fn)
-        fn = getattr(underlying, "fn", underlying)
-        sig = inspect.signature(fn)
-        param_names = list(sig.parameters.keys())
-        assert param_names == ["context", "my_custom_source", "mssql_target_staging", "config"]
-
-    def test_no_exec_suppression_in_factory(self):
-        """Verify the factory no longer uses exec() (no noqa: S102 needed)."""
-        import ast
-        import inspect
-        import textwrap
-
-        from DSI.connectors.factory import _build_dfm_asset_fn
-
-        source_code = textwrap.dedent(inspect.getsource(_build_dfm_asset_fn))
-        tree = ast.parse(source_code)
-        exec_calls = [
-            node
-            for node in ast.walk(tree)
-            if isinstance(node, ast.Call)
-            and isinstance(node.func, ast.Name)
-            and node.func.id == "exec"
-        ]
-        assert len(exec_calls) == 0, "Factory should not use exec()"

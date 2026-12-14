@@ -105,7 +105,8 @@ def load_fhir_edges() -> tuple[FkEdge, ...]:
 
 @functools.lru_cache(maxsize=1)
 def load_dwh_edges() -> tuple[FkEdge, ...]:
-    """Parse FK edges from the DWH lineage (fct + dim ``Type: FK`` columns)."""
+    """Parse FK edges from the DWH lineage (fct + dim ``Type: FK`` columns); a ``dw_sk_<Dim>``
+    column references the version key ``dim.<Dim>.dw_sk_<Dim>``."""
     edges: list[FkEdge] = []
     for directory in _DWH_DIRS:
         for dl in _iter_docs(directory):
@@ -113,7 +114,7 @@ def load_dwh_edges() -> tuple[FkEdge, ...]:
             for col, meta in (dl.get("Columns") or {}).items():
                 if not isinstance(meta, dict) or meta.get("Type") != "FK":
                     continue
-                resolved = _dwh_target(col, meta.get("FK-Target"))
+                resolved = _dw_key_target(col, meta.get("FK-Target"))
                 if resolved is None:
                     continue
                 parent_table, parent_key = resolved

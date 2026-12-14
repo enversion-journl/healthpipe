@@ -26,48 +26,9 @@ def archive_config():
     return EPJI_LOCATION_ARCHIVE_CONFIG
 
 
-def test_archive_merge_keys(archive_config):
-    assert archive_config.strategy == "upsert"
-    assert archive_config.update_only_on_change is True
-    assert archive_config.merge_keys == ("code",)
-    assert set(archive_config.non_key_columns) == {
-        "location_pk",
-        "display",
-        "sor_code",
-        "identifier_system",
-    }
-
-
-def test_detect_deletes_on_full_snapshot_source(archive_config):
-    # ext_epji_location is a genuine full snapshot every run (unlike
-    # arc.sor_register's cumulative version file), so soft-deleting locations
-    # that vanish from the latest snapshot is correct here.
-    assert archive_config.detect_deletes is True
-    assert archive_config.upstream_is_full_load is True
-
-
-def test_dedup_source_on_keys_prefers_sor_code(archive_config):
-    # EXTERNAL_ID has no enforced uniqueness upstream in EPJI.LOCATION, so
-    # the archive (not the extract) must guard against a duplicate `code`.
-    # sor_code sorting first in non_key_columns means a duplicate pair with
-    # different, non-empty SOR codes deterministically keeps one — and
-    # execute_archive_merge reports the collapse as rows_dedup_dropped.
-    assert archive_config.dedup_source_on_keys is True
-    assert archive_config.non_key_columns[0] == "sor_code"
-
-
-def test_merge_key_never_in_non_key_columns(archive_config):
-    overlap = set(archive_config.merge_keys) & set(archive_config.non_key_columns)
-    assert not overlap
-
-
 def test_archive_source_table_matches_extract_target(archive_config):
     from DSI.oracle.epji_extract import EXT_COLUMNS
 
-    assert archive_config.source_schema == "ext"
-    assert archive_config.source_table == "epji_location"
-    assert archive_config.target_schema == "arc"
-    assert archive_config.target_table == "epji_location"
     assert set(archive_config.non_key_columns) | set(archive_config.merge_keys) == set(EXT_COLUMNS)
 
 

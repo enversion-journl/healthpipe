@@ -23,7 +23,9 @@ SCHEDULE_DEFAULT_STATUS = get_schedule_default_status()
 
 organization_daily_schedule = dg.ScheduleDefinition(
     job=organisation_cs_job,
-    cron_schedule="0 1 * * *",  # 1:00 AM every day
+    # Before erp_daily_dfm_schedule (23:00) and ifdb_dfm_daily_schedule (23:00), which
+    # read the tables this job rebuilds.
+    cron_schedule="0 21 * * *",
     execution_timezone="Europe/Copenhagen",
     default_status=SCHEDULE_DEFAULT_STATUS,
 )

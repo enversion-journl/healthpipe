@@ -186,7 +186,7 @@ checkpointet.
 dagligt kl. 04:15 CET, efter at nattens leverance er landet kl. 03:40, via `udredningsret_ingest_daily_schedule` (auto-enabled på
 development/prod/release-*, ellers STOPPED som repoets øvrige schedules). Dagligt frem for ugentligt,
 fordi en dag uden ny fil er en no-op med kun en mappelistning og et checkpoint-opslag, mens en
-forsinket kadence risikerer sharets ~3 måneders retention. Forudsætning på miljøerne:
+forsinket kadence risikerer sharets ~3 måneders retention. Schedulen springer over, mens `udredningsret_publish_job` kører; leverancen indlæses så dagen efter. Forudsætning på miljøerne:
 `UDREDNINGSRET_BASE_DIR` i jobbets miljø (T2.5 hos DDK); indtil da fejler jobbet, når Dagster
 initialiserer ressourcen `udredningsret_share`, med Dagsters fejl om en manglende variabel. Den eneste
 override af mappen er `resources.udredningsret_share.config.base_dir` i run config, og koden logger den ikke. En

@@ -52,7 +52,7 @@ def _aftalelager_spec():
     return next(s for s in FCT_SPECS if s.entity == "AftaleLager")
 
 
-def test_multi_column_grain_uses_concat_for_distinct_count():
+def test_multi_column_grain_concats_the_distinct_count_and_ands_is_not_null_per_column():
     spec = _aftalelager_spec()
     assert spec.staging_grain_columns == ["clean_code_Aftale", "sgh_raw"]
 
@@ -72,22 +72,6 @@ def test_multi_column_grain_uses_concat_for_distinct_count():
     assert (
         "COUNT(DISTINCT CONCAT([clean_code_Aftale], '|', [sgh_raw]))" in distinct_sql
     ), "multi-column grain must be CONCAT'ed into a single DISTINCT expression"
-
-
-def test_multi_column_grain_where_clause_ands_is_not_null_per_column():
-    spec = _aftalelager_spec()
-    cursor = _FakeCursor(
-        [
-            (1,),
-            (1,),
-            (42,),
-            (1,),
-            (40,),
-        ]
-    )
-    _run_fct_stg_coverage(cursor, spec, max_samples=5)
-
-    distinct_sql = next(sql for sql in cursor.executes if "COUNT(DISTINCT" in sql)
     assert (
         "[clean_code_Aftale], [sgh_raw] IS NOT NULL" not in distinct_sql
     ), "a bare comma-joined column list before IS NOT NULL is invalid T-SQL"

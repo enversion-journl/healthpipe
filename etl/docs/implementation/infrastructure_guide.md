@@ -136,7 +136,7 @@ Hard correctness rules (the FIRST run fails or silently no-ops without these):
 
 A migration patches databases that already exist. The base DDL in `tables/{domain}/` is what a *fresh* database gets — `baseline_migrations()` stamps every migration as applied without executing it, precisely because the base DDL is assumed to already carry their net effect. So a column that lives in only one of the two places reaches only half the environments.
 
-ALWAYS change the migration and the `CREATE TABLE` in the same commit. See `test_ilsvare_columns_migration.py` for the per-change test pattern (`TestCreateDdl` + `TestMigration`), and `test_fhir_ddl_migration_parity.py` for the FHIR-wide invariant.
+ALWAYS change the migration and the `CREATE TABLE` in the same commit. No unit test checks that the two agree: compare a migrated database with one built fresh from the base DDL on a local SQL Server.
 
 ### Table-existence guards
 
@@ -280,7 +280,7 @@ is published to the FHIR server goes in `fhir_setup`.
 
 | Job | Selects |
 |---|---|
-| `full_infrastructure_setup` | the groups `staging_infrastructure`, `dso_infrastructure` and `fhir_infrastructure` |
+| `full_infrastructure_setup` | the groups `staging_infrastructure`, `dso_infrastructure` and `fhir_infrastructure`, and `ref_cpr_vejadresse` |
 | `staging_infrastructure_setup`, `dso_infrastructure_setup` | one of the two MSSQL groups |
 | `erp_infrastructure_setup` | both MSSQL groups |
 | `dfm_infrastructure_setup` | the DFM tables and the IFDB archive tables |

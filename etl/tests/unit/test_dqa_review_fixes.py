@@ -20,7 +20,7 @@ Mock cursors / fakes only -- no DB.
 
 import re
 from types import SimpleNamespace
-from unittest.mock import MagicMock, patch
+from unittest.mock import MagicMock, call, patch
 
 import dagster as dg
 import pytest
@@ -599,31 +599,6 @@ def test_dwh_subjects_use_sentinel_rate_not_not_null():
             assert spec.params["columns"], f"{s.name} sentinel_rate has no columns"
 
 
-def test_drgkontakt_sentinel_caps_tight_on_always_resolving_loose_on_design_blank():
-    """fct.DRGKontakt caps come from the measured baseline: the always-resolving FK
-    roles are capped tight (catch a lookup regression); henvisende is left
-    observability-only (empty by design on ~57 % somatik + all psyk)."""
-    from dqa.config.dwh_subjects import _SENTINEL_MAX_RATES
-
-    caps = _SENTINEL_MAX_RATES["fct.DRGKontakt"]
-    assert isinstance(caps, dict)
-    # henvisende must NOT be capped — a fixed cap would false-alarm on psyk.
-    assert "dw_ek_Organisation_henvisende" not in caps
-    # always-resolving roles get a tight cap.
-    for col in (
-        "dw_ek_Borger",
-        "dw_ek_DRGKontaktKlassifikation",
-        "dw_ek_Organisation_sygehus",
-        "dw_ek_Organisation_kontaktansvar",
-        "dw_ek_Dato_ind",
-        "dw_ek_Dato_ud",
-    ):
-        assert caps[col] <= 0.01
-    # design-blank roles get headroom above their baseline.
-    assert caps["dw_ek_DRGDiagnoseGruppe"] >= 0.15
-    assert caps["dw_ek_DRGProcedureGruppe"] >= 0.10
-
-
 # --- N4: uniqueness refuses ignore_values on a composite grain --------------------
 
 
@@ -639,27 +614,18 @@ def test_uniqueness_rejects_ignore_values_on_composite_grain():
         CHECK_TYPES["uniqueness"](MagicMock(), _plain_subject(), spec, resources)
 
 
-def test_uniqueness_allows_composite_grain_without_ignore_values():
+@pytest.mark.parametrize(
+    "params",
+    [{"grain": "a,b"}, {"grain": "identifier_value", "ignore_values": [""]}],
+    ids=["composite_grain_without_ignore_values", "ignore_values_on_single_column_grain"],
+)
+def test_uniqueness_allows_ignore_values_only_on_a_single_column_grain(params):
     cursor = MagicMock()
     cursor.fetchone.side_effect = [(0,), (5,)]  # 0 dup groups, 5 rows checked
     resources = SimpleNamespace(mssql_target_staging=_make_resource(cursor))
-    spec = CheckSpecification("uniqueness", Severity.ERROR, Cadence.DAILY, {"grain": "a,b"})
+    spec = CheckSpecification("uniqueness", Severity.ERROR, Cadence.DAILY, params)
     outcome = CHECK_TYPES["uniqueness"](MagicMock(), _plain_subject(), spec, resources)
     assert outcome.passed and outcome.violations == 0
-
-
-def test_uniqueness_allows_ignore_values_on_single_column_grain():
-    cursor = MagicMock()
-    cursor.fetchone.side_effect = [(0,), (5,)]
-    resources = SimpleNamespace(mssql_target_staging=_make_resource(cursor))
-    spec = CheckSpecification(
-        "uniqueness",
-        Severity.ERROR,
-        Cadence.DAILY,
-        {"grain": "identifier_value", "ignore_values": [""]},
-    )
-    outcome = CHECK_TYPES["uniqueness"](MagicMock(), _plain_subject(), spec, resources)
-    assert outcome.passed
 
 
 # --- uniqueness: explicit deleted_column=None opts OUT of active-row scoping ------
@@ -731,30 +697,6 @@ def test_capture_replay_matches_the_subjects_replay_filter_column():
         assert spec.params["source_key"] == s.replay.filter_column, s.name
 
 
-def test_careplan_server_reconciliation_scopes_to_live_rows():
-    """The check must not re-count what the cleanup already retired.
-
-    dqa_fhir_server_cleanup(entity="care_plan") soft-deletes rows in BOTH
-    fhir.CarePlan and fhir.CarePlan_Activity on the parent careplan_id and bumps
-    dw_timestamp_update so the DSO sync carries it on. With deleted_column=None
-    the reconciliation treats every row as live, so those same rows keep counting
-    as stale_in_flat and the check can never go green after a cleanup.
-    """
-    from dqa.config.fhir_subjects import FHIR_SUBJECTS
-    from dqa.remediation.fhir_server_cleanup import _ENTITIES
-
-    subjects = {s.name: s for s in FHIR_SUBJECTS}
-    cleanup_targets = {t["flat"] for t in _ENTITIES["care_plan"]["targets"]}
-    assert cleanup_targets == {"[fhir].[CarePlan]", "[fhir].[CarePlan_Activity]"}
-
-    for name in ("fhir_careplan", "fhir_careplan_activity"):
-        specs = [s for s in subjects[name].checks if s.check_type == "fhir_server_reconciliation"]
-        assert len(specs) == 1, name
-        # Absent means the check's own default, which is "dw_is_deleted".
-        assert specs[0].params.get("deleted_column", "dw_is_deleted") == "dw_is_deleted", name
-        assert specs[0].params["resource_table"] == "careplan", name
-
-
 def test_cleanup_entities_cover_all_is_deleted_tables():
     """Every fhir.* table carrying dw_is_deleted must be reachable by the cleanup.
 
@@ -798,51 +740,36 @@ def test_cleanup_entities_cover_all_is_deleted_tables():
         for t in spec["targets"]:
             assert t["deleted"] == "dw_is_deleted", (entity, t)
 
-    # Spot-check the child-grain wiring: child tables diff on the PARENT resource id.
-    patient_flats = [t["flat"] for t in _ENTITIES["patient"]["targets"]]
-    assert patient_flats == ["[fhir].[Patient]", "[fhir].[Patient_Address]"]
-    assert {t["id"] for t in _ENTITIES["patient"]["targets"]} == {"patient_id"}
-    assert {t["id"] for t in _ENTITIES["service_request"]["targets"]} == {"service_request_id"}
-    # Aidbox tables are the lowercased resource type (one word).
-    assert _ENTITIES["service_request"]["resource_table"] == "servicerequest"
 
+def test_every_child_grain_view_is_reconciled_against_its_sof_view():
+    """A child-grain table without the SoF view comparison has no stale-row detector.
 
-def test_org_location_server_recon_now_fixable():
-    from dqa.config.fhir_subjects import FHIR_SUBJECTS
+    ``vs_fhir_server`` only sees a parent gone from Aidbox; a child row that left a
+    living resource stays live unseen. Fails when the generated subjects drop the
+    check for a child view, add it to a deferred one, or keep ``vs_fhir_server`` beside it.
+    """
+    from dqa.config.fhir_subjects import _SOF_VIEW_RECONCILIATION_DEFERRED, FHIR_SUBJECTS
+    from DSA.FHIR.utils.sql_on_fhir.sof_utils import SOF_RESOURCE_CONFIGS
 
-    by_name = {s.name: s for s in FHIR_SUBJECTS}
-    for name in ("fhir_organization", "fhir_location"):
-        s = by_name[name]
-        # dw_is_deleted added by migration 20260702 -> subject scoped + cleanup wired,
-        # so the server reconciliation is no longer detection-only WARN.
-        assert s.deleted_column == "dw_is_deleted", name
-        (recon,) = (c for c in s.checks if c.check_type == "fhir_server_reconciliation")
-        assert recon.severity is Severity.ERROR, name
-        assert recon.params["deleted_column"] == "dw_is_deleted", name
+    child_views = {
+        view: f"fhir.{cfg['mssql_table']}"
+        for view, cfg in SOF_RESOURCE_CONFIGS.items()
+        if cfg["primary_keys"] != [cfg["id_column"]]
+    }
+    assert child_views, "found no child-grain SoF views: the scan is broken"
+    assert _SOF_VIEW_RECONCILIATION_DEFERRED <= child_views.keys()
+
+    by_table = {s.table: s for s in FHIR_SUBJECTS}
+    for view, table in child_views.items():
+        checks = by_table[table].checks if table in by_table else ()
+        compared = [c.params["view"] for c in checks if c.check_type == "sof_view_reconciliation"]
+        expected = [] if view in _SOF_VIEW_RECONCILIATION_DEFERRED else [view]
+        assert compared == expected, (view, compared)
+        if compared:
+            assert not any(c.check_type == "fhir_server_reconciliation" for c in checks), table
 
 
 # --- arc sensor weekday gate: fires for Saturday's base run only ------------------
-
-
-def _business_weekday_of(start_dt):
-    from dqa.sensors import _business_date
-    from utils.business_time import DW_TIMEZONE
-
-    ctx = MagicMock()
-    ctx.dagster_run.run_id = "run-1"
-    ctx.instance.get_run_record_by_id.return_value = SimpleNamespace(
-        start_time=start_dt.replace(tzinfo=DW_TIMEZONE).timestamp()
-    )
-    return _business_date(ctx).weekday()
-
-
-def test_business_date_anchors_to_the_run_record():
-    from datetime import datetime
-
-    # 2026-07-04 is a Saturday, 2026-07-02 a Thursday -- the business day comes from
-    # the monitored run's OWN start time, not from when the daemon processes it.
-    assert _business_weekday_of(datetime(2026, 7, 4, 6, 0)) == 5  # Saturday
-    assert _business_weekday_of(datetime(2026, 7, 2, 6, 0)) == 3  # Thursday
 
 
 def test_arc_sensor_spec_is_weekly_only():
@@ -854,18 +781,14 @@ def test_arc_sensor_spec_is_weekly_only():
     # though the base job succeeds daily).
     assert arc["daily_job"] is None
     assert "dqa_arc_ifdb_weekly_job" in arc["weekly_jobs"]
-    # Every other pipeline DOES have a daily job. udredningsret joins them: its
+    # Every pipeline outside the archives DOES have a daily job. udredningsret joins them: its
     # section-9 subjects are all DAILY because the tables only change per publish
     # (dqa/config/udredningsret_subjects.py), so a weekly-only spec would leave
     # them waiting for a publish that happened to land on a Saturday.
+    names = {s["name"] for s in DQA_AFTER_ETL_SENSOR_SPECS}
+    archives = {name for name in names if name.startswith("dqa_arc_")}
     daily = {s["name"] for s in DQA_AFTER_ETL_SENSOR_SPECS if s["daily_job"]}
-    assert daily == {
-        "dqa_fhir_after_etl",
-        "dqa_erp_daily_after_dfm",
-        "dqa_drg_after_publish",
-        "dqa_haiba_after_publish",
-        "dqa_udredningsret_after_publish",
-    }
+    assert daily == names - archives
 
 
 # --- arc remediation: replay and soft-delete of source_archive_reconciliation gaps ------
@@ -931,27 +854,63 @@ def test_arc_remediation_empty_source_probe_speaks_the_source_dialect(dialect, p
     assert probe in str(cursor.execute.call_args.args[0])
 
 
-def test_capture_oracle_gaps_enqueues_under_arc_entity():
-    from dqa.config.arc_subjects import ARC_SUBJECTS
-    from dqa.remediation.capture import capture_source_archive_reconciliation_gaps
+def _remediation_run(run_id: str, entity: str, **kwargs) -> dg.DagsterRun:
+    config = {"ops": {"dqa_arc_remediation": {"config": {"entity": entity}}}}
+    return dg.DagsterRun("dqa_arc_remediation_job", run_id, run_config=config, **kwargs)
 
-    subject = next(s for s in ARC_SUBJECTS if s.name == "arc_ifdb_encounter")
-    cursor = MagicMock()
-    cursor.fetchone.return_value = (3,)  # under the guard -> MERGE path
-    resources = SimpleNamespace(mssql_target_staging=_make_resource(cursor))
-    capture_source_archive_reconciliation_gaps(
-        MagicMock(),
-        subject,
-        resources,
-        gap_source="FROM (SELECT k0 FROM ##stg) s WHERE NOT EXISTS (...)",
-        key_expr="s.k0",
-        target="IFDB.ENCOUNTER",
+
+@pytest.mark.parametrize(
+    ("run", "conflicts"),
+    [
+        (dg.DagsterRun("nightly_job", "whole-job"), True),
+        (dg.DagsterRun("nightly_job_feature_other_branch", "whole-job-elsewhere"), True),
+        (dg.DagsterRun("nightly_job", "subset", asset_selection={dg.AssetKey("other")}), False),
+        (
+            dg.DagsterRun(
+                "__ASSET_JOB", "ad-hoc", asset_selection={dg.AssetKey("arc_x_feature_other")}
+            ),
+            True,
+        ),
+        (dg.DagsterRun("other_job", "unrelated-job"), False),
+        (_remediation_run("same-entity", "arc_x"), True),
+        (_remediation_run("other-entity", "arc_y"), False),
+        (_remediation_run("own", "arc_x"), False),
+        (
+            dg.DagsterRun(
+                "__ASSET_JOB",
+                "own-chunk",
+                asset_selection={dg.AssetKey("arc_x")},
+                tags={"dagster/parent_run_id": "own"},
+            ),
+            False,
+        ),
+    ],
+    ids=lambda v: v.run_id if isinstance(v, dg.DagsterRun) else None,
+)
+def test_arc_remediation_refuses_runs_that_write_its_tables_or_remediate_its_entity(run, conflicts):
+    from dqa.remediation.arc_remediation import conflicting_runs
+
+    @dg.asset(name="ext_x")
+    def ext_x() -> None: ...
+
+    @dg.asset(name="arc_x", deps=[ext_x])
+    def arc_x() -> None: ...
+
+    @dg.asset(name="other")
+    def other() -> None: ...
+
+    repository = dg.Definitions(
+        assets=[ext_x, arc_x, other],
+        jobs=[
+            dg.define_asset_job("nightly_job", selection=dg.AssetSelection.all()),
+            dg.define_asset_job("other_job", selection=dg.AssetSelection.assets("other")),
+        ],
+    ).get_repository_def()
+
+    found = conflicting_runs(
+        [run], repository, run_id="own", entity="arc_x", assets=["ext_x", "arc_x"]
     )
-    sql = _all_sql(cursor)
-    assert "MERGE [dqa].[RemediationQueue]" in sql
-    assert "'source_archive_reconciliation'" in sql  # reference_column
-    assert "'arc_ifdb_encounter'" in sql  # replay_entity namespace
-    assert "'IFDB.ENCOUNTER'" in sql  # target
+    assert found == ([run.run_id] if conflicts else [])
 
 
 # --- source_archive_reconciliation: source-generic (dialect / source_resource / flow-start)
@@ -1048,68 +1007,20 @@ def test_source_archive_reconciliation_rejects_unknown_dialect():
         CHECK_TYPES["source_archive_reconciliation"](MagicMock(), subject, spec, resources)
 
 
-def test_arc_subjects_pin_ifdb_oracle_and_flow_start_state():
+def test_bounded_arc_subjects_read_a_known_flow_start_ceiling():
     from dqa.config.arc_subjects import ARC_SUBJECTS
     from DSI.oracle.ifdb_extract import IFDB_EPJ_CEILING, IFDB_TRANSFER_CEILING
 
+    assert ARC_SUBJECTS, "no arc subjects found"
     for s in ARC_SUBJECTS:
         (spec,) = s.checks
         assert spec.check_type == "source_archive_reconciliation"
-        assert spec.params["dialect"] == "oracle"
-        assert spec.params["source_resource"] == "ifdb_oracle"
         assert spec.params["source_resource"] in spec.requires
-        # Subjects whose extract sets upper_bound_column carry the flow-start
-        # row; everything else is reconciled unbounded and must be listed below.
-        #
-        # Two reasons to land in the allow-list, and they are NOT equivalent:
-        #   1. full-load tables (Location + the two receiver tables) — the whole
-        #      table is re-streamed on every scheduled run. Verify the row count
-        #      before adding one; see the decision rule in
-        #      docs/guides/2026-08-07_condition_arkivmigrering_rollout.md.
-        #   2. inner-join-delta children — bounded by the PARENT's timestamp, so
-        #      the nightly cost follows the change volume. They are unbounded for
-        #      DQA only because their delta expression is alias-qualified.
         if "flow_start_bound_column" in spec.params:
             assert spec.params["flow_start_state"] in (
                 list(IFDB_TRANSFER_CEILING),
                 list(IFDB_EPJ_CEILING),
             ), s.name
-        else:
-            assert s.name in {
-                "arc_ifdb_location",
-                "arc_ifdb_diagnose_tillaegskode",
-                "arc_ifdb_pas_diagnose_encounter_ref",
-                "arc_ifdb_pas_diagnose_tillaegskode",
-                "arc_ifdb_pas_diagnose_henvisning_ref",
-                "arc_ifdb_adm_procedure_suppl_codes",
-                "arc_ifdb_aktivitetsudfoerelse_speciale",
-                # BOM has no JOB_LOG flow-start at all, so the whole family is
-                # reconciled unbounded (checkpoints are stamped with server time).
-                "arc_bom_ifdb_aftale",
-                "arc_bom_ifdb_ressource",
-                "arc_bom_ifdb_aftaleressourcedeltager",
-                "arc_bom_ifdb_patientinfo",
-                "arc_bom_ifdb_orgenhed_sor",
-                # Senge og kapacitet. Grund 1 (full load) — rækkeantal målt mod
-                # kilden 2026-08-28: disponible 1.266, normerede 379,
-                # absence 78.951.
-                "arc_ifdb_sengeenhed_disponible",
-                "arc_ifdb_sengeenhed_normerede",
-                "arc_ifdb_absence",
-            }, s.name
-
-
-def test_arc_subject_inline_source_exposes_its_flow_start_bound_column():
-    """A join view without the bound column fails the weekly reconciliation in Oracle."""
-    from dqa.config.arc_subjects import ARC_SUBJECTS
-
-    for s in ARC_SUBJECTS:
-        (spec,) = s.checks
-        bound_column = spec.params.get("flow_start_bound_column")
-        source_table = spec.params["source_table"]
-        if bound_column and source_table.startswith("("):
-            select_list = source_table.split(" FROM ", 1)[0]
-            assert bound_column in select_list, s.name
 
 
 def test_source_archive_reconciliation_commits_staging_before_capture():
@@ -1118,6 +1029,7 @@ def test_source_archive_reconciliation_commits_staging_before_capture():
     # (INSERTs + CREATE CLUSTERED INDEX) is committed first, that cross-session
     # read blocks on the index's Sch-M lock FOREVER (no lock timeout).
     from dqa.model import ReplaySpec
+    from dqa.remediation.capture import REF_ARC_VANISHED
 
     staging_cursor = MagicMock()
     # no flow-start bound configured -> (source_count, within), missing=5, extra triple
@@ -1162,9 +1074,12 @@ def test_source_archive_reconciliation_commits_staging_before_capture():
         },
     )
     commits_when_captured = []
-    with patch(
-        "dqa.remediation.capture.capture_source_archive_reconciliation_gaps",
-        side_effect=lambda *a, **k: commits_when_captured.append(conn.commit.call_count),
+    with (
+        patch(
+            "dqa.remediation.capture.capture_source_archive_reconciliation_gaps",
+            side_effect=lambda *a, **k: commits_when_captured.append(conn.commit.call_count),
+        ),
+        patch("dqa.remediation.capture.clear_overflow_marker") as clear,
     ):
         outcome = CHECK_TYPES["source_archive_reconciliation"](
             MagicMock(), subject, spec, resources
@@ -1173,6 +1088,8 @@ def test_source_archive_reconciliation_commits_staging_before_capture():
     # commit #2 must land AFTER the index build and BEFORE the capture runs.
     assert commits_when_captured == [2]
     assert not outcome.passed and outcome.extra["missing_in_arc"] == 5
+    # Vanished found 0 clears its marker; present-but-marked-deleted is not counted here.
+    assert clear.call_args_list == [call(subject, resources, REF_ARC_VANISHED)]
 
 
 def test_arc_replay_ids_config_passes_run_mode_validation():

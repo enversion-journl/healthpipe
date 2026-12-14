@@ -113,22 +113,24 @@ def test_display_comes_from_nodes_own_cell_newest_row_wins():
     old = dict(
         FER_LIVE_ROW,
         omkostningsstedhierarkiid=1,
-        tekst2="FER Fonde (gammelt navn)",
-        startsdate="2020-01-01",
+        tekst2="A gammelt navn",
+        enddatetime="2020-01-01",
     )
-    new = dict(FER_LIVE_ROW, omkostningsstedhierarkiid=2, startsdate="2025-01-01")
+    new = dict(FER_LIVE_ROW, omkostningsstedhierarkiid=2, enddatetime="2025-01-01")
     concepts, _, _, _ = build_okosted_hierarchy([old, new])
     display = {c["CODE"]: c["DISPLAY"] for c in concepts}
     assert display["FER.FON_NIVEAU_2"] == "FER Fonde"
+    concepts, _, _, _ = build_okosted_hierarchy([new, old])
+    assert {c["CODE"]: c["DISPLAY"] for c in concepts}["FER.FON_NIVEAU_2"] == "FER Fonde"
     # Empty tekst falls back to the raw nummer.
     bare = dict(FER_LIVE_ROW, omkostningsstedhierarkiid=3, tekst4=None, startsdate="2026-01-01")
     concepts, _, _, _ = build_okosted_hierarchy([bare])
     assert {c["CODE"]: c["DISPLAY"] for c in concepts}["4412_NIVEAU_4"] == "4412"
 
 
-def test_parent_conflict_resolved_by_newest_row_and_counted():
+def test_parent_conflict_resolved_by_sort_order_and_counted():
     under_a = {
-        "omkostningsstedhierarkiid": 10,
+        "omkostningsstedhierarkiid": 11,
         "nummer1": "RSD",
         "jeid1": 1,
         "nummer2": "RSD",
@@ -137,12 +139,12 @@ def test_parent_conflict_resolved_by_newest_row_and_counted():
         "afid3": 30,
         "nummer4": "X",
         "osid4": 40,
-        "startsdate": "2020-01-01",
+        "max_omkostningsstedid": 100,
         "aktiv": 1,
         "slettet": 0,
     }
     under_b = dict(
-        under_a, omkostningsstedhierarkiid=11, nummer3="B", afid3=31, startsdate="2025-01-01"
+        under_a, omkostningsstedhierarkiid=10, nummer3="B", afid3=31, max_omkostningsstedid=200
     )
     _, _, hierarchy, counters = build_okosted_hierarchy([under_a, under_b])
     assert ("X_NIVEAU_4", "B_NIVEAU_3") in _edges(hierarchy)
@@ -255,21 +257,92 @@ def test_stg_entries_carry_raw_nummer_from_property():
     assert entries[0]["nummer"] is None
 
 
-def test_parse_aktiv_reads_sydax_1_0_not_just_the_word_true():
-    from DSA.SQL.staging.stg_Okosted import _parse_aktiv
-
-    assert _parse_aktiv("1") is True
-    assert _parse_aktiv("0") is False
-    assert _parse_aktiv(None) is True
-
-
-def test_nummer_miss_is_visible_in_the_entry_and_countable():
+@pytest.mark.parametrize(
+    ("code", "expected_aktiv", "expected_source"),
+    [
+        ("ACTIVE_PARENT_1", True, "descendants"),
+        ("DELETED_ONLY_PARENT_1", False, "descendants"),
+        ("INACTIVE_ONLY_PARENT_1", False, "descendants"),
+        ("GRANDPARENT_1", True, "descendants"),
+        ("ROOT_1", True, "descendants"),
+        ("OWN_INACTIVE_2", False, "own"),
+        ("NULL_STATUS_LEAF_3", False, "descendants"),
+        ("GONE_2", False, "gone"),
+    ],
+)
+def test_build_stg_entries_derives_aktiv_for_nodes_without_own_status(
+    code, expected_aktiv, expected_source
+):
     from DSA.SQL.staging.stg_Okosted import build_stg_entries
 
-    entries = build_stg_entries(
-        concepts=[("X_NIVEAU_2", "X")],
-        hierarchy_lookup={},
-        properties_lookup={},
-    )
-    assert entries[0]["nummer"] is None
-    assert sum(1 for e in entries if e["nummer"] is None) == 1
+    hierarchy = {
+        "ACTIVE_PARENT_1": "GRANDPARENT_1",
+        "MIDDLE_2": "GRANDPARENT_1",
+        "LEAF_ACTIVE_3": "MIDDLE_2",
+        "OWN_ACTIVE_2": "ACTIVE_PARENT_1",
+        "DELETED_ONLY_PARENT_1": "ROOT_1",
+        "DELETED_LEAF_2": "DELETED_ONLY_PARENT_1",
+        "INACTIVE_ONLY_PARENT_1": "ROOT_1",
+        "INACTIVE_LEAF_2": "INACTIVE_ONLY_PARENT_1",
+        "OWN_INACTIVE_2": "ROOT_1",
+        "ACTIVE_CHILD_OF_INACTIVE_3": "OWN_INACTIVE_2",
+        "NULL_STATUS_LEAF_3": "OWN_ACTIVE_2",
+    }
+    properties = {
+        "ROOT_1": {"nummer": "RT"},
+        "ACTIVE_PARENT_1": {"nummer": "AP"},
+        "GRANDPARENT_1": {"nummer": "GP"},
+        "MIDDLE_2": {"nummer": "MD"},
+        "LEAF_ACTIVE_3": {"aktiv": "1", "slettet": "0"},
+        "OWN_ACTIVE_2": {"aktiv": "1", "slettet": "0"},
+        "DELETED_ONLY_PARENT_1": {"nummer": "DP"},
+        "DELETED_LEAF_2": {"aktiv": "1", "slettet": "1"},
+        "INACTIVE_ONLY_PARENT_1": {"nummer": "IP"},
+        "INACTIVE_LEAF_2": {"aktiv": "0", "slettet": "0"},
+        "OWN_INACTIVE_2": {"aktiv": "0", "slettet": "0"},
+        "ACTIVE_CHILD_OF_INACTIVE_3": {"aktiv": "1", "slettet": "0"},
+        "NULL_STATUS_LEAF_3": {"nummer": "NL", "slettet": "0"},
+    }
+    concepts = [(c, None) for c in [*properties, "GONE_2"]]
+
+    entries = {e["code"]: e for e in build_stg_entries(concepts, hierarchy, properties)}
+
+    assert entries[code]["aktiv"] is expected_aktiv
+    assert entries[code]["aktiv_source"] == expected_source
+
+
+@pytest.mark.parametrize(
+    ("winner", "loser"),
+    [
+        (dict(slettet=0, aktiv=0), dict(slettet=1, aktiv=1, max_omkostningsstedid=9)),
+        (dict(slettet=0, aktiv=1), dict(slettet=0, aktiv=0, max_omkostningsstedid=9)),
+        (dict(enddatetime="9999-12-31"), dict(enddatetime="2020-01-01", max_omkostningsstedid=9)),
+        (dict(max_omkostningsstedid=29879.0), dict(max_omkostningsstedid=28200)),
+        (dict(max_omkostningsstedid=1), dict(max_omkostningsstedid=None)),
+        (dict(), dict(nummer3="C", osid3=7, max_omkostningsstedid=9)),
+    ],
+)
+def test_row_choice_follows_sort_order_not_read_order(winner, loser):
+    base = {"nummer1": "RSD", "jeid1": 1, "nummer2": "N", "osid2": 5, "aktiv": 1, "slettet": 0}
+    win = dict(base, omkostningsstedhierarkiid=1, tekst2="Winner", **winner)
+    lose = dict(base, omkostningsstedhierarkiid=900, tekst2="Loser", **loser)
+    for rows in ([win, lose], [lose, win]):
+        concepts, properties, _, _ = build_okosted_hierarchy(rows)
+        assert {c["CODE"]: c["DISPLAY"] for c in concepts}["N_NIVEAU_2"] == "Winner"
+        status = _props(properties, "N_NIVEAU_2")
+        assert (status["aktiv"], status["slettet"]) == (
+            str(winner.get("aktiv", 1)),
+            str(winner.get("slettet", 0)),
+        )
+
+
+def test_equal_rank_rows_give_same_enhedstype_and_kildesystem_in_both_read_orders():
+    base = {"nummer1": "RSD", "jeid1": 1, "nummer2": "N", "tekst2": "N", "aktiv": 1, "slettet": 0}
+    as_cost_centre = dict(base, osid2=5, kildesystem="A", omkostningsstedhierarkiid=1)
+    as_department = dict(base, afid2=6, kildesystem="B", omkostningsstedhierarkiid=2)
+    results = set()
+    for rows in ([as_cost_centre, as_department], [as_department, as_cost_centre]):
+        _, properties, _, _ = build_okosted_hierarchy(rows)
+        props = _props(properties, "N_NIVEAU_2")
+        results.add((props["enhedstype"], props["kildesystem"]))
+    assert len(results) == 1

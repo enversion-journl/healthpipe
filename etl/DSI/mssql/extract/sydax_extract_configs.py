@@ -109,12 +109,78 @@ _FULL_LOAD = [
     ("Finans", "Hovedkonto", "sydax_hovedkonto_legacy_orphan", "ref_RECID"),  # ~1.5K
     ("Finans", "Gruppering", "sydax_gruppering_legacy_orphan", "RECID"),  # ~3.6K
     ("Finans", "Afdeling", "sydax_afdeling_legacy_orphan", "RECID"),  # ~13K (RdwTs ok, but small)
-    # ~20K, daily churn + no business ts -> full load is the only safe option
-    ("Finans", "OmkostningsstedHierarki", "sydax_omkostningssted_hierarki", None),
     ("Finans", "Budgetmodel", "sydax_budgetmodel", "BudgetmodelId"),  # small, static
     ("Finans", "BudgetpostStatus", "sydax_budgetpoststatus", None),  # tiny status table
     ("Finans", "BudgetbeløbType", "sydax_budgetbeloebtype", None),  # tiny status table
+    ("Finans", "Omkostningssted", "sydax_omkostningssted", "RECID"),  # ~32K, RdwTs ok, but small
+    ("Finans", "Virksomhedsenhed", "sydax_virksomhedsenhed", "RECID"),  # ~75
+    ("Finans", "Ejerforhold", "sydax_ejerforhold", None),  # 4 codes, static
+    # ~1K, hovedkonto -> autoriseret gruppering
+    (
+        "Finans",
+        "FinanskontoGrupperingAutoriseret",
+        "sydax_finanskonto_gruppering_autoriseret",
+        None,
+    ),
 ]
+
+# ~20K, daily churn + no business ts -> full load. The RDW renumbers
+# OmkostningsstedHierarkiId on every reload, so the extract derives blad_noegle:
+# the type and typed id of the path's deepest cell (je/ve/af/os). A deepest cell
+# without a typed id gives a NULL key, and the arc MERGE fails on it.
+_HIERARKI_SELECT = """
+SELECT
+    h.*,
+    blad.[enhedstype] + '_' + CAST(blad.[enhed_id] AS VARCHAR(20)) AS [blad_noegle]
+FROM [Finans].[OmkostningsstedHierarki] AS h
+OUTER APPLY (
+    SELECT TOP (1)
+        CASE
+            WHEN c.[je] IS NOT NULL THEN 'je'
+            WHEN c.[ve] IS NOT NULL THEN 've'
+            WHEN c.[af] IS NOT NULL THEN 'af'
+            WHEN c.[os] IS NOT NULL THEN 'os'
+        END AS [enhedstype],
+        COALESCE(c.[je], c.[ve], c.[af], c.[os]) AS [enhed_id]
+    FROM (VALUES
+        (1, h.[nummer1], h.[jeId1], NULL, NULL, NULL),
+        (2, h.[nummer2], NULL, h.[veId2], h.[afId2], NULL),
+        (3, h.[nummer3], NULL, h.[veId3], h.[afId3], h.[osId3]),
+        (4, h.[nummer4], NULL, h.[veId4], h.[afId4], h.[osId4]),
+        (5, h.[nummer5], NULL, h.[veId5], h.[afId5], h.[osId5]),
+        (6, h.[nummer6], NULL, h.[veId6], h.[afId6], h.[osId6]),
+        (7, h.[nummer7], NULL, h.[veId7], h.[afId7], h.[osId7]),
+        (8, h.[nummer8], NULL, h.[veId8], h.[afId8], h.[osId8]),
+        (9, h.[nummer9], NULL, h.[veId9], h.[afId9], h.[osId9]),
+        (10, h.[nummer10], NULL, h.[veId10], h.[afId10], h.[osId10]),
+        (11, h.[nummer11], NULL, h.[veId11], h.[afId11], h.[osId11]),
+        (12, h.[nummer12], NULL, h.[veId12], h.[afId12], h.[osId12]),
+        (13, h.[nummer13], NULL, h.[veId13], h.[afId13], h.[osId13]),
+        (14, h.[nummer14], NULL, h.[veId14], h.[afId14], h.[osId14]),
+        (15, h.[nummer15], NULL, h.[veId15], h.[afId15], h.[osId15]),
+        (16, h.[nummer16], NULL, h.[veId16], h.[afId16], h.[osId16]),
+        (17, h.[nummer17], NULL, h.[veId17], h.[afId17], h.[osId17]),
+        (18, h.[nummer18], NULL, h.[veId18], h.[afId18], h.[osId18]),
+        (19, h.[nummer19], NULL, h.[veId19], h.[afId19], h.[osId19]),
+        (20, h.[nummer20], NULL, h.[veId20], h.[afId20], h.[osId20])
+    ) AS c([niveau], [nummer], [je], [ve], [af], [os])
+    WHERE NULLIF(LTRIM(RTRIM(c.[nummer])), '') IS NOT NULL
+    ORDER BY c.[niveau] DESC
+) AS blad
+""".strip()
+
+_HIERARKI_CONFIG = DfmExtractConfig(
+    source_schema="Finans",
+    source_table="OmkostningsstedHierarki",
+    target_table="sydax_omkostningssted_hierarki",
+    is_full_load=True,
+    checkpoint_from=None,
+    select_from_expr=_HIERARKI_SELECT,
+    description=(
+        "SydAX Finans.OmkostningsstedHierarki full load for arc.sydax_omkostningssted_hierarki, "
+        "with the derived arc key blad_noegle."
+    ),
+)
 
 _FULL_LOAD_CONFIGS = [
     DfmExtractConfig(
@@ -127,7 +193,7 @@ _FULL_LOAD_CONFIGS = [
         description=f"SydAX {schema}.{table} full load for arc.{arc} (small/static reference).",
     )
     for schema, table, arc, key in _FULL_LOAD
-]
+] + [_HIERARKI_CONFIG]
 
 # ---------------------------------------------------------------------------
 # Buckets B & C — delta + flow_start
@@ -152,6 +218,22 @@ _DELTA = [
         None,
     ),  # ~2.5M
     ("Finans", "Finanskonto", "sydax_finanskonto", "[RdwTs]", None),  # ~2.5M
+    # ~2.6M
+    (
+        "Finans",
+        "FinanskontoHovedkonto",
+        "sydax_finanskonto_hovedkonto",
+        "[RdwTs]",
+        "FinanskontoId",
+    ),
+    # ~4M; the rows without FinanskontoId belong to Prisme accounts
+    (
+        "Finans",
+        "FinanskontoEjerforhold",
+        "sydax_finanskonto_ejerforhold",
+        "[RdwTs]",
+        "FinanskontoId",
+    ),
     # ~22M
     ("Finans", "Finanskladdelinje", "sydax_finanskladdelinje", "[RdwTs]", "ref_LedgertransId"),
     # RdwTs trustworthy (diagnostic confirmed) -> delta on RdwTs (catches inserts + edits).
@@ -192,10 +274,12 @@ _DELTA_CONFIGS = [
 ]
 
 # ---------------------------------------------------------------------------
-# Bridge (Bucket C) — JOIN to Finanspostering to expose ref_LedgertransId.
-# Delta on the joined post.[Oprettelsestidspunkt]; the bridge has no own
-# business timestamp, and arc stores no Oprettelsestidspunkt, so the checkpoint
-# is owned entirely by flow_start.
+# Bridge (Bucket C) — JOINs Finanspostering and Kreditortransaktion in the same
+# snapshot to expose the AX keys ref_LedgertransId and ref_VendTransId: the RDW
+# renumbers KreditortransaktionId on every reload, so only this join can
+# translate it. Delta on the joined post.[Oprettelsestidspunkt]; the bridge has
+# no own business timestamp, and arc stores no Oprettelsestidspunkt, so the
+# checkpoint is owned entirely by flow_start.
 # ---------------------------------------------------------------------------
 _BRIDGE_SELECT = """
 SELECT
@@ -209,12 +293,17 @@ SELECT
     bridge.[Kildesystem],
     bridge.[CreatedOn],
     bridge.[Modified],
-    post.[ref_LedgertransId]
+    post.[ref_LedgertransId],
+    trans.[ref_VendTransId]
 FROM [Finans].[FinansposteringKreditortransRelation] AS bridge
 INNER JOIN [Finans].[Finanspostering] AS post
     ON post.[Kildesystem] = bridge.[Kildesystem]
    AND post.[FinansposteringId] = bridge.[FinansposteringId]
+INNER JOIN [Kreditor].[Kreditortransaktion] AS trans
+    ON trans.[Kildesystem] = bridge.[Kildesystem]
+   AND trans.[KreditortransaktionId] = bridge.[KreditortransaktionId]
 WHERE post.[ref_LedgertransId] IS NOT NULL
+  AND trans.[ref_VendTransId] IS NOT NULL
 """.strip()
 
 _BRIDGE_CONFIG = DfmExtractConfig(
@@ -229,7 +318,8 @@ _BRIDGE_CONFIG = DfmExtractConfig(
     description=(
         "SydAX bridge (FinansposteringKreditortransRelation) delta extract for "
         "arc.sydax_finanspostering_kreditortrans_relation. JOINs Finanspostering "
-        "to expose ref_LedgertransId and delta on post.[Oprettelsestidspunkt]."
+        "and Kreditortransaktion to expose ref_LedgertransId and ref_VendTransId, "
+        "and delta on post.[Oprettelsestidspunkt]."
     ),
 )
 

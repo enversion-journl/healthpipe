@@ -136,8 +136,8 @@ def build_unresolved_borger_scope_sql() -> str:
     An unknown CPR is repaired outside arc (a stub Patient in Aidbox, minted by
     the nightly Borger chain), so the arc row's dw_timestamp_update never moves
     and the timestamp delta alone would leave the -1 permanent. This scope is
-    the recovery mechanism — it is why drg_publish_sensor needs no gate and no
-    state.
+    the recovery mechanism — it is why drg_publish_sensor is not gated on a
+    delivery and reads no warehouse table.
 
     Bounded to UOPLOEST_LOOKBACK_DAGE days on the FACT's dw_timestamp_update:
     the fct MERGE only writes on real change, so an unresolvable contact's

@@ -34,6 +34,7 @@ from DSA.FHIR.Patient.patient_contributions import (
     register_identity_contribution,
     stub_contribution,
     with_additional_epj_ids,
+    without_deletion,
 )
 from DSA.FHIR.Patient.patient_cpr_contribution import (
     RegisterPerson,
@@ -52,9 +53,11 @@ from DSA.FHIR.Patient.patient_identity import (
 )
 from DSA.FHIR.Patient.patient_ownership import ALL_SOURCES, SOURCE_CPR, SOURCE_IFDB
 from DSA.FHIR.Patient.patient_protected_municipality import store_protected_periods
+from DSA.FHIR.Patient.patient_spouse import write_spouses
 from DSA.FHIR.utils.field_ownership import Contribution
 from DSA.FHIR.utils.ifdb.fhir_posting import prepare_resources_for_upsert
 from fhir.resources.R4B.patient import Patient
+from utils.fhir.cpr_status import number_in_use
 from utils.fhir.identifier_systems import SYSTEM_CPR, SYSTEM_IFDB_PATIENT_ID, SYSTEM_SOURCE_TAG
 
 # Person scope for the register's write path: known persons are the default.
@@ -205,7 +208,15 @@ def build_person(
         if epj is not None:
             extra = person.epj_ids[1:]
             deleted = [row_patient_id(r) for r in person.rows[1:] if row_is_deleted(r)]
-            contributions.append(with_additional_epj_ids(epj, extra, deleted))
+            epj = with_additional_epj_ids(epj, extra, deleted)
+            # EPJ deleting its record does not delete a person whose number the register uses.
+            if (
+                register is not None
+                and person.current_cpr
+                and number_in_use(register.person.get("status"))
+            ):
+                epj = without_deletion(epj)
+            contributions.append(epj)
 
     if not contributions and bom_rows:
         bom = contribution_from_bom_patientinfo(bom_rows)
@@ -234,7 +245,9 @@ def build_person(
     resource = build_with_periods(contributions, kept_sources)
     if not person.fhir_id:
         return resource
-    return BuiltPatient(_set_id(resource.patient, person.fhir_id), resource.protected_periods)
+    return BuiltPatient(
+        _set_id(resource.patient, person.fhir_id), resource.protected_periods, resource.spouse_cpr
+    )
 
 
 class PatientWriteResult(list[Patient]):
@@ -264,11 +277,16 @@ def write_patients(
     create_only: Iterable[bool] | None = None,
     mssql: MSSQLResource | None = None,
     protected_periods: Sequence[tuple[MunicipalityPeriod, ...] | None] | None = None,
+    spouses: Sequence[str | None] | None = None,
+    retire_missing_spouses: bool = True,
 ) -> PatientWriteResult:
     """The single write function: atomic match and write in PostgreSQL; fails on failed writes.
 
     With ``protected_periods`` (one per resource) the written persons' rows in
-    ref.BeskyttetPatientKommune are replaced on ``mssql`` after the write.
+    ref.BeskyttetPatientKommune are replaced on ``mssql`` after the write. With ``spouses``
+    (one per resource, None for no spouse) the written persons' RelatedPerson is written or,
+    unless ``retire_missing_spouses`` is false, retired; it needs ``protected_periods``, whose
+    write reports the ids written.
     """
     if not patients:
         return PatientWriteResult([], written=0)
@@ -288,6 +306,14 @@ def write_patients(
             raise ValueError("protected_periods must have one entry per resource")
         if mssql is None:
             raise ValueError("protected_periods needs mssql")
+    if spouses is None:
+        spouse_numbers: list[str | None] = [None] * len(patients)
+    else:
+        spouse_numbers = list(spouses)
+        if len(spouse_numbers) != len(patients):
+            raise ValueError("spouses must have one entry per resource")
+        if protected_periods is None:
+            raise ValueError("spouses needs protected_periods")
     had_id = [p.id is not None for p in patients]
     patients = prepare_resources_for_upsert(
         resources=patients,
@@ -297,11 +323,13 @@ def write_patients(
         logger=context.log,
     )
     pending = [
-        (p, only_new, person_periods)
-        for p, only_new, known, person_periods in zip(patients, flags, had_id, periods, strict=True)
+        (p, only_new, person_periods, spouse)
+        for p, only_new, known, person_periods, spouse in zip(
+            patients, flags, had_id, periods, spouse_numbers, strict=True
+        )
         if not (only_new and not known and p.id is not None)
     ]
-    to_write = [p for p, _, _ in pending]
+    to_write = [p for p, _, _, _ in pending]
     skipped = len(patients) - len(to_write)
     if skipped:
         context.log.info("Patient: %d stub(s) skipped — the person already exists", skipped)
@@ -312,7 +340,7 @@ def write_patients(
         resources=to_write,
         resource_type="Patient",
         identity_safe=True,
-        create_only=[only_new for _, only_new, _ in pending],
+        create_only=[only_new for _, only_new, _, _ in pending],
     )
     successes, failures, failed_ids = upserted
     withheld = int(getattr(upserted, "withheld", 0) or 0)
@@ -336,11 +364,18 @@ def write_patients(
             cast(MSSQLResource, mssql),
             [
                 (cast(str, p.id), person_periods)
-                for p, _, person_periods in pending
+                for p, _, person_periods, _ in pending
                 if p.id in written_ids
             ],
         )
         context.log.info("Patient: %d row(s) changed in ref.BeskyttetPatientKommune", changed)
+        if spouses is not None:
+            write_spouses(
+                context,
+                fhir_database,
+                [(cast(str, p.id), spouse) for p, _, _, spouse in pending if p.id in written_ids],
+                retire_missing=retire_missing_spouses,
+            )
     ufortolkede = ufortolkede_vaerdier()
     if ufortolkede:
         context.log.warning(
@@ -496,6 +531,9 @@ def ensure_patients(
             create_only=create_only,
             mssql=mssql,
             protected_periods=[b.protected_periods for _, b in to_write],
+            # A stub or a person built without the register says nothing about the spouse.
+            spouses=[b.spouse_cpr for _, b in to_write],
+            retire_missing_spouses=False,
         )
         result.written = written.written
         result.existing += written.existing
@@ -552,6 +590,7 @@ def write_rows(
             )
             if one is not None:
                 built.append(one)
+        register_available = register.available
     if registered:
         context.log.info(
             "Patient: the register contributed to %d of %d persons", len(registered), len(built)
@@ -563,6 +602,8 @@ def write_rows(
         source_name=source_name,
         mssql=mssql,
         protected_periods=[b.protected_periods for b in built],
+        # Without the register nothing is known about spouses; theirs stay as they are.
+        spouses=[b.spouse_cpr for b in built] if register_available else None,
     )
 
 
@@ -634,6 +675,7 @@ def write_register_persons(
             create_only=create_only,
             mssql=mssql,
             protected_periods=[b.protected_periods for b in to_write],
+            spouses=[b.spouse_cpr for b in to_write],
         )
         result.written = written.written
         result.existing = written.existing

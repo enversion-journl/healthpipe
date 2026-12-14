@@ -40,9 +40,9 @@ from DSA.FHIR.utils.ifdb.fhir_posting import post_resources_direct, prepare_reso
 from DSA.FHIR.utils.ifdb.patient_cpr_fallback import build_patient_cpr_fallback
 from DSA.FHIR.utils.ifdb.posting_config import TAG_CHUNK_SIZE, TAG_MAX_WORKERS
 from DSA.FHIR.utils.ifdb.transforms import (
+    ifdb_datetime_to_fhir,
     is_true_flag,
     normalize_oracle_id,
-    parse_clob_datetime_safe,
 )
 from DSA.FHIR.utils.reference_resolver import ReferenceFieldConfig, ResolveValuesFn
 from DSI.oracle.ifdb_extract import REHABILITATION_PLAN_RECEIVER_COLUMNS
@@ -271,7 +271,7 @@ def _transform_rehabilitation_plans_to_fhir(
                 identifier=Identifier(system=SYSTEM_SOR, value=str(sender_sorkode).strip())
             )
 
-        authored_on = parse_clob_datetime_safe(row.get("MODIFICATION_TIME"))
+        authored_on = ifdb_datetime_to_fhir(row.get("MODIFICATION_TIME"))
 
         extensions: list[Extension] = _build_source_extensions(row)
         receivers_ext = _build_receivers_extension(receivers_by_plan.get(str(object_id), []))

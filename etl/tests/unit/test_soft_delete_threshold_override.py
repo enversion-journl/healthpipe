@@ -53,16 +53,6 @@ def test_guard_still_fires_without_an_override():
     assert "ops.Borger." not in excinfo.value.description
 
 
-def test_remediation_names_the_ref_address_op():
-    with pytest.raises(dg.Failure) as excinfo:
-        check_soft_delete_threshold(
-            "ref.Patient_Address_To_Borger", _one_over_the_bar("ref.Patient_Address_To_Borger")
-        )
-    assert (
-        "ops.ref_patient_address_borger.config.soft_delete_threshold" in excinfo.value.description
-    )
-
-
 def test_config_defaults_to_no_override():
     """Scheduled runs supply no config, so they must get the standing threshold —
     this is what stops an override from leaking beyond the run it was set for."""

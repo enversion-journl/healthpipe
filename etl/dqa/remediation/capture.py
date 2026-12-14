@@ -27,7 +27,8 @@ Three producers feed the queue, all for subjects that declare a ``ReplaySpec``:
   ``dqa_arc_remediation`` (replay and soft-delete), NOT the FHIR replay -- the queue
   rows are namespaced by ``replay_entity`` (``arc_<source>_*``), so they never leak
   into the ``dqa.v_replay_<entity>`` feeder views. A composite merge key is queued
-  as its parts joined by ``ARC_KEY_SEPARATOR``.
+  as its parts joined by ``ARC_KEY_SEPARATOR``. A kind the check finds 0 of has its
+  overflow marker cleared (``clear_overflow_marker``).
 
 Set-based throughout (``INSERT ... SELECT`` via ``MERGE``) -- the keys never enter
 Python, so it scales. Best-effort (never fails the check). A guard
@@ -100,6 +101,24 @@ def _max_keys() -> int:
         return _DEFAULT_MAX_KEYS
 
 
+def _overflow_marker_delete(lit_subj: str, lit_ref: str) -> str:
+    return (
+        f"DELETE FROM [dqa].[RemediationQueue] "
+        f"WHERE [subject] = {lit_subj} AND [reference_column] = {lit_ref} "
+        f"AND [business_key] IS NULL"
+    )
+
+
+def clear_overflow_marker(subject: DqaSubject, resources, reference_column: str) -> None:
+    """Delete the subject's overflow marker for ``reference_column``; call when that gap is 0."""
+    with get_conn(resources, subject.resource_key) as conn:
+        cur = conn.cursor()
+        cur.execute(
+            _overflow_marker_delete(sql_literal(subject.name), sql_literal(reference_column))
+        )
+        conn.commit()
+
+
 def _enqueue(
     context,
     subject: DqaSubject,
@@ -138,11 +157,7 @@ def _enqueue(
     # index treats NULLs as equal. Cleared in BOTH paths: before re-inserting on a
     # new overflow, and on a successful under-guard MERGE, so a drained backlog
     # doesn't leave a stale marker lingering in queue queries.
-    marker_delete = (
-        f"DELETE FROM [dqa].[RemediationQueue] "
-        f"WHERE [subject] = {lit_subj} AND [reference_column] = {lit_ref} "
-        f"AND [business_key] IS NULL"
-    )
+    marker_delete = _overflow_marker_delete(lit_subj, lit_ref)
 
     with get_conn(resources, subject.resource_key) as conn:
         cur = conn.cursor()

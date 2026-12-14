@@ -11,15 +11,8 @@ from unittest.mock import MagicMock
 
 import dagster as dg
 import pytest
-from utils.fhir.index_config import IDENTIFIER_ALIAS_GIN_RESOURCES, alias_gin_index_name
 
 pytestmark = pytest.mark.unit
-
-
-def test_patient_has_an_alias_index_and_the_name_does_not_hit_phase_0():
-    assert "Patient" in IDENTIFIER_ALIAS_GIN_RESOURCES
-    navn = alias_gin_index_name("patient")
-    assert navn == "idx_patient_identifier_alias" and not navn.endswith("_opt") and len(navn) <= 63
 
 
 def test_the_index_asset_creates_the_gin_index_concurrently_and_analyzes_the_table(monkeypatch):

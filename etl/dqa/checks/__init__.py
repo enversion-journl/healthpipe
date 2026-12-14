@@ -25,6 +25,7 @@ from dqa.checks import (  # noqa: F401  (imported for registration side effects)
     referential_integrity,
     row_parity,
     sentinel_rate,
+    sof_view_reconciliation,
     source_archive_reconciliation,
     uniqueness,
 )
@@ -41,6 +42,7 @@ __all__ = [
     "chain",
     "patient_arc_integrity",
     "fhir_server_reconciliation",
+    "sof_view_reconciliation",
     "dso_reconciliation",
     "dw_keys",
 ]

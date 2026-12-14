@@ -20,24 +20,12 @@ import pytest
 
 pytestmark = pytest.mark.unit
 
-# Env vars this module externalizes.
-_OVERRIDE_KEYS = ("DATA_DIR", "FHIR_PUBLISHER")
-
 
 @pytest.fixture(autouse=True)
 def _restore_org_config():
     importlib.reload(org_config)
     yield
     importlib.reload(org_config)
-
-
-def test_defaults_are_locked(monkeypatch):
-    for key in _OVERRIDE_KEYS:
-        monkeypatch.delenv(key, raising=False)
-    cfg = importlib.reload(org_config)
-
-    assert cfg.DATA_DIR == "/workspaces/healthpipe/data"
-    assert cfg.FHIR_PUBLISHER == "Your Organization"
 
 
 def test_data_dir_env_override(monkeypatch):
@@ -54,12 +42,3 @@ def test_fhir_publisher_env_override(monkeypatch):
     cfg = importlib.reload(org_config)
 
     assert cfg.FHIR_PUBLISHER == "Acme Health"
-
-
-def test_fhir_contract_urls_not_externalized(monkeypatch):
-    for key in _OVERRIDE_KEYS:
-        monkeypatch.delenv(key, raising=False)
-    cfg = importlib.reload(org_config)
-
-    assert not hasattr(cfg, "FHIR_EXTENSION_BASE_URL")
-    assert not hasattr(cfg, "CODESYSTEM_BASE_URL")

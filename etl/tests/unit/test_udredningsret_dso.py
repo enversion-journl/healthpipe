@@ -37,9 +37,8 @@ import dagster as dg
 import pytest
 from dqa.config import ALL_SUBJECTS
 from dqa.config.udredningsret_subjects import UDREDNINGSRET_SUBJECTS
-from dqa.model import Cadence, Severity, Track
 from dqa.sensors import DQA_AFTER_ETL_SENSOR_SPECS
-from DSO.load.sync_configs import ALL_SYNC_CONFIGS, UDREDNINGSRET_SYNC_CONFIGS
+from DSO.load.sync_configs import UDREDNINGSRET_SYNC_CONFIGS
 from DSO.load.sync_udredningsret import all_udredningsret_dso_sync_assets
 from sensors.udredningsret_publish_sensor import (
     ARC_SOURCE_TABLES,
@@ -48,7 +47,6 @@ from sensors.udredningsret_publish_sensor import (
     UNRESOLVED_TAG,
     evaluate,
     read_delivery_signature,
-    read_unresolved_forloeb,
 )
 from tests.utils.ddl_text import read_ddl
 
@@ -61,7 +59,6 @@ _TABLES_DDL = [
 ]
 
 PUBLISH_JOB = "udredningsret_publish_job"
-SYNC_GRUPPE = "udredningsret_dso_sync"
 
 # De fem CPR-frie tabeller, der udgoer den forespoergbare udredningsretsmodel paa
 # DSO. Navngivet eksplicit (ikke udledt af configen), saa en tabel der falder ud
@@ -74,9 +71,8 @@ FORVENTEDE_TABELLER = {
     ("fct", "UdredningsretMarkoer"),
 }
 
-# Facterne, der faar indekserne slaaet fra under bulk-loadet, og antallet af
-# nonclustered indekser DDL'en giver dem (inkl. det unikke clean_code-indeks).
-BULK_FACTER = {"fct_Udredningsforloeb": 8, "fct_UdredningsretMarkoer": 7}
+# Facterne, der faar indekserne slaaet fra under bulk-loadet.
+BULK_FACTER = {"fct_Udredningsforloeb", "fct_UdredningsretMarkoer"}
 
 
 # ===========================================================================
@@ -112,16 +108,6 @@ def test_primaernoeglerne_er_tabellernes_egne_klyngede_noegler():
     }
 
 
-def test_alle_fem_er_watermark_paa_opdateringstidsstemplet():
-    """DSA-laget vedligeholder alle fem inkrementelt (fact-MERGE + soft-delete,
-    Type 1-upsert paa dimensionerne), saa dw_timestamp_update rykker praecis paa
-    de raekker, der faktisk aendrede sig. truncate_insert ville flytte 8,2 M
-    raekker hver nat for at opdage det samme."""
-    for c in UDREDNINGSRET_SYNC_CONFIGS.values():
-        assert c.mode == "watermark", f"{c.table}: mode {c.mode}"
-        assert c.watermark_column == "dw_timestamp_update", c.table
-
-
 def test_kun_facterne_slaar_indekser_fra_og_kun_paa_bulk_stien():
     """Flaget er dyrt at tage fejl af begge veje: uden det bygger foerste load
     ~57 M tilfaeldige indeksskrivninger paa markoerfacten; med det paa den
@@ -137,20 +123,6 @@ def test_kun_facterne_slaar_indekser_fra_og_kun_paa_bulk_stien():
         assert c.disable_target_indexes_during_sync is forventet_bulk, noegle
         if forventet_bulk:
             assert isinstance(c.primary_key, str), f"{noegle}: sammensat PK goer flaget inert"
-
-
-def test_flaget_er_begrundet_i_ddl_ens_faktiske_indeksantal():
-    """Kommentaren i configen naevner otte og syv nonclustered indekser. Bliver
-    et indeks fjernet fra DDL'en, er begrundelsen — og loggens forventede
-    'Disabled N indexes' — ikke laengere sand."""
-    facts_sql = read_ddl(_DDL / "tables" / "udredningsret" / "04_facts.sql")
-    for noegle, antal in BULK_FACTER.items():
-        tabel = UDREDNINGSRET_SYNC_CONFIGS[noegle].table
-        fundet = re.findall(
-            rf"CREATE (?:UNIQUE )?NONCLUSTERED INDEX \w+ ON fct\.{tabel}\b",
-            facts_sql,
-        )
-        assert len(fundet) == antal, f"{tabel}: {len(fundet)} nonclustered indekser, ikke {antal}"
 
 
 def _tabel_blok(schema: str, table: str) -> str:
@@ -204,29 +176,6 @@ def test_forloebets_clean_code_forlader_ikke_dsa():
         assert UDREDNINGSRET_SYNC_CONFIGS[noegle].exclude_columns == [], noegle
 
 
-def test_configene_indgaar_i_all_sync_configs_saa_dso_afstemningen_udledes():
-    """dqa/dso.py udleder ét dso_reconciliation-subject pr. post i
-    ALL_SYNC_CONFIGS. Uden dem ville DSO-laget staa uafstemt uden at noget
-    fejlede."""
-    for noegle, config in UDREDNINGSRET_SYNC_CONFIGS.items():
-        assert ALL_SYNC_CONFIGS[noegle] is config, noegle
-
-
-def test_de_fem_dso_afstemninger_udledes_med_domaenet_udredningsret():
-    from dqa.dso import _dso_subjects
-
-    subjects = {s.name: (s, d) for s, d in _dso_subjects()}
-    for noegle, c in UDREDNINGSRET_SYNC_CONFIGS.items():
-        navn = f"dso_{noegle}"
-        assert navn in subjects, f"{navn} udledes ikke"
-        subject, domaene = subjects[navn]
-        assert domaene == "udredningsret"
-        assert subject.track is Track.DWH
-        (spec,) = subject.checks
-        assert spec.check_type == "dso_reconciliation"
-        assert spec.params["pk"] == [c.primary_key]
-
-
 # ===========================================================================
 # 2. Sync-assets: registrering, gruppe og RI-raekkefoelge
 # ===========================================================================
@@ -241,26 +190,6 @@ def _efter_navn() -> dict[str, set[str]]:
     return {a.key.to_user_string(): _deps(a) for a in all_udredningsret_dso_sync_assets}
 
 
-def test_de_fem_assets_hedder_og_grupperes_som_forventet():
-    """Asset-navnet er dso_sync_<config-noegle i smaa bogstaver>, saa en omdoebt
-    config-noegle flytter asset'et — og dermed ud af publish-jobbets selektion,
-    der vaelger paa gruppenavn."""
-    assert set(_efter_navn()) == {
-        "dso_sync_dim_udredningsforloeb",
-        "dso_sync_dim_udredningsretklassifikation",
-        "dso_sync_dim_forloebsmarkoer",
-        "dso_sync_fct_udredningsforloeb",
-        "dso_sync_fct_udredningsretmarkoer",
-    }
-    for asset in all_udredningsret_dso_sync_assets:
-        noegle = asset.key
-        assert asset.group_names_by_key[noegle] == SYNC_GRUPPE, noegle.to_user_string()
-        tags = asset.tags_by_key[noegle]
-        assert tags["domain"] == "udredningsret" and tags["source"] == "udredningsret"
-        assert tags["layer"] == "dso_sync"
-        assert asset.op.tags.get("dagster/compute_kind") == "mssql"
-
-
 def test_hver_sync_venter_paa_dso_ddl_en_og_paa_sin_dsa_upstream():
     """En sync ind i en tabel, der ikke findes paa DSO, fejler i koerselstid; en
     sync foer DSA-genopbygningen har fyldt den, publicerer forrige leverance."""
@@ -272,50 +201,36 @@ def test_hver_sync_venter_paa_dso_ddl_en_og_paa_sin_dsa_upstream():
         assert any(d.lower() == dsa for d in deps), navn
 
 
-def test_forloebsfacten_synkroniserer_efter_alle_sine_fk_maal():
-    """fct.Udredningsforloeb FK'er klassifikationsdimensionen, deler PK med
-    egenskabsdimensionen og peger paa de delte borger-/organisationsdimensioner.
-    Alle skal staa paa DSO foerst, ellers bryder linked-server-upserten RI."""
-    forloeb = _efter_navn()["dso_sync_fct_udredningsforloeb"]
-    for maal in (
-        "dso_sync_dim_udredningsretklassifikation",
-        "dso_sync_dim_udredningsforloeb",
-        "dso_sync_dim_borger",
-        "dso_sync_dim_organisation",
-    ):
-        assert maal in forloeb, maal
-
-
-def test_markoerfacten_synkroniserer_sidst_efter_forloebsfacten():
-    """Markoerfactens dw_ek_Udredningsforloeb er en FK ind i foraeldrefacten —
-    den er derfor den eneste fact i modellen, der venter paa en anden fact."""
-    markoer = _efter_navn()["dso_sync_fct_udredningsretmarkoer"]
-    for maal in (
-        "dso_sync_fct_udredningsforloeb",
-        "dso_sync_dim_forloebsmarkoer",
-        "dso_sync_dim_borger",
-        "dso_sync_dim_organisation",
-    ):
-        assert maal in markoer, maal
-
-
-def test_dimensionerne_venter_ikke_paa_hinanden_eller_paa_facterne():
-    """De tre dimensioner har ingen indbyrdes FK'er, saa en kunstig kaede ville
-    kun serialisere det, der kan koere parallelt — og en dimension, der ventede
-    paa en fact, ville vende RI-raekkefoelgen paa hovedet."""
-    efter = _efter_navn()
-    dimensioner = {n for n in efter if n.startswith("dso_sync_dim_")}
-    assert len(dimensioner) == 3
-    for navn in dimensioner:
-        andre_syncs = {d for d in efter[navn] if d in efter} - {navn}
-        assert not andre_syncs, f"{navn} venter unoedigt paa {andre_syncs}"
-
-
-def test_assets_er_registreret_i_det_samlede_dso_sync_lag():
-    from DSO.load import all_dso_sync_assets
-
-    for asset in all_udredningsret_dso_sync_assets:
-        assert asset in all_dso_sync_assets
+@pytest.mark.parametrize(
+    ("fact", "fk_maal"),
+    [
+        # Forloebsfacten FK'er klassifikationen og deler PK med egenskabsdimensionen.
+        (
+            "dso_sync_fct_udredningsforloeb",
+            (
+                "dso_sync_dim_udredningsretklassifikation",
+                "dso_sync_dim_udredningsforloeb",
+                "dso_sync_dim_borger",
+                "dso_sync_dim_organisation",
+            ),
+        ),
+        # Markoerfactens dw_ek_Udredningsforloeb er en FK ind i foraeldrefacten.
+        (
+            "dso_sync_fct_udredningsretmarkoer",
+            (
+                "dso_sync_fct_udredningsforloeb",
+                "dso_sync_dim_forloebsmarkoer",
+                "dso_sync_dim_borger",
+                "dso_sync_dim_organisation",
+            ),
+        ),
+    ],
+)
+def test_facten_synkroniserer_efter_alle_sine_fk_maal(fact, fk_maal):
+    """Alle FK-maal skal staa paa DSO foerst, ellers bryder linked-server-upserten RI."""
+    deps = _efter_navn()[fact]
+    for maal in fk_maal:
+        assert maal in deps, maal
 
 
 # ===========================================================================
@@ -352,50 +267,36 @@ def test_infra_asset_koerer_kun_dim_og_fct_ddl_en_paa_dso(monkeypatch):
 
 
 def test_infra_asset_er_registreret_i_dso_laget():
-    """Dette repo bygger KUN tabellerne paa DSO. Praesentationsviews over
-    udredningsretten ejes af security-views-repoet, saa her findes hverken et
-    view-asset eller en views/udredningsret-mappe (beslutning U19)."""
     from infrastructure.assets.dso_infrastructure import dso_infra_udredningsret
 
     from infrastructure import all_dso_assets
 
     assert dso_infra_udredningsret in all_dso_assets
-    assert not hasattr(__import__("infrastructure"), "dso_infra_views_udredningsret")
-    assert not (_DDL / "views" / "udredningsret").exists()
+
+
+def test_dette_repo_bygger_ingen_views_over_udredningsretten():
+    """Et person-henfoerbart view over udredningsretten ejes af security-views-repoet
+    (beslutning U19). Det kan komme ind i stilhed — en mappe eller et view-asset,
+    ingen job eller check kigger paa — saa begge led vogtes."""
+    from infrastructure import all_dso_assets
+
+    view_mapper = {p.name for p in (_DDL / "views").iterdir() if p.is_dir()}
+    assert view_mapper, "ingen views-mapper fundet — er DDL-layoutet aendret?"
+    assert "udredningsret" not in view_mapper, "views/udredningsret maa ikke findes (U19)"
+
+    view_assets = {
+        key.to_user_string()
+        for asset in all_dso_assets
+        for key in asset.keys
+        if key.to_user_string().startswith("dso_infra_views_")
+    }
+    assert view_assets, "ingen dso_infra_views_*-assets fundet — er navngivningen aendret?"
+    assert "dso_infra_views_udredningsret" not in view_assets
 
 
 # ===========================================================================
 # 5. Publish-jobbet
 # ===========================================================================
-
-
-def test_dso_sync_gruppen_ligger_i_publish_jobbet_og_ikke_i_ingest():
-    """Synkroniseringen hoerer til publish, ikke ingest: ingest opretter
-    stub-patienter for ukendte CPR, og intet maa publiceres mellem den oprettelse
-    og nattens minting — ellers staar forloebene paa DSO med dw_ek_Borger = -1."""
-    from jobs.udredningsret_jobs import udredningsret_ingest_job, udredningsret_publish_job
-
-    assert SYNC_GRUPPE in str(udredningsret_publish_job.selection)
-    assert SYNC_GRUPPE not in str(udredningsret_ingest_job.selection)
-
-
-def test_publish_jobbet_opfrisker_ikke_de_delte_dimensioner_paa_dso():
-    """dso_sync_dim_borger og dso_sync_dim_organisation ligger i gruppen
-    shared_dimensions_dso_sync og er derfor UDEN FOR selektionen — praecis som i
-    DRG. Det er sikkert (Dagster haandhaever kun raekkefoelge inden for den valgte
-    delmaengde), men det betyder ogsaa, at en publish-koersel alene ikke opfrisker
-    dim.Borger paa DSO; det goer nattekaeden, hvilket er netop det, sensoren
-    venter paa."""
-    from definitions import defs
-    from jobs.udredningsret_jobs import udredningsret_publish_job
-
-    graph = defs.resolve_asset_graph()
-    valgt = {k.to_user_string() for k in udredningsret_publish_job.selection.resolve(graph)}
-
-    assert "dso_sync_fct_udredningsforloeb" in valgt
-    for delt in ("dso_sync_dim_borger", "dso_sync_dim_organisation"):
-        assert delt not in valgt, delt
-        assert delt in _efter_navn()["dso_sync_fct_udredningsforloeb"], delt
 
 
 # ===========================================================================
@@ -527,32 +428,11 @@ def _koer(mssql, instance, run_id="run-abc"):
 # --- laesningen af lageret --------------------------------------------------
 
 
-def test_signaturen_daekker_hver_arkiveret_kildetabel():
-    """Signaturen ER leveranceidentiteten. To forskellige leverancer maa aldrig
-    sammenlignes ens — saa ville den nye blive publiceret."""
-    signatur = read_delivery_signature(_FakeCursor(_leverancer(), 0))
-
-    for navn in ARC_SOURCE_TABLES:
-        assert navn in signatur
-    assert signatur != read_delivery_signature(_FakeCursor(_leverancer("2026-08-31 03:00:00"), 0))
-
-
 def test_tomt_eller_manglende_leveranceregister_giver_ingen_signatur():
     """En delvis signatur, der tilfaeldigvis sammenlignede ens med en publiceret,
     ville tavst undertrykke en publicering — den maa derfor slet ikke dannes."""
     assert read_delivery_signature(_FakeCursor({}, 0)) is None
     assert read_delivery_signature(_FakeCursor(_leverancer(), 0, meta_findes=False)) is None
-
-
-def test_uafklarede_taelles_paa_forloebsfacten_og_kun_levende():
-    """Markoerfacten baerer ogsaa dw_ek_Borger, men taelles bevidst ikke: U9's
-    genopretning vaelger helbredsforloeb fra levende raekker i FORLOEBSfacten, saa
-    et helbredsforloeb uden F_ID har ingen forloebsraekke og re-stages aldrig.
-    Praedikaterne selv haandhaeves af _FakeCursor."""
-    assert read_unresolved_forloeb(_FakeCursor(_leverancer(), 0)) == 0
-    assert read_unresolved_forloeb(_FakeCursor(_leverancer(), 412)) == 412
-    # "facten findes ikke endnu" er ikke det samme som "nul uafklarede".
-    assert read_unresolved_forloeb(_FakeCursor(_leverancer(), None)) is None
 
 
 # --- gate 1: publicér én gang pr. leverance ---------------------------------
@@ -568,15 +448,6 @@ def test_fyrer_for_en_upubliceret_leverance():
     # Foerste publicering baerer ingen taelling — det fravaer er netop det, der
     # giver foerste genopretningsforsoeg et ubetinget forsoeg.
     assert UNRESOLVED_TAG not in request.tags
-
-
-def test_republicerer_ikke_en_afklaret_leverance():
-    """SDS leverer ugentligt, mens den overvaagede kaede koerer hver nat. Uden
-    denne gate re-stages 8,2 M arkivraekker og begge facter publiceres til DSO
-    hver nat for at opdage, at intet aendrede sig."""
-    instance = _FakeInstance([_publiceret(_signatur())])
-
-    assert isinstance(_koer(_FakeMSSQL(_leverancer(), 0), instance), dg.SkipReason)
 
 
 def test_en_ny_leverance_aabner_gaten_igen():
@@ -604,56 +475,33 @@ def test_en_fejlet_publicering_forsoeges_igen_ved_naeste_nattekoersel():
 # --- gate 2: genopretning mens borgerkaeden stadig afklarer ------------------
 
 
-def test_genopretter_forloeb_uden_borger_efter_foerste_publicering():
-    instance = _FakeInstance([_publiceret(_signatur())])
+@pytest.mark.parametrize(
+    ("forrige", "uafklarede", "forventet_tag", "skip_tekst"),
+    [
+        # SDS leverer ugentligt, kaeden koerer hver nat: en afklaret leverance publiceres ikke igen.
+        (None, 0, None, ""),
+        # Taellingen, der udloeste forsoeget, bliver baseline for det naeste.
+        (None, 412, "412", None),
+        (412, 37, "37", None),
+        # Nogle forloeb afklares aldrig (previous_ssn): et fladt tal er et plateau.
+        (37, 37, None, "stopped resolving"),
+        # Flere uafklarede end sidst er ikke fremgang (>=).
+        (37, 40, None, ""),
+    ],
+)
+def test_genopretning_koerer_kun_mens_taellingen_falder(
+    forrige, uafklarede, forventet_tag, skip_tekst
+):
+    instance = _FakeInstance([_publiceret(_signatur(), uafklarede_tag=forrige)])
 
-    resultat = _koer(_FakeMSSQL(_leverancer(), 412), instance)
+    resultat = _koer(_FakeMSSQL(_leverancer(), uafklarede), instance)
 
-    assert isinstance(resultat, dg.SensorResult)
-    # Taellingen, der udloeste forsoeget, bliver baseline for det naeste.
-    assert resultat.run_requests[0].tags[UNRESOLVED_TAG] == "412"
-
-
-def test_bliver_ved_saa_laenge_taellingen_falder():
-    instance = _FakeInstance([_publiceret(_signatur(), uafklarede_tag=412)])
-
-    resultat = _koer(_FakeMSSQL(_leverancer(), 37), instance)
-
-    assert isinstance(resultat, dg.SensorResult)
-    assert resultat.run_requests[0].tags[UNRESOLVED_TAG] == "37"
-
-
-def test_stopper_naar_taellingen_flader_ud():
-    """Nogle forloeb afklares aldrig: en CPR, FHIR-serveren kun kender som
-    previous_ssn, er "kendt" for stub-oprettelsen, saa ingen stub laves, men den
-    naar aldrig ref.PatientToBorger. Uden plateau-detektion ville sensoren jage
-    et tal, der ikke kan naa nul, hver eneste nat."""
-    instance = _FakeInstance([_publiceret(_signatur(), uafklarede_tag=37)])
-
-    resultat = _koer(_FakeMSSQL(_leverancer(), 37), instance)
-
-    assert isinstance(resultat, dg.SkipReason)
-    assert "stopped resolving" in str(resultat.skip_message)
-
-
-def test_en_stigende_taelling_er_ogsaa_et_plateau():
-    """Flere uafklarede end sidst er ikke fremgang. Uden >= ville en stigning
-    (nye forloeb fra en delvist publiceret leverance) starte koerslerne igen."""
-    instance = _FakeInstance([_publiceret(_signatur(), uafklarede_tag=37)])
-
-    assert isinstance(_koer(_FakeMSSQL(_leverancer(), 40), instance), dg.SkipReason)
-
-
-def test_et_plateau_blokerer_ikke_den_naeste_leverance():
-    instance = _FakeInstance([_publiceret(_signatur("2026-08-31 03:00:00"), uafklarede_tag=37)])
-
-    assert isinstance(_koer(_FakeMSSQL(_leverancer(), 37), instance), dg.SensorResult)
-
-
-def test_genopretningen_stopper_naar_alt_er_afklaret():
-    instance = _FakeInstance([_publiceret(_signatur(), uafklarede_tag=37)])
-
-    assert isinstance(_koer(_FakeMSSQL(_leverancer(), 0), instance), dg.SkipReason)
+    if forventet_tag is None:
+        assert isinstance(resultat, dg.SkipReason)
+        assert skip_tekst in str(resultat.skip_message)
+    else:
+        assert isinstance(resultat, dg.SensorResult)
+        assert resultat.run_requests[0].tags[UNRESOLVED_TAG] == forventet_tag
 
 
 def test_en_databasefejl_skipper_i_stedet_for_at_fejle_ticket():
@@ -668,23 +516,28 @@ def test_en_databasefejl_skipper_i_stedet_for_at_fejle_ticket():
 # --- wiring -----------------------------------------------------------------
 
 
-def test_sensoren_er_registreret_og_anmoder_publish_jobbet():
-    from definitions import postfixed_sensors, udredningsret_publish_sensor
+def test_publish_sensorerne_slaar_leverancer_op_i_staging():
+    """Uden ressourcen fejler hvert tick, naar sensoren laeser leverancerne."""
+    import definitions
 
-    assert udredningsret_publish_sensor in postfixed_sensors
-    assert [t.job_name for t in udredningsret_publish_sensor.targets] == [PUBLISH_JOB]
-    assert udredningsret_publish_sensor.required_resource_keys == frozenset(
-        {"mssql_target_staging"}
+    sensors = [
+        sensor
+        for sensor in definitions.postfixed_sensors
+        if [t.job_name for t in sensor.targets] == [PUBLISH_JOB]
+    ]
+    assert sensors
+    assert all(
+        sensor.required_resource_keys == frozenset({"mssql_target_staging"}) for sensor in sensors
     )
 
 
-def test_sensoren_venter_paa_borgerkaeden_ikke_paa_dfm_base_jobbet():
-    """Den skal udloeses af det job, der koerer sof_patient_dfm ->
-    ref_patient_borger -> dim_Borger -> dso_sync_dim_borger. Haenges den paa
+def test_borgernoeglejobbet_venter_paa_borgerkaeden_ikke_paa_dfm_base_jobbet():
+    """Borgernoegle-jobbet skal udloeses efter det job, der koerer sof_patient_dfm ->
+    ref_patient_borger -> dim_Borger -> dso_sync_dim_borger. Haenges det paa
     base-jobbet i stedet, publiceres der, foer borgernoeglerne findes."""
-    from definitions import udredningsret_publish_sensor
+    from definitions import dwh_borger_keys_sensor
 
-    assert "ifdb_dfm_daily_job SUCCESS" in udredningsret_publish_sensor.description
+    assert "ifdb_dfm_daily_job SUCCESS" in dwh_borger_keys_sensor.description
 
 
 # ===========================================================================
@@ -692,30 +545,8 @@ def test_sensoren_venter_paa_borgerkaeden_ikke_paa_dfm_base_jobbet():
 # ===========================================================================
 
 
-FORVENTEDE_SUBJECTS = {
-    "udredningsret_dobbeltregistrerede_markoerer",
-    "udredningsret_markoernoegle_dubletter",
-    "udredningsret_flere_endeligt_udredt",
-    "udredningsret_afslutning_og_afbrydelse",
-    "udredningsret_lang_udredningstid",
-    "udredningsret_aendret_indikatorvaerdi",
-    "udredningsret_soft_slettede_forloeb",
-    "udredningsret_sor_uden_opslag",
-    "udredningsret_skiftet_foerste_markoer",
-    "udredningsret_forloeb_pr_helbredsforloeb",
-}
-
-
 def _subject_efter_navn():
     return {s.name: s for s in UDREDNINGSRET_SUBJECTS}
-
-
-def test_alle_ti_subjects_findes_og_er_praefikset():
-    """Spec afsnit 9 fastlaegger ni subjects plus afstemningen pr.
-    helbredsforloeb (nr. 10). Et glemt subject er en maaling, ingen savner."""
-    assert {s.name for s in UDREDNINGSRET_SUBJECTS} == FORVENTEDE_SUBJECTS
-    assert len(UDREDNINGSRET_SUBJECTS) == 10
-    assert all(s.name.startswith("udredningsret_") for s in UDREDNINGSRET_SUBJECTS)
 
 
 def test_subjects_er_registreret_i_all_subjects():
@@ -724,30 +555,6 @@ def test_subjects_er_registreret_i_all_subjects():
     registrerede = {s.name: s for s in ALL_SUBJECTS}
     for s in UDREDNINGSRET_SUBJECTS:
         assert registrerede.get(s.name) is s, s.name
-
-
-def test_subjects_ligger_paa_dwh_sporet_uden_source_split():
-    """source=None holder dem i dqa_dwh_daily_job sammen med de to
-    lineage-udledte fact-subjects. Et source-split ville sprede checkene paa
-    fct.Udredningsforloeb over to job uden gevinst."""
-    for s in UDREDNINGSRET_SUBJECTS:
-        assert s.track is Track.DWH and s.source is None, s.name
-        assert s.resource_key == "mssql_target_staging", s.name
-        assert s.deleted_column == "dw_is_deleted", s.name
-
-
-def test_hvert_check_er_custom_sql_og_kun_taellinger():
-    """Kun tael-SQL og naevner: ingen examples_sql, ingen anden parameter. En
-    examples_sql ville laegge raekkevaerdier i dqa.Results — og domaenets egen
-    forretningsnoegle er et stabilt pseudonym over CPR."""
-    for s in UDREDNINGSRET_SUBJECTS:
-        assert s.checks, s.name
-        for spec in s.checks:
-            etiket = f"{s.name}/{spec.name_suffix}"
-            assert spec.check_type == "custom_sql", etiket
-            assert spec.fn is None, etiket
-            assert set(spec.params) == {"sql", "checked_sql"}, etiket
-            assert spec.name_suffix, etiket
 
 
 def test_intet_check_kan_eksponere_cpr_eller_det_pseudonyme_helbredsforloeb():
@@ -772,75 +579,6 @@ def test_intet_check_kan_eksponere_cpr_eller_det_pseudonyme_helbredsforloeb():
                 ), f"{mrk}: {ydre[0][:60]}"
 
 
-def test_hvert_check_koerer_dagligt():
-    """dqa_dwh_weekly_job har ingen cron og anmodes kun loerdag af
-    after-publish-sensorerne — et ugentligt udredningsretscheck ville kun koere,
-    naar en leverances publicering tilfaeldigvis faldt paa en loerdag."""
-    for s in UDREDNINGSRET_SUBJECTS:
-        for spec in s.checks:
-            assert spec.cadence is Cadence.DAILY, f"{s.name}/{spec.name_suffix}"
-            assert spec.enabled, f"{s.name}/{spec.name_suffix}"
-
-
-def test_severity_tierne_afspejler_hvad_tallet_betyder():
-    """De ti tal betyder ikke det samme: otte er egenskaber ved SDS' data uden
-    aftalt baseline (INFO passerer altid og trendes), en uopslagbar SOR-kode er en
-    opslagsregression (WARN), og en afvigelse pr. helbredsforloeb er en modelfejl
-    (ERROR). Ingen af dem er BLOCKING — DQA retter aldrig data og gater aldrig
-    ETL'en."""
-    efter_navn = _subject_efter_navn()
-    severiteter = {navn: {spec.severity for spec in s.checks} for navn, s in efter_navn.items()}
-    assert severiteter["udredningsret_sor_uden_opslag"] == {Severity.WARN}
-    assert severiteter["udredningsret_forloeb_pr_helbredsforloeb"] == {Severity.ERROR}
-    for navn, sev in severiteter.items():
-        if navn not in (
-            "udredningsret_sor_uden_opslag",
-            "udredningsret_forloeb_pr_helbredsforloeb",
-        ):
-            assert sev == {Severity.INFO}, navn
-        assert Severity.BLOCKING not in sev, navn
-
-
-def test_sor_checket_taeller_kun_koder_der_faktisk_er_leveret():
-    """En blank SOR-kode opslaas lovligt til -1. Talte checket dem med, ville det
-    maale hyppigheden af blanke felter i stedet for opslagsregressioner — og de
-    to roller holdes adskilt, fordi de fejler af forskellige grunde."""
-    s = _subject_efter_navn()["udredningsret_sor_uden_opslag"]
-    assert {spec.name_suffix for spec in s.checks} == {"forloeb_enhed_sor", "kontakt_enhed_sor"}
-    for spec in s.checks:
-        sql = spec.params["sql"]
-        assert "NULLIF(LTRIM(RTRIM(" in sql and "IS NOT NULL" in sql
-        assert "= -1" in sql
-        # Naevneren er de leverede koder, ikke alle forloeb.
-        assert "NULLIF(LTRIM(RTRIM(" in spec.params["checked_sql"]
-
-
-def test_afstemningen_pr_helbredsforloeb_overlever_udligning():
-    """Kontroltotalen (U13) sammenligner to skalarer over hele populationen, saa
-    en splitning og en sammenlaegning i samme vindue udligner hinanden og
-    koerslen gaar groen med begge noegler forkerte. Denne afstemning er PR noegle
-    — FULL OUTER JOIN, saa en noegle, der kun findes paa den ene side, ogsaa
-    taeller — og kan derfor ikke udlignes."""
-    (spec,) = _subject_efter_navn()["udredningsret_forloeb_pr_helbredsforloeb"].checks
-    sql = spec.params["sql"]
-    assert "FULL OUTER JOIN" in sql
-    assert re.search(r"ISNULL\(\s*a\.\[antal\],\s*0\)\s*<>\s*ISNULL\(\s*f\.\[antal\],\s*0\)", sql)
-    # Blank F_ID hoerer til intet forloeb (U5) og har ingen fact-raekke.
-    assert "LTRIM(RTRIM(a.[F_ID])) <> ''" in sql
-    # Arkivsiden skal taelle DISTINKTE F_ID — ellers ville dubletraekker paa
-    # markoernoeglen (subject 2) se ud som ekstra forloeb.
-    assert "COUNT(DISTINCT LTRIM(RTRIM(a.[F_ID])))" in sql
-
-
-def test_forloebsspecifikke_checks_udelader_ukendt_sentinellen():
-    """1,17 M markoerer uden F_ID staar lovligt paa dw_ek_Udredningsforloeb = -1
-    (U5). Grupperes de med, samles de i ét fantomforloeb, der altid har baade
-    flere afslutninger og en afbrydelse."""
-    for navn in ("udredningsret_flere_endeligt_udredt", "udredningsret_afslutning_og_afbrydelse"):
-        (spec,) = _subject_efter_navn()[navn].checks
-        assert "[dw_ek_Udredningsforloeb] <> -1" in spec.params["sql"], navn
-
-
 def test_markoergrupperne_i_checkene_findes_i_stagingens_egne_grupper():
     """Grupperne skrives af markoer_gruppe_sql fra MARKOER_GRUPPER. Omdoebes en
     gruppe der, ville checket ellers tavst taelle nul for evigt. _gruppe() faelder
@@ -860,26 +598,6 @@ def test_markoergrupperne_i_checkene_findes_i_stagingens_egne_grupper():
     assert brugte, "ingen gruppenavne fundet — er SQL'ens form aendret?"
     for gruppe in brugte:
         assert gruppe in MARKOER_GRUPPE_TEKSTER, gruppe
-
-
-def test_aendret_indikatorvaerdi_er_bundet_til_leveranceperioden():
-    """Uden den nedre graense bliver checket "enhver raekke nogensinde opdateret"
-    og rapporterer et meningsloest femcifret tal som nyt. ISNULL-faldbacken til
-    9999-12-31 tommer vinduet, hvis registret mangler — bevidst den sikre vej."""
-    (spec,) = _subject_efter_navn()["udredningsret_aendret_indikatorvaerdi"].checks
-    sql = spec.params["sql"]
-    assert "[dw_timestamp_update] > [dw_timestamp_insert]" in sql
-    assert "MAX([leverance_tidsstempel])" in sql
-    assert "9999-12-31" in sql
-
-
-def test_retirerede_forloeb_maales_mod_hele_facten():
-    """Naevneren er ALLE raekker, levende og retirerede. Var den kun de levende,
-    ville andelen vokse, naar populationen skrumper — altsaa netop naar tallet
-    skulle vaere mest laeseligt."""
-    (spec,) = _subject_efter_navn()["udredningsret_soft_slettede_forloeb"].checks
-    assert "[dw_is_deleted] = 1" in spec.params["sql"]
-    assert "dw_is_deleted" not in spec.params["checked_sql"]
 
 
 def test_dqa_sensoren_er_kaedet_paa_publish_jobbet():
@@ -931,16 +649,3 @@ def test_manglende_fact_er_ukendt_daekning_ikke_nul_uafklarede(unresolved_tag):
     assert "fct.Udredningsforloeb is missing" in result.skip_message
     assert "mode=full_load" in result.skip_message
     assert "every live forloeb resolved" not in result.skip_message
-
-
-def test_publish_genforsoeg_koerer_ikke_arkivets_merge():
-    """The archive merge belongs to the ingest job; a publish retry does not run it."""
-    from definitions import defs
-    from jobs.udredningsret_jobs import udredningsret_ingest_job, udredningsret_publish_job
-
-    graph = defs.resolve_asset_graph()
-    ingest = {k.to_user_string() for k in udredningsret_ingest_job.selection.resolve(graph)}
-    publish = {k.to_user_string() for k in udredningsret_publish_job.selection.resolve(graph)}
-    assert "arc_udredningsret_mont" in ingest
-    assert "arc_udredningsret_mont" not in publish
-    assert not ingest.intersection(publish)

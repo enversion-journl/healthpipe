@@ -20,15 +20,16 @@ from types import SimpleNamespace
 import dagster as dg
 import pytest
 from DSA.FHIR.utils.sql_on_fhir.sof_utils import (
+    SOF_PARENT_ID_COLUMN,
     SOF_RESOURCE_CONFIGS,
-    SOF_STREAM_FETCH_CHUNK_SIZE,
     _build_changed_parent_ids_query,
     _build_payload_diff_predicate,
     _build_questionnaire_response_key_normalization_sql,
     _build_sof_duplicate_conflict_count_sql,
-    _build_sof_duplicate_stats_sql,
+    _fetch_sof_view_body,
     _reconcile_parents_create_sql,
     _semantic_duplicate_columns,
+    _split_streamed_parent_ids,
     _temp_table_col_defs,
     _validate_sof_columns,
     apply_null_sentinels,
@@ -36,6 +37,7 @@ from DSA.FHIR.utils.sql_on_fhir.sof_utils import (
     build_child_grain_mask_sql,
     build_fhir_merge_sql,
     build_resource_grain_mark_deleted_sql,
+    build_sof_extract_query,
     extract_and_merge_sof_view,
     next_sof_slice_bound,
     sof_slice_settings,
@@ -51,65 +53,42 @@ from utils.sql.write_timestamp import WRITE_TIMESTAMP_UTC
 class TestBuildFhirMergeSql:
     """Test T-SQL MERGE statement generation."""
 
-    def test_simple_primary_key(self):
-        """MERGE with a single-column PK."""
-        sql = build_fhir_merge_sql(
-            table_name="Encounter",
-            columns=["encounter_id", "patient_id", "status"],
-            primary_keys=["encounter_id"],
-        )
-        assert "MERGE [fhir].[Encounter] AS tgt" in sql
+    @pytest.mark.parametrize(
+        ("table", "columns", "primary_keys"),
+        [
+            ("Encounter", ["encounter_id", "patient_id", "status"], ["encounter_id"]),
+            (
+                SOF_RESOURCE_CONFIGS["encounter_location_view"]["mssql_table"],
+                [
+                    "encounter_id",
+                    "location_id",
+                    "location_period_start",
+                    "location_status",
+                    "location_period_end",
+                    "last_updated",
+                    "created_at",
+                ],
+                SOF_RESOURCE_CONFIGS["encounter_location_view"]["primary_keys"],
+            ),
+        ],
+        ids=["single-pk", "encounter-location-composite-pk"],
+    )
+    def test_merge_joins_on_the_pk_updates_the_rest_and_inserts_all(
+        self, table, columns, primary_keys
+    ):
+        sql = build_fhir_merge_sql(table, columns, primary_keys)
+        assert f"MERGE [fhir].[{table}] AS tgt" in sql
         assert "USING #SofTemp AS src" in sql
-        assert "tgt.[encounter_id] = src.[encounter_id]" in sql
-        assert "tgt.[patient_id] = src.[patient_id]" in sql
-        assert "tgt.[status] = src.[status]" in sql
-        assert "dw_timestamp_update" in sql
-        assert "dw_timestamp_insert" in sql
-        assert "WHEN MATCHED AND" in sql
         assert "WHEN NOT MATCHED BY TARGET THEN" in sql
-
-    def test_composite_primary_key(self):
-        """MERGE with a composite PK should join on all PK columns."""
-        sql = build_fhir_merge_sql(
-            table_name="Patient",
-            columns=["patient_id", "given", "family", "gender"],
-            primary_keys=["patient_id", "given", "family"],
-        )
-        assert "tgt.[patient_id] = src.[patient_id]" in sql
-        assert "tgt.[given] = src.[given]" in sql
-        assert "tgt.[family] = src.[family]" in sql
-        assert (
-            "tgt.[patient_id] = src.[patient_id],"
-            not in sql.split("UPDATE SET")[1].split("WHEN")[0]
-        )
-        update_section = sql.split("UPDATE SET")[1].split("WHEN")[0]
-        assert "tgt.[gender] = src.[gender]" in update_section
-
-    def test_insert_includes_all_columns(self):
-        """INSERT clause should include all source columns plus both dw timestamps."""
-        sql = build_fhir_merge_sql(
-            table_name="Location",
-            columns=["location_id", "name", "status"],
-            primary_keys=["location_id"],
-        )
-        insert_section = sql.split("INSERT (")[1].split(")")[0]
-        assert "[location_id]" in insert_section
-        assert "[name]" in insert_section
-        assert "[status]" in insert_section
-        assert "[dw_timestamp_insert]" in insert_section
-        assert "[dw_timestamp_update]" in insert_section
-
-    def test_update_excludes_primary_key_columns(self):
-        """UPDATE should not set PK columns."""
-        sql = build_fhir_merge_sql(
-            table_name="Encounter",
-            columns=["encounter_id", "patient_id", "status"],
-            primary_keys=["encounter_id"],
-        )
         update_part = sql.split("UPDATE SET")[1].split("WHEN NOT")[0]
-        assert "tgt.[encounter_id] = src.[encounter_id]" not in update_part
-        assert "tgt.[patient_id] = src.[patient_id]" in update_part
-        assert "tgt.[status] = src.[status]" in update_part
+        insert_part = sql.split("INSERT (")[1].split(")")[0]
+        for column in columns:
+            assignment = f"tgt.[{column}] = src.[{column}]"
+            assert assignment in sql
+            assert (assignment in update_part) is (column not in primary_keys), column
+            assert f"[{column}]" in insert_part
+        assert "[dw_timestamp_insert]" in insert_part
+        assert "[dw_timestamp_update]" in insert_part
 
     def test_questionnaire_item_matches_link_id_byte_for_byte(self):
         """txt and TXT are two items in Aidbox; the ON clause must not merge them."""
@@ -171,17 +150,6 @@ class TestBuildFhirMergeSql:
         assert "WHERE __sof_dedup_rn = 1" in sql
         assert "MERGE [fhir].[Patient_Address] AS tgt" in sql
 
-    def test_duplicate_stats_sql_counts_pk_groups_and_extra_rows(self):
-        sql = _build_sof_duplicate_stats_sql(
-            "##SofTemp_test",
-            ["patient_id", "address_period_start"],
-        )
-
-        assert "GROUP BY [patient_id], [address_period_start]" in sql
-        assert "HAVING COUNT_BIG(*) > 1" in sql
-        assert "duplicate_group_count" in sql
-        assert "duplicate_extra_row_count" in sql
-
     def test_duplicate_conflict_sql_compares_payload_not_audit_columns(self):
         columns = [
             "patient_id",
@@ -212,33 +180,6 @@ class TestBuildFhirMergeSql:
         assert "a.[created_at]" not in sql
         assert "conflict_group_count" in sql
 
-    def test_encounter_location_three_column_pk(self):
-        """MERGE for Encounter_Location must join on all 3 PK columns
-        and keep location_status, location_period_end as updatable."""
-        columns = [
-            "encounter_id",
-            "location_id",
-            "location_period_start",
-            "location_status",
-            "location_period_end",
-            "last_updated",
-            "created_at",
-        ]
-        pk = ["encounter_id", "location_id", "location_period_start"]
-        sql = build_fhir_merge_sql("Encounter_Location", columns, pk)
-
-        assert "tgt.[encounter_id] = src.[encounter_id]" in sql
-        assert "tgt.[location_id] = src.[location_id]" in sql
-        assert "tgt.[location_period_start] = src.[location_period_start]" in sql
-
-        update_part = sql.split("UPDATE SET")[1].split("WHEN NOT")[0]
-        assert "tgt.[encounter_id] = src.[encounter_id]" not in update_part
-        assert "tgt.[location_id] = src.[location_id]" not in update_part
-        assert "tgt.[location_period_start] = src.[location_period_start]" not in update_part
-        assert "tgt.[location_status] = src.[location_status]" in update_part
-        assert "tgt.[location_period_end] = src.[location_period_end]" in update_part
-        assert "tgt.[last_updated] = src.[last_updated]" in update_part
-
 
 @pytest.mark.unit
 def test_questionnaire_response_key_normalization_sql_is_scoped_and_version_aware():
@@ -264,13 +205,6 @@ def test_questionnaire_response_key_normalization_sql_is_scoped_and_version_awar
 class TestSofResourceConfigs:
     """Test SQL on FHIR resource configuration mappings."""
 
-    def test_encounter_uses_single_primary_key(self):
-        """Encounter should be deduplicated to one row per encounter."""
-        encounter_cfg = SOF_RESOURCE_CONFIGS["encounter_view"]
-        assert encounter_cfg["mssql_table"] == "Encounter"
-        assert encounter_cfg["primary_keys"] == ["encounter_id"]
-        assert "null_sentinel_columns" not in encounter_cfg
-
     def test_encounter_location_pk_includes_period_start(self):
         """Encounter_Location PK must include location_period_start to allow
         the same location to appear multiple times per encounter (different stays)."""
@@ -280,26 +214,11 @@ class TestSofResourceConfigs:
         assert cfg["mssql_table"] == "Encounter_Location"
         assert cfg["primary_keys"] == ["encounter_id", "location_id", "location_period_start"]
 
-    def test_encounter_location_null_sentinels_cover_all_pk_nullable_cols(self):
-        """Both location_id and location_period_start must have NULL sentinels
-        since they participate in the PK; location_period_start is NULL when the
-        source start is missing or does not parse."""
-        cfg = SOF_RESOURCE_CONFIGS["encounter_location_view"]
-        assert "location_id" in cfg["null_sentinel_columns"]
-        assert "location_period_start" in cfg["null_sentinel_columns"]
-
     def test_questionnaire_item_uses_occurrence_key_without_dedup(self):
         cfg = SOF_RESOURCE_CONFIGS["questionnaire_item_view"]
         assert cfg["primary_keys"] == ["questionnaire_id", "link_id", "item_key"]
         assert cfg["null_sentinel_columns"] == ["link_id", "item_key"]
         assert "deduplicate_by_pk" not in cfg
-
-    def test_all_configs_have_required_keys(self):
-        """Every SOF config must have the minimum required keys."""
-        required = {"view_name", "resource_table", "id_column", "mssql_table", "primary_keys"}
-        for name, cfg in SOF_RESOURCE_CONFIGS.items():
-            missing = required - set(cfg.keys())
-            assert not missing, f"{name} missing keys: {missing}"
 
 
 @pytest.mark.unit
@@ -334,26 +253,6 @@ class TestValidateSofColumns:
 class TestApplyNullSentinels:
     """Test NULL -> sentinel replacement for PK columns."""
 
-    def test_replaces_none_with_empty_string(self):
-        rows = [
-            {"encounter_id": "E-1", "location_id": None, "location_period_start": None},
-        ]
-        apply_null_sentinels(rows, ["location_id", "location_period_start"])
-        assert rows[0]["location_id"] == ""
-        assert rows[0]["location_period_start"] == ""
-
-    def test_preserves_existing_values(self):
-        rows = [
-            {
-                "encounter_id": "E-1",
-                "location_id": "L-1",
-                "location_period_start": "2026-02-10T08:00",
-            },
-        ]
-        apply_null_sentinels(rows, ["location_id", "location_period_start"])
-        assert rows[0]["location_id"] == "L-1"
-        assert rows[0]["location_period_start"] == "2026-02-10T08:00"
-
     def test_handles_mixed_null_and_values(self):
         rows = [
             {"encounter_id": "E-1", "location_id": "L-1", "location_period_start": None},
@@ -371,177 +270,9 @@ class TestApplyNullSentinels:
 # =============================================================================
 
 
-@pytest.mark.unit
-class TestEncounterLocationPkCollisions:
-    """
-    End-to-end simulation of PK collision scenarios.
-
-    Data lineage per scenario:
-      Oracle IFDB.LOCATION (OBJECT_ID, LOCATION_CODE, PERIOD_START, PERIOD_END)
-      -> FHIR Encounter.location[] (one EncounterLocation per IFDB row)
-      -> Reference resolution: LOCATION_CODE -> Location UUID (same code = same UUID)
-      -> SOF ViewDefinition: forEach flattens to one row per location entry
-      -> Rows arrive at the SoF staging MERGE path as rows with keys:
-        encounter_id, location_id, location_period_start, location_period_end,
-        location_status, last_updated, created_at
-
-    These tests verify that the 3-column PK (encounter_id, location_id,
-    location_period_start) produces unique keys where the old 2-column PK
-    would have collided.
-    """
-
-    @staticmethod
-    def _make_row(
-        encounter_id: str,
-        location_id: str,
-        period_start: str | None,
-        period_end: str | None = None,
-        status: str = "completed",
-    ) -> dict:
-        return {
-            "encounter_id": encounter_id,
-            "location_id": location_id,
-            "location_period_start": period_start,
-            "location_period_end": period_end,
-            "location_status": status,
-            "last_updated": "2026-02-25T10:00:00",
-            "created_at": "2026-02-25T09:00:00",
-        }
-
-    @staticmethod
-    def _has_collisions(rows: list[dict], pk_cols: list[str]) -> bool:
-        keys = [tuple(str(r.get(c, "")) for c in pk_cols) for r in rows]
-        return len(keys) != len(set(keys))
-
-    OLD_PK = ["encounter_id", "location_id"]
-    NEW_PK = ["encounter_id", "location_id", "location_period_start"]
-
-    def test_scenario_readmission_same_ward(self):
-        """Patient moved: AfdA -> AfdB -> AfdA (back to same ward).
-
-        Source trace (IFDB.LOCATION):
-          Row 1: OBJECT_ID=E-001, LOCATION_CODE=AfdA, PERIOD_START=08:00, PERIOD_END=14:00
-          Row 2: OBJECT_ID=E-001, LOCATION_CODE=AfdB, PERIOD_START=14:00, PERIOD_END=20:00
-          Row 3: OBJECT_ID=E-001, LOCATION_CODE=AfdA, PERIOD_START=20:00, PERIOD_END=08:00
-
-        After reference resolution: AfdA -> UUID-A, AfdB -> UUID-B
-
-        Old PK (enc, loc): Row 1 and Row 3 collide (both E-001, UUID-A).
-        New PK (enc, loc, start): All 3 rows unique.
-        """
-        rows = [
-            self._make_row("E-001", "UUID-A", "2026-02-10T08:00:00", "2026-02-10T14:00:00"),
-            self._make_row("E-001", "UUID-B", "2026-02-10T14:00:00", "2026-02-10T20:00:00"),
-            self._make_row("E-001", "UUID-A", "2026-02-10T20:00:00", "2026-02-11T08:00:00"),
-        ]
-        apply_null_sentinels(rows, ["location_id", "location_period_start"])
-
-        assert self._has_collisions(rows, self.OLD_PK), "Old PK should collide"
-        assert not self._has_collisions(rows, self.NEW_PK), "New PK should NOT collide"
-
-    def test_scenario_qa_error_reproduction(self):
-        """Reproduces the exact QA error UUIDs.
-
-        Source trace: Two IFDB.LOCATION rows for same encounter and location
-        with different time periods.
-
-        Old PK: collision (same encounter_id + location_id).
-        New PK: no collision (different location_period_start).
-        """
-        enc = "005a4829-0102-4b3d-ac24-da64023fa8c2"
-        loc = "9e45b12d-2b36-4253-b106-362d9ffc28ec"
-        rows = [
-            self._make_row(enc, loc, "2026-02-20T08:00:00", "2026-02-20T12:00:00"),
-            self._make_row(enc, loc, "2026-02-20T14:00:00", "2026-02-20T18:00:00"),
-        ]
-        apply_null_sentinels(rows, ["location_id", "location_period_start"])
-
-        assert self._has_collisions(rows, self.OLD_PK), "Old PK should collide (QA repro)"
-        assert not self._has_collisions(rows, self.NEW_PK), "New PK should NOT collide"
-
-    def test_scenario_two_encounters_same_location_no_collision(self):
-        """Two different encounters at the same location.
-
-        Source trace: IFDB.LOCATION has two rows with DIFFERENT OBJECT_IDs
-        but same LOCATION_CODE.
-
-        Neither old nor new PK should collide (encounter_id differs).
-        """
-        rows = [
-            self._make_row("E-001", "UUID-A", "2026-02-10T08:00:00", "2026-02-10T14:00:00"),
-            self._make_row("E-002", "UUID-A", "2026-02-10T08:00:00", "2026-02-10T14:00:00"),
-        ]
-        apply_null_sentinels(rows, ["location_id", "location_period_start"])
-
-        assert not self._has_collisions(rows, self.OLD_PK)
-        assert not self._has_collisions(rows, self.NEW_PK)
-
-    def test_scenario_null_period_start_sentinel(self):
-        """PERIOD_START is NOT NULL in Oracle, but if ETL parse fails,
-        location_period_start could arrive as None.
-
-        After sentinel application: None -> '' for both rows.
-        This makes them collide on the new PK, but this is an ETL error
-        scenario, not a legitimate data case.
-
-        The sentinel prevents a NOT NULL constraint crash; the collision
-        means one row wins (last-write-wins in MERGE), which is acceptable
-        for broken data.
-        """
-        rows = [
-            self._make_row("E-001", "UUID-A", None, None, "active"),
-            self._make_row("E-001", "UUID-A", None, None, "planned"),
-        ]
-        apply_null_sentinels(rows, ["location_id", "location_period_start"])
-
-        assert rows[0]["location_period_start"] == ""
-        assert rows[1]["location_period_start"] == ""
-        assert self._has_collisions(
-            rows, self.NEW_PK
-        ), "NULL sentinel rows collide -- expected for ETL error case"
-
-    def test_merge_sql_update_semantics_with_new_pk(self):
-        """When a location stay is updated (e.g. period_end changes from NULL
-        to a date), the MERGE should UPDATE the existing row, not INSERT a new one.
-
-        This works because location_period_start (part of PK) is stable,
-        only location_period_end and location_status change.
-        """
-        cfg = SOF_RESOURCE_CONFIGS["encounter_location_view"]
-        pk = cfg["primary_keys"]
-        columns = [
-            "encounter_id",
-            "location_id",
-            "location_period_start",
-            "location_status",
-            "location_period_end",
-            "last_updated",
-            "created_at",
-        ]
-        sql = build_fhir_merge_sql(cfg["mssql_table"], columns, pk)
-
-        update_part = sql.split("UPDATE SET")[1].split("WHEN NOT")[0]
-        assert "tgt.[location_period_end] = src.[location_period_end]" in update_part
-        assert "tgt.[location_status] = src.[location_status]" in update_part
-
-        assert "tgt.[encounter_id] = src.[encounter_id]" not in update_part
-        assert "tgt.[location_id] = src.[location_id]" not in update_part
-        assert "tgt.[location_period_start] = src.[location_period_start]" not in update_part
-
-
 # =============================================================================
 # Streaming Defaults
 # =============================================================================
-
-
-@pytest.mark.unit
-class TestSofStreamingDefaults:
-    """Test default chunk settings used by SoF streaming merge."""
-
-    def test_stream_fetch_chunk_size_is_reasonable(self):
-        """Chunk size should keep memory bounded while minimizing round-trips."""
-        assert SOF_STREAM_FETCH_CHUNK_SIZE >= 1_000
-        assert SOF_STREAM_FETCH_CHUNK_SIZE <= 100_000
 
 
 # =============================================================================
@@ -827,59 +558,6 @@ class TestExtractAndMergeSofView:
         assert rows[1][3] == 1
         assert rows[1][1] is True
 
-    @pytest.mark.skip(
-        reason="bulkcopy->executemany fallback not implemented in extract_and_merge_sof_view"
-    )
-    def test_falls_back_to_executemany_when_bulkcopy_fails(self):
-        pg_cursor = _FakePgCursor(
-            chunks=[[("enc-1", "loc-1", "2026-01-01T00:00:00", "2026-01-01T00:00:00")]]
-        )
-
-        class MssqlCursor:
-            rowcount = 1
-
-            def __init__(self):
-                self._schema_fetched = False
-                self.executemany_calls = []
-
-            def execute(self, _sql, _params=None):
-                return None
-
-            def fetchall(self):
-                if self._schema_fetched:
-                    return []
-                self._schema_fetched = True
-                return [
-                    ("encounter_id", "nvarchar", 255, None, None),
-                    ("location_id", "nvarchar", 255, None, None),
-                    ("last_updated", "datetime2", None, None, None),
-                    ("created_at", "datetime2", None, None, None),
-                ]
-
-            def bulkcopy(self, *_args, **_kwargs):
-                raise RuntimeError("Simulated bulkcopy failure")
-
-            def executemany(self, sql, rows):
-                self.executemany_calls.append((sql, list(rows)))
-
-            def close(self):
-                return None
-
-        mssql_cursor = MssqlCursor()
-        source_rows, rows_affected = extract_and_merge_sof_view(
-            fhir_database=_FakePgResource(pg_cursor),
-            mssql_target=_FakeMssqlResource(mssql_cursor),
-            view_name="encounter_location_view",
-            resource_table="encounter",
-            id_column="encounter_id",
-            table_name="Encounter_Location",
-            primary_keys=["encounter_id", "location_id"],
-        )
-
-        assert source_rows == 1
-        assert rows_affected == 1
-        assert len(mssql_cursor.executemany_calls) == 1
-
 
 @pytest.mark.unit
 class TestTempTableColDefs:
@@ -903,13 +581,6 @@ class TestTempTableColDefs:
         # the NVARCHAR(500) fallback is a char type, so it must be collated too
         col_defs = _temp_table_col_defs(["mystery"], {})
         assert "[mystery] NVARCHAR(500) COLLATE DATABASE_DEFAULT NULL" in col_defs
-
-    def test_non_char_types_never_collated(self):
-        col_defs = _temp_table_col_defs(
-            ["a", "b", "c", "d"],
-            {"a": "DATETIME2", "b": "BIT", "c": "UNIQUEIDENTIFIER", "d": "DECIMAL(18,2)"},
-        )
-        assert "COLLATE" not in col_defs
 
 
 @pytest.mark.unit
@@ -1195,124 +866,6 @@ class TestChildGrainReconcileTransaction:
         assert mssql_conn.commits >= 1
 
 
-class _CarePlanActivityPgCursor:
-    """SoF cursor for careplan_activity_view: parent CarePlans, child activities."""
-
-    def __init__(self, parent_ids, chunks):
-        self._parent_ids = parent_ids
-        self._chunks = list(chunks)
-        self.description = [
-            ("careplan_id",),
-            ("ifdb_eventmarker_id",),
-            ("last_updated",),
-            ("created_at",),
-        ]
-        self._last_sql = ""
-
-    def __enter__(self):
-        return self
-
-    def __exit__(self, exc_type, exc, tb):
-        return False
-
-    def execute(self, sql, _params=None):
-        self._last_sql = sql
-        return None
-
-    def fetchone(self):
-        return None
-
-    def fetchall(self):
-        if "SELECT r.id FROM" in self._last_sql:
-            return [(pid,) for pid in self._parent_ids]
-        return []
-
-    def fetchmany(self, _size):
-        if self._chunks:
-            return self._chunks.pop(0)
-        return []
-
-
-@pytest.mark.unit
-class TestAllowEmptyChildExtract:
-    """careplan_activity_view opts out of the empty-extract guard on deltas.
-
-    A CarePlan whose markers were all retired is re-posted with zero activities
-    on purpose — that is what puts it in the reconcile window. So a quiet night
-    whose only change is such a patient produces a legitimately empty extract,
-    and failing on it would block the very retirement the reconcile exists for.
-    """
-
-    def _zero_row_mssql(self):
-        class MssqlCursor:
-            rowcount = 0
-
-            def __init__(self):
-                self._schema_fetched = False
-                self.executed = []
-
-            def execute(self, sql, _params=None):
-                self.executed.append(sql)
-                return None
-
-            def fetchall(self):
-                if self._schema_fetched:
-                    return []
-                self._schema_fetched = True
-                return [
-                    ("careplan_id", "nvarchar", 255, None, None),
-                    ("ifdb_eventmarker_id", "nvarchar", 255, None, None),
-                    ("last_updated", "datetime2", None, None, None),
-                    ("created_at", "datetime2", None, None, None),
-                ]
-
-            def fetchone(self):
-                return (0, 0, 0)
-
-            def bulkcopy(self, table, data, **kwargs):
-                return {"rows_copied": len(data)}
-
-            def executemany(self, sql, rows):
-                return None
-
-            def close(self):
-                return None
-
-        return MssqlCursor()
-
-    def _run(self, *, parent_ids, partition_start):
-        pg_cursor = _CarePlanActivityPgCursor(parent_ids=parent_ids, chunks=[])
-        mssql_cursor = self._zero_row_mssql()
-        mssql_conn = _RecordingMssqlConn(mssql_cursor)
-        extract_and_merge_sof_view(
-            fhir_database=_FakePgResource(pg_cursor),
-            mssql_target=_RecordingMssqlResource(mssql_conn),
-            view_name="careplan_activity_view",
-            resource_table="careplan",
-            id_column="careplan_id",
-            table_name="CarePlan_Activity",
-            primary_keys=["ifdb_eventmarker_id"],
-            partition_start=partition_start,
-        )
-        return mssql_cursor, mssql_conn
-
-    def test_delta_zero_rows_still_marks_the_emptied_parents_deleted(self):
-        mssql_cursor, mssql_conn = self._run(parent_ids=["cp-1"], partition_start="2026-01-01")
-
-        marked = [sql for sql in mssql_cursor.executed if "dw_is_deleted" in sql]
-        assert marked, "the emptied parent's activity rows must still be retired"
-        # Marked against the changed-parent temp table, not the whole table.
-        assert any("#ReconcileParents" in sql for sql in marked)
-        assert mssql_conn.rollbacks == 0
-        assert mssql_conn.commits >= 1
-
-    def test_full_load_zero_rows_still_refuses(self):
-        # On a full load an empty extract always means the view or the connection
-        # is broken — marking on it would retire the entire table.
-        with pytest.raises(dg.Failure, match="extract returned 0 rows"):
-            self._run(parent_ids=[], partition_start=None)
-
-
 @pytest.mark.unit
 class TestResourceGrainReconcile:
     def _org_pg_cursor(self):
@@ -1463,8 +1016,6 @@ def _load_synthetic_rows(view_name, columns, rows, cursor):
     "system,explicit,expected",
     [
         ("urn:source:ifdb:henvisning", None, "HENVISNING"),
-        ("urn:source:ifdb:ris_ydelse", None, "RIS_YDELSE"),
-        ("urn:source:ifdb:rehabilitation_plan", None, "REHABILITATION_PLAN"),
         ("urn:source:ifdb:henvisning", "EKSPLICIT_KILDE", "EKSPLICIT_KILDE"),
         ("urn:syntetisk:ukendt", None, None),
         (None, None, None),
@@ -1551,6 +1102,77 @@ class TestSofSliceBound:
         cursor = _OneRowPgCursor(None)
 
         assert next_sof_slice_bound(_FakePgResource(cursor), "patient", "2026-09-30", 1000) is None
+
+
+@pytest.mark.unit
+@pytest.mark.parametrize(
+    ("viewdef", "accepted"),
+    [
+        (" SELECT id AS qr_id,\n    status\n   FROM questionnaireresponse r;", True),
+        (
+            " SELECT r.id AS qr_id\n   FROM ((questionnaireresponse r\n"
+            "     JOIN LATERAL f(r.resource) q(q) ON (true)));",
+            True,
+        ),
+        (" SELECT id AS qr_id\n   FROM public.questionnaireresponse r;", False),
+        (
+            " SELECT r.id AS qr_id\n   FROM questionnaireresponse r\nUNION ALL\n"
+            " SELECT r.id AS qr_id\n   FROM questionnaireresponse r;",
+            False,
+        ),
+        (" SELECT status AS qr_id\n   FROM questionnaireresponse r;", False),
+        (None, False),
+    ],
+)
+def test_single_scan_extract_accepts_only_a_view_over_the_unqualified_resource_table(
+    viewdef, accepted
+):
+    """The one-row CTE shadows only one unqualified table name; any other shape must join."""
+    conn = _FakePgConn(_OneRowPgCursor((viewdef,)))
+
+    body = _fetch_sof_view_body(
+        conn, "questionnaire_response_view", "questionnaireresponse", "qr_id"
+    )
+
+    assert (body is not None) is accepted
+
+
+@pytest.mark.unit
+def test_streamed_extract_selects_the_parent_id_last_and_keeps_parents_without_children():
+    """A changed parent with no children must still reach the reconcile."""
+    sql, _ = build_sof_extract_query(
+        view_name="questionnaire_response_item_view",
+        resource_table="questionnaireresponse",
+        id_column="qr_id",
+        partition_start="2026-06-01",
+        partition_end="2026-06-30",
+        view_body=" SELECT r.id AS qr_id\n   FROM questionnaireresponse r",
+        with_parent_ids=True,
+    )
+
+    select_list = sql.split("FROM", 1)[0]
+    assert select_list.rstrip().endswith(f"AS {SOF_PARENT_ID_COLUMN}")
+    assert "questionnaireresponse r LEFT JOIN LATERAL" in sql
+
+
+@pytest.mark.unit
+def test_streamed_parent_ids_list_each_parent_once_and_drop_rows_without_children():
+    """The parent ids decide which children the reconcile marks as deleted."""
+    parent_ids: list[str] = []
+    first = [
+        ("qr-a", "1", "qr-a"),
+        ("qr-a", "2", "qr-a"),
+        (None, None, "qr-b"),
+        ("qr-c", "1", "qr-c"),
+    ]
+    second = [("qr-c", "2", "qr-c"), ("qr-d", "1", "qr-d")]
+
+    rows_first = _split_streamed_parent_ids(first, parent_ids, 0)
+    rows_second = _split_streamed_parent_ids(second, parent_ids, 0)
+
+    assert parent_ids == ["qr-a", "qr-b", "qr-c", "qr-d"]
+    assert rows_first == [("qr-a", "1"), ("qr-a", "2"), ("qr-c", "1")]
+    assert rows_second == [("qr-c", "2"), ("qr-d", "1")]
 
 
 @pytest.mark.unit

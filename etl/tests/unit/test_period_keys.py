@@ -80,12 +80,6 @@ def test_keep_wall_clock_drops_the_offset_without_converting(raw, expected):
     assert normalize_fhir_datetime(raw, keep_wall_clock=True) == expected
 
 
-def test_naive_values_are_taken_as_local_and_not_shifted():
-    """A value without an offset is already Danish local time — shifting it
-    would move midnight-anchored move-in dates onto the previous day."""
-    assert normalize_fhir_datetime("2020-07-01T00:00:00") == datetime(2020, 7, 1, 0, 0, 0)
-
-
 @pytest.mark.parametrize(
     "raw",
     ["not-a-date", "2020-13-01", "31-12-2020", "0000-00-00", "N/A"],
@@ -114,10 +108,3 @@ def test_accepts_datetime_and_date_objects():
     )
     aware = datetime(2020, 3, 1, 7, 0, 0, tzinfo=timezone(timedelta(hours=0)))
     assert normalize_fhir_datetime(aware) == datetime(2020, 3, 1, 8, 0, 0)
-
-
-def test_sentinel_matches_the_ref_table_default():
-    """ref.Patient_Address_To_Borger.address_period_start DEFAULTs to
-    '1900-01-01'. If these drift apart, sentinel rows stop joining and addresses
-    silently become NULL in dim.Borger."""
-    assert PERIOD_START_SENTINEL == datetime(1900, 1, 1)

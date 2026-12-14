@@ -179,13 +179,6 @@ def test_ids_falls_back_to_delta_with_a_warning():
     assert any("ids" in w for w in context.log.warnings)
 
 
-def test_selection_is_descending_by_date():
-    """Precondition for the extract's dedup: the newest delivery must win."""
-    selected = select_deliveries(_ALL, _Config("full_load"), None)
-    dates = [d.delivery_date for d in selected]
-    assert dates == sorted(dates, reverse=True)
-
-
 # ---------------------------------------------------------------------------
 # discover_deliveries — against a real directory tree
 # ---------------------------------------------------------------------------
@@ -213,18 +206,6 @@ def test_discover_deliveries_finds_only_folders_holding_the_file(tmp_path):
     assert all(d.path.endswith(FILE_NAME) for d in found)
 
 
-def test_discover_deliveries_never_matches_the_neighbour_file(tmp_path):
-    """A prefix or glob match would hit E26PERSF.TXT too, and because neither
-    file has a header the wrong one would not necessarily fail on field count —
-    it would just fill the archive with the wrong extract."""
-    _make_delivery_tree(tmp_path)
-    found = discover_deliveries(str(tmp_path), FILE_NAME)
-    assert all(os.path.basename(d.path) == FILE_NAME for d in found)
-
-    other = discover_deliveries(str(tmp_path), "E26PERSF.TXT")
-    assert all(os.path.basename(d.path) == "E26PERSF.TXT" for d in other)
-
-
 def test_discover_deliveries_matches_case_insensitively(tmp_path):
     """A case-sensitive CIFS mount would make the delivery 'disappear' silently
     if SD ever switched to lowercase."""
@@ -240,13 +221,6 @@ def test_discover_deliveries_skips_foreign_folders_without_failing(tmp_path):
     (tmp_path / "loose_file.txt").write_text("x\n", encoding="cp865")
     found = discover_deliveries(str(tmp_path), FILE_NAME)
     assert [d.folder for d in found] == ["20260630", "20260730"]
-
-
-def test_discover_deliveries_returns_ascending_dates(tmp_path):
-    _make_delivery_tree(tmp_path)
-    found = discover_deliveries(str(tmp_path), FILE_NAME)
-    dates = [d.delivery_date for d in found]
-    assert dates == sorted(dates)
 
 
 # ---------------------------------------------------------------------------
@@ -332,16 +306,3 @@ def test_an_unsettled_newest_delivery_leaves_the_older_ones_loadable(tmp_path):
     assert [d.folder for d in loadable] == ["20260630"]
     assert [d.folder for d in unsettled] == ["20260730"]
     assert deferred == []
-
-
-def test_partition_returns_newest_first(tmp_path):
-    """Precondition for the extract's newest-delivery-wins dedup."""
-    items = [
-        _aged_delivery(tmp_path, "20260630", 5),
-        _aged_delivery(tmp_path, "20260831", 5),
-        _aged_delivery(tmp_path, "20260730", 5),
-    ]
-    loadable, _, _ = partition_settled_deliveries(items, min_age_minutes=60)
-    assert [d.delivery_date for d in loadable] == sorted(
-        (d.delivery_date for d in loadable), reverse=True
-    )

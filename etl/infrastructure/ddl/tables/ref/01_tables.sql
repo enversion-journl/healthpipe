@@ -22,6 +22,10 @@
 --   * ref.PatientIdentity            — which identities belong to the same citizen.
 --   * ref.BeskyttetPatientKommune    — municipality per address period for a
 --                                      citizen with name and address protection.
+--   * ref.CPRAdresseUUID             — street name and postcode per CPR address UUID,
+--                                      from the current addresses.
+--   * ref.CPRVejadresse              — street name and postcode per CPR road code
+--                                      and house number, from the current addresses.
 --
 -- dso_infra_ref does not load this file; the ref tables DSO serves are in
 -- 02_staging_and_dso.sql. See data_lineage/dim/dim_borger.yml notes for the
@@ -497,6 +501,60 @@ BEGIN
         [dw_timestamp_insert]  DATETIME2(0)  NOT NULL CONSTRAINT [DF_BeskyttetPatientKommune_dw_timestamp_insert] DEFAULT CAST(SYSUTCDATETIME() AS datetime2(0)),
         [dw_timestamp_update]  DATETIME2(0)  NOT NULL CONSTRAINT [DF_BeskyttetPatientKommune_dw_timestamp_update] DEFAULT CAST(SYSUTCDATETIME() AS datetime2(0)),
         CONSTRAINT [PK_Ref_BeskyttetPatientKommune] PRIMARY KEY CLUSTERED ([patient_id], [periode_start])
+    ) ON [PRIMARY];
+END
+GO
+
+-- ============================================================================
+-- ref.CPRAdresseUUID — street name and postcode for CPR's address UUIDs
+--
+-- CPR's historical addresses (record 023) carry the address UUID but no street
+-- name or postcode. The current addresses of all persons (002, 003) carry both,
+-- and this table collects them per UUID; street and postcode are left empty when
+-- the residents of the address do not agree on one. Rows are added and corrected,
+-- never removed. Staging only; never synced.
+-- ============================================================================
+IF NOT EXISTS (SELECT * FROM sys.objects WHERE object_id = OBJECT_ID(N'[ref].[CPRAdresseUUID]') AND type = 'U')
+BEGIN
+    CREATE TABLE [ref].[CPRAdresseUUID] (
+        -- Lower case, as the register contribution looks it up.
+        [adresse_uuid]         NVARCHAR(36)  NOT NULL,
+        [vejnavn]              NVARCHAR(40)  NULL,
+        [postnr]               NVARCHAR(4)   NULL,
+        [postdistrikt]         NVARCHAR(20)  NULL,
+        [dw_timestamp_insert]  DATETIME2(0)  NOT NULL CONSTRAINT [DF_CPRAdresseUUID_dw_timestamp_insert] DEFAULT CAST(SYSUTCDATETIME() AS datetime2(0)),
+        [dw_timestamp_update]  DATETIME2(0)  NOT NULL CONSTRAINT [DF_CPRAdresseUUID_dw_timestamp_update] DEFAULT CAST(SYSUTCDATETIME() AS datetime2(0)),
+        CONSTRAINT [PK_Ref_CPRAdresseUUID] PRIMARY KEY CLUSTERED ([adresse_uuid])
+    ) ON [PRIMARY];
+END
+GO
+
+-- ============================================================================
+-- ref.CPRVejadresse — street name and postcode for CPR's road codes
+--
+-- CPR's historical addresses (record 023) carry municipality, road code and house
+-- number but no street name or postcode. The current addresses of all persons
+-- (002, 003) carry both, and this table collects them: one row per road
+-- (husnummer = '') with the street name, and one row per house number with its
+-- postcode. A road with more than one postcode has no postcode on the road row.
+-- Rows are added and corrected, never removed, so a road keeps its name after
+-- its last resident has moved. The register contribution uses it only for a
+-- historical address whose UUID gives no street. Staging only; never synced.
+-- ============================================================================
+IF NOT EXISTS (SELECT * FROM sys.objects WHERE object_id = OBJECT_ID(N'[ref].[CPRVejadresse]') AND type = 'U')
+BEGIN
+    CREATE TABLE [ref].[CPRVejadresse] (
+        -- kommunekode (4) + vejkode (4) + husnummer (up to 4; empty on the road row).
+        [noegle]               NVARCHAR(12)  NOT NULL,
+        [kommunekode]          NVARCHAR(4)   NOT NULL,
+        [vejkode]              NVARCHAR(4)   NOT NULL,
+        [husnummer]            NVARCHAR(4)   NOT NULL,
+        [vejnavn]              NVARCHAR(40)  NULL,
+        [postnr]               NVARCHAR(4)   NULL,
+        [postdistrikt]         NVARCHAR(20)  NULL,
+        [dw_timestamp_insert]  DATETIME2(0)  NOT NULL CONSTRAINT [DF_CPRVejadresse_dw_timestamp_insert] DEFAULT CAST(SYSUTCDATETIME() AS datetime2(0)),
+        [dw_timestamp_update]  DATETIME2(0)  NOT NULL CONSTRAINT [DF_CPRVejadresse_dw_timestamp_update] DEFAULT CAST(SYSUTCDATETIME() AS datetime2(0)),
+        CONSTRAINT [PK_Ref_CPRVejadresse] PRIMARY KEY CLUSTERED ([noegle])
     ) ON [PRIMARY];
 END
 GO

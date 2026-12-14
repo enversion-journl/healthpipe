@@ -429,7 +429,7 @@ All jobs are centralized in `etl/jobs/`:
 | `fhir_ifdb_jobs.py` | `sfi_datapoint_reconciliation_job` | Manual/periodic SFI_datapoint rebuild |
 | `fhir_sof_jobs.py` | `codesystem_sfi_sync_job` | Operator-triggered `codesystem.sfi_*` rebuild + DSO sync |
 
-Schedules live in `schedules/ifdb_dfm_schedules.py` (`ifdb_dfm_daily_schedule`, daily 06:00) and `schedules/fhir_schedules.py` (the weekly CodeSystem refresh).
+Schedules live in `schedules/ifdb_dfm_schedules.py` (`ifdb_dfm_daily_schedule`, daily 23:00) and `schedules/fhir_schedules.py` (the weekly CodeSystem refresh).
 
 ## Implementation Checklist
 
@@ -558,6 +558,8 @@ One extension URL is used across **Patient**, **Encounter**, **EpisodeOfCare**, 
 | 0 | Not deleted (IFDB `SLETTET` / `DELETED` absent or zero) |
 | 1 | Deleted (source soft-delete flag, or quality check: row no longer in IFDB but resource still in FHIR) |
 
+**Patient** is the exception: a row deleted in IFDB still gets 0 when the CPR register uses the person's number (see [the decision log for Patient](../contracts/beslutningslog_patient.md#slettemarkør)).
+
 **Transforms** always emit the extension on IFDB-backed resources (`valueInteger` 0 or 1). For **Encounter** and **EpisodeOfCare**, when the source deletion flag is set, `DSA.FHIR.utils.status_mapping` maps FHIR `status` to `entered-in-error` in addition to the extension.
 
 **Quality check**: `fhir_quality_check_deleted_resources` (`data_quality/fhir_deleted_resource_checks.py`) loads IFDB-linked identifiers from the FHIR PostgreSQL store, checks existence in Oracle IFDB in chunks, and sets `urn:fhir:isDeleted=1` on orphans via direct JSONB `UPDATE` (no Python-side FHIR parsing).
@@ -566,7 +568,9 @@ One extension URL is used across **Patient**, **Encounter**, **EpisodeOfCare**, 
 
 ### Time zones in `dateTime`
 
-IFDB sends Danish local time without an offset, and `fhir_datetime` labels a naive value `+00:00` without converting it. Never read that offset as UTC: set `keep_datetime_wall_clock` on the table config in `etl/DSA/FHIR/utils/sql_on_fhir/sof_utils.py`, and never convert the value with `AT TIME ZONE` in a migration. A pure date stays a FHIR `date` without an offset.
+IFDB sends Danish local time without an offset. Every IFDB producer writes a timestamp with `ifdb_datetime_to_fhir` (or `to_fhir_instant` for an `instant`) in `etl/DSA/FHIR/utils/ifdb/transforms.py`: the wall-clock time stays, and the Europe/Copenhagen offset is added (`+01:00` in winter, `+02:00` in summer). The docstring holds the rule for the summer-time transitions. Midnight is a time like any other (`T00:00:00+01:00`); only a value without a time stays a FHIR `date`. A value that does not parse, or whose offset is not whole minutes (local mean time before 1894), is logged and left empty. Never write an IFDB timestamp with `.isoformat()` on a naive `datetime`, and never label it UTC. The one exception is the capacity identifier from `build_capacity_identifier_value` in `etl/DSA/FHIR/utils/ifdb/ward_unit_bed.py`: it keeps the wall-clock time labelled `+00:00` on purpose, because the identifier is the resource's identity and a new format would mint new identifiers for existing resources.
+
+`keep_datetime_wall_clock` on a table config in `etl/DSA/FHIR/utils/sql_on_fhir/sof_utils.py` drops any offset without converting, so `+00:00`, no offset and the Danish offset on the same wall-clock time load alike. Never convert an IFDB value with `AT TIME ZONE` in a migration.
 
 Technical timestamps written by the pipeline itself follow the timestamp convention in `sql_etl_guide.md` ("Timestamps"): UTC, set in code.
 

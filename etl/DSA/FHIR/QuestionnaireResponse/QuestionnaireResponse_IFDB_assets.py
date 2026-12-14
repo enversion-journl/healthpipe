@@ -29,7 +29,8 @@ from DSA.FHIR.utils.ifdb.routing_fallback import (
     resolve_target_with_fallback,
 )
 from DSA.FHIR.utils.ifdb.transforms import normalize_oracle_id
-from DSA.FHIR.utils.ifdb.xml_aktivitetsresultat import (
+from DSA.FHIR.utils.ifdb.ward_unit_bed import parse_archive_datetime
+from DSI.oracle.ifdb_xml.aktivitetsresultat_parser import (
     AktivitetsresultatRow,
     parse_aktivitetsresultat_xml,
 )
@@ -95,7 +96,11 @@ def parse_row(row: dict[str, Any]) -> tuple[list[AktivitetsresultatRow], Any]:
         aktivitets_id = int(raw_id) if raw_id else 0
     except (TypeError, ValueError):
         aktivitets_id = 0
-    return parse_aktivitetsresultat_xml(row.get("XML"), aktivitets_id=aktivitets_id)
+    return parse_aktivitetsresultat_xml(
+        row.get("XML"),
+        aktivitets_id=aktivitets_id,
+        opdateret_tid=parse_archive_datetime(row.get("OPDATERET_TID")),
+    )
 
 
 def _flat_questionnaire_item_key(item: dict) -> tuple[Any, Any]:

@@ -29,6 +29,10 @@ from utils.fhir.identifier_systems import (
     SYSTEM_CPR,
     SYSTEM_IFDB_PATIENT_ID,
 )
+from utils.fhir.is_deleted_extension import (
+    EXTENSION_FHIR_IS_DELETED,
+    build_is_deleted_extension_dict,
+)
 
 # Other EPJ ids are «secondary», or «old» when EPJ has deleted the row; the primary id has no use.
 USE_SECONDARY = "secondary"
@@ -147,6 +151,22 @@ def register_identity_contribution(
     return Contribution(source=SOURCE_CPR, resource=Patient(identifier=identifiers))
 
 
+def without_deletion(contribution: Contribution) -> Contribution:
+    """The EPJ contribution with its deletion marker set to 0; unchanged when it is not set."""
+    if contribution.source != SOURCE_IFDB:
+        raise NotOwner(f"{contribution.source} does not own the deletion marker")
+    data = contribution.resource.dict(exclude_none=True)
+    extensions = data.get("extension") or []
+    if not any(
+        e.get("url") == EXTENSION_FHIR_IS_DELETED and e.get("valueInteger") == 1 for e in extensions
+    ):
+        return contribution
+    data["extension"] = [e for e in extensions if e.get("url") != EXTENSION_FHIR_IS_DELETED] + [
+        build_is_deleted_extension_dict(0)
+    ]
+    return Contribution(source=contribution.source, resource=Patient(**data))
+
+
 __all__ = [
     "USE_OFFICIAL",
     "USE_OLD",
@@ -155,4 +175,5 @@ __all__ = [
     "register_identity_contribution",
     "stub_contribution",
     "with_additional_epj_ids",
+    "without_deletion",
 ]

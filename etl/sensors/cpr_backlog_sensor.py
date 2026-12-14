@@ -13,9 +13,9 @@ starts stopped in all environments and is switched on manually.
 import os
 
 import dagster as dg
+from core.active_runs import job_run_active
 from core.resources import FileShareResource, MSSQLResource, mssql_python
 from DSI.csv_files.cpr import naeste_leverance, sidst_indlaeste_leverance
-from jobs.cpr_jobs import ingest_run_active
 
 SENSOR_NAME = "cpr_backlog_sensor"
 
@@ -28,7 +28,7 @@ TRANSIENT_ERRORS: tuple[type[BaseException], ...] = (OSError, ValueError) + (
 
 def evaluate(context, *, job_name: str, mssql: MSSQLResource, share: FileShareResource):
     """The core of the sensor, kept pure so it can be unit tested without the decorator."""
-    if ingest_run_active(context.instance, job_name):
+    if job_run_active(context.instance, job_name):
         return dg.SkipReason(
             f"{SENSOR_NAME}: a {job_name} run is still active; the next success re-evaluates."
         )

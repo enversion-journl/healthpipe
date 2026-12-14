@@ -50,7 +50,7 @@ eksplicit `vNN` — pinnet kan ikke omgås fra kode.
 ```
 codesystem.<Navn>*    ──►  os2mo_<navn>_export  ──►  os2mo_<navn>_upload  ──►  OS2mo
                             export.CodesystemToOs2mo    upload_file              (OS2MO_FILE_STORE)
-                            + rsyd_<navn>_<YYYYMMDD_HHMMSS>.csv
+                            + region_<navn>_<YYYYMMDD_HHMMSS>.csv
 
         arc.os2mo_org_unit  ◄──  ext.os2mo_org_unit  ◄──  ext_os2mo_org_unit  ◄──  OS2mo
 ```
@@ -214,8 +214,8 @@ byte-identiske filer.
 
 ### Filnavnet
 
-Hver leverance har sit eget navn: `rsyd_<kodesystem>_<YYYYMMDD_HHMMSS>.csv`, fx
-`rsyd_okosted_20261006_013012.csv`. Tidspunktet er, hvornår **sættet blev bygget**,
+Hver leverance har sit eget navn: `region_<kodesystem>_<YYYYMMDD_HHMMSS>.csv`, fx
+`region_okosted_20261006_013012.csv`. Tidspunktet er, hvornår **sættet blev bygget**,
 ikke hvornår det blev uploadet, så en genkørt upload af samme sæt sender samme navn.
 Magentas integration kan dermed se, hvilke leverancer den allerede har behandlet, og
 en fil ændrer sig aldrig, mens den læses. Til gengæld vokser deres file store, så
@@ -250,7 +250,7 @@ bærer ingen mapninger.
 | `navn` | display | display | `participantName` (`Ukendt`, hvis koden mangler i NemHandel) | display (ILS' `navn`) |
 | `dw_is_deleted_codesystem` (kun tabellen) | NULL | SydAX' `Slettet` | NULL | NULL |
 | Mapninger | ingen — vedligeholdes manuelt i OS2mo | ingen — vedligeholdes manuelt i OS2mo | ingen — vedligeholdes manuelt i OS2mo | ingen — vedligeholdes manuelt i OS2mo |
-| Fil | `rsyd_sor_<YYYYMMDD_HHMMSS>.csv` | `rsyd_okosted_<YYYYMMDD_HHMMSS>.csv` | `rsyd_ean_<YYYYMMDD_HHMMSS>.csv` | `rsyd_lager_<YYYYMMDD_HHMMSS>.csv` |
+| Fil | `region_sor_<YYYYMMDD_HHMMSS>.csv` | `region_okosted_<YYYYMMDD_HHMMSS>.csv` | `region_ean_<YYYYMMDD_HHMMSS>.csv` | `region_lager_<YYYYMMDD_HHMMSS>.csv` |
 
 Alle fire kodesystemer og `cm_okosted_to_sor` bygges af `organisation_cs_job`.
 `os2mo_delivery_sensor` starter leverancen, når det job er lykkedes.
@@ -367,7 +367,7 @@ sidst har den.
    opsætning: filen bærer ingen mapninger, og de oprettes manuelt i OS2mo efter
    leverancen, nøglet på de nye kolonnenavne.
 4. Aftal med Magenta, at deres import kender filnavnet
-   (`rsyd_<navn>_<YYYYMMDD_HHMMSS>.csv`).
+   (`region_<navn>_<YYYYMMDD_HHMMSS>.csv`).
 
 Tabel- og egenskabsnavne fra spec'en havner i SQL og skal derfor være rene
 identifikatorer; spec'en afviser alt andet.

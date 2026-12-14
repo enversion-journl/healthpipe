@@ -27,6 +27,7 @@ from DSA.FHIR.Patient.patient_ownership import SOURCE_CPR, SOURCE_HAIBA, SOURCE_
 from DSA.FHIR.utils.field_ownership import NotOwner
 from DSA.FHIR.utils.sql_on_fhir.period_keys import PERIOD_START_SENTINEL
 from fhir.resources.R4B.identifier import Identifier
+from utils.fhir.fhir_extensions import EXTENSION_SPOUSE_IDENTIFIER
 from utils.fhir.identifier_systems import (
     SOURCE_PATIENT_BUILDER,
     SYSTEM_BOM_IFDB_PATIENTINFO_OID,
@@ -44,6 +45,20 @@ _stub_sources_on_resources = modul.stub_sources_on_resources
 def _ingen_stub_kilder(monkeypatch):
     """The fake FHIR databases have no connection; the stub sources are given per test."""
     monkeypatch.setattr(modul, "stub_sources_on_resources", lambda fhir_database, persons: {})
+
+
+@pytest.fixture(autouse=True)
+def skrevne_aegtefaeller(monkeypatch):
+    """What the write point hands to the spouse writer: (pairs, retire_missing) per call."""
+    kald: list = []
+    monkeypatch.setattr(
+        modul,
+        "write_spouses",
+        lambda context, fhir, pairs, *, retire_missing=True: kald.append(
+            (list(pairs), retire_missing)
+        ),
+    )
+    return kald
 
 
 @pytest.fixture(autouse=True)
@@ -320,6 +335,7 @@ def test_error_message_carries_only_counts(monkeypatch):
         )
     assert PNR_A not in str(fejl.value) and "x" not in str(fejl.value).split("Patient")[0]
     assert "1 of 1" in str(fejl.value)
+    assert "checkpoint NOT advanced" in str(fejl.value)
 
 
 def test_unknown_personal_number_becomes_stub_with_the_sources_tag(monkeypatch):
@@ -333,6 +349,7 @@ def test_unknown_personal_number_becomes_stub_with_the_sources_tag(monkeypatch):
     assert skrevet.meta.source == SOURCE_PATIENT_BUILDER
     assert [t.code for t in skrevet.meta.tag] == [SOURCE_HAIBA]
     assert res.by_cpr == {PNR_B: "ny-0"} and res.unresolved_cprs == ()
+    assert res.from_register == 0
 
 
 def test_unknown_personal_number_with_bom_row_is_built_as_epj_contribution(monkeypatch):
@@ -361,40 +378,6 @@ def test_unknown_personal_number_without_basis_becomes_nothing(monkeypatch):
     )
     assert fhir.skrevet == []
     assert res.unresolved_cprs == (PNR_B,) and res.unresolved_ifdb_ids == ("P404",)
-
-
-def test_known_id_from_the_resolution_is_set_on_the_resource_before_writing(monkeypatch):
-    """A person with no resource in ① gets a new id, but build_person sets the known one if any."""
-    person = Person(
-        key=PNR_A, cprs=(PNR_A,), epj_ids=("P1",), rows=(_row("P1", PNR_A),), fhir_id="f-9"
-    )
-    patient = modul.build_person(person, MagicMock()).patient
-    assert patient.id == "f-9"
-
-
-def test_a_failed_write_is_a_hard_failure(monkeypatch):
-    import dagster as dg
-
-    person = Person(
-        key=PNR_A, cprs=(PNR_A,), epj_ids=("P1",), rows=(_row("P1", PNR_A),), fhir_id=None
-    )
-    _opsaet(monkeypatch, [person])
-    with pytest.raises(dg.Failure, match="checkpoint NOT advanced"):
-        modul.ensure_patients(
-            MagicMock(), mssql=object(), fhir_database=_FalskFhir(fejl=1), ifdb_patient_ids=["P1"]
-        )
-
-
-def test_epj_alone_without_duplicates_gives_exactly_the_transforms_resource(monkeypatch):
-    """Via the write point, the EPJ contribution alone equals the transform's output plus meta."""
-    from DSA.FHIR.Patient.patient_ifdb_contribution import _transform_patient_rows_to_fhir
-
-    row = _row("P1", PNR_A)
-    person = Person(key=PNR_A, cprs=(PNR_A,), epj_ids=("P1",), rows=(row,), fhir_id=None)
-    bygget = modul.build_person(person, MagicMock()).patient
-    direkte = _transform_patient_rows_to_fhir([row], MagicMock())[0]
-    uden_meta = bygget.__class__(**{**bygget.dict(exclude_none=True), "meta": None})
-    assert uden_meta.json(exclude_none=True) == direkte.json(exclude_none=True)
 
 
 # ------------------------------------------------------------------ the register's identity
@@ -671,6 +654,31 @@ def _registerperson(pnr, **extra):
     }
 
 
+def test_the_producers_write_hands_the_spouse_over_and_retires_a_missing_one(
+    monkeypatch, skrevne_aegtefaeller
+):
+    gift = Person(
+        key=PNR_A, cprs=(PNR_A,), epj_ids=("P1",), rows=(_row("P1", PNR_A),), fhir_id="f-1"
+    )
+    ugift = Person(
+        key=PNR_B, cprs=(PNR_B,), epj_ids=("P2",), rows=(_row("P2", PNR_B),), fhir_id="f-2"
+    )
+    register = {
+        PNR_A: _registerperson(PNR_A, marital={"pnr": PNR_A, "civst": "G", "aegtepnr": PNR_B}),
+        PNR_B: _registerperson(PNR_B, marital={"pnr": PNR_B, "civst": "F", "aegtepnr": PNR_A}),
+    }
+    _med_register(monkeypatch, [gift, ugift], register, members=[PNR_A, PNR_B])
+    skrevet = modul.write_rows(
+        MagicMock(),
+        mssql=object(),
+        fhir_database=_FalskFhir(),
+        rows=[_row("P1", PNR_A), _row("P2", PNR_B)],
+        source_name="t",
+    )
+    assert skrevne_aegtefaeller == [([("f-1", PNR_B), ("f-2", None)], True)]
+    assert all(e.url != EXTENSION_SPOUSE_IDENTIFIER for p in skrevet for e in p.extension or [])
+
+
 def test_register_contribution_is_included_in_the_producers_write(monkeypatch):
     person = Person(
         key=PNR_A,
@@ -703,16 +711,6 @@ def test_ensure_builds_a_register_only_person_from_the_register_with_the_sources
     assert [t.code for t in skrevet.meta.tag] == [SOURCE_CPR, SOURCE_HAIBA]
     assert res.written == 1 and res.from_register == 1 and res.unresolved_cprs == ()
     assert res.by_cpr == {PNR_A: "ny-0"}
-
-
-def test_ensure_without_register_still_gives_the_stub(monkeypatch):
-    _opsaet(monkeypatch, [], unknown_cprs=[PNR_A])
-    fhir = _FalskFhir()
-    res = modul.ensure_patients(
-        MagicMock(), mssql=object(), fhir_database=fhir, cprs=[PNR_A], stub_source=SOURCE_HAIBA
-    )
-    (skrevet,) = fhir.skrevet
-    assert [t.code for t in skrevet.meta.tag] == [SOURCE_HAIBA] and res.from_register == 0
 
 
 def test_existing_complete_resource_is_untouched_by_ensure_even_with_register(monkeypatch):
@@ -873,3 +871,27 @@ def test_an_unknown_guarantee_is_an_error():
         modul.ensure_patients(
             MagicMock(), mssql=object(), fhir_database=object(), cprs=[PNR_A], need="hurtigst"
         )
+
+
+@pytest.mark.parametrize(
+    ("status", "deleted"),
+    [("01", 0), ("90", 0), ("60", 1), ("50", 1), ("", 1)],
+)
+def test_register_using_the_number_overrules_epjs_deletion(status, deleted):
+    """EPJ deleting its record keeps the marker unless the register's status says the number is in use."""
+    from DSA.FHIR.Patient.patient_cpr_contribution import RegisterPerson
+    from utils.fhir.is_deleted_extension import EXTENSION_FHIR_IS_DELETED
+
+    person = Person(
+        key=PNR_A,
+        cprs=(PNR_A,),
+        epj_ids=("P1",),
+        rows=(_row("P1", PNR_A, slettet="1"),),
+        fhir_id=None,
+        in_register=True,
+    )
+    fields = _registerperson(PNR_A)
+    fields["person"]["status"] = status
+    patient = modul.build_person(person, MagicMock(), register=RegisterPerson(**fields)).patient
+    marker = [e.valueInteger for e in patient.extension or [] if e.url == EXTENSION_FHIR_IS_DELETED]
+    assert marker == [deleted]

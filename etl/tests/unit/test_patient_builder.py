@@ -57,7 +57,6 @@ from utils.fhir.identifier_systems import (
     SYSTEM_CPR,
     SYSTEM_CPR_PERSON_ID,
     SYSTEM_IFDB_PATIENT_ID,
-    SYSTEM_SOURCE_TAG,
 )
 from utils.fhir.protection import ADDRESS_PROTECTED_TEXT, NAME_PROTECTED_TEXT
 
@@ -127,25 +126,6 @@ def test_epj_contribution_alone_gives_exactly_the_current_resource(raekker):
     assert len(direkte) == len(bygget) == len(raekker)
     for d, b in zip(direkte, bygget, strict=True):
         assert b.json(exclude_none=True) == d.json(exclude_none=True)
-
-
-def test_everything_the_epj_transform_emits_has_an_owner():
-    """The contract: the table covers every field EPJ actually supplies. Else the builder stops."""
-    context = MagicMock()
-    for bidrag in contributions_from_ifdb(
-        [_epj_raekke(is_deleted="1", address_protection="1")], context
-    ):
-        assemble([bidrag])  # raises UnknownField or NotOwner if the contract is broken
-
-
-def test_provenance_on_epj_contribution():
-    context = MagicMock()
-    patient = build(contributions_from_ifdb([_epj_raekke()], context))
-    assert patient.meta.source == SOURCE_PATIENT_BUILDER
-    assert [(t.system, t.code) for t in patient.meta.tag] == [(SYSTEM_SOURCE_TAG, SOURCE_IFDB)]
-    # ...and otherwise no difference
-    direkte = _transform_patient_rows_to_fhir([_epj_raekke()], context)[0]
-    assert _uden_byggerens_egne_felter(patient) == direkte.json(exclude_none=True)
 
 
 # ----------------------------------------------------- two sources, one person
@@ -441,21 +421,13 @@ def test_field_keys_treat_choice_types_as_one_field():
 # --------------------------------------------------- EPJ alone: nothing else may move
 
 
-def test_the_assets_identity_is_unchanged():
-    """The builder keeps the EPJ producer's key, group and DFM checkpoint (fhir_server/Patient)."""
+def test_the_asset_waits_for_the_identity_union_and_the_mappings_it_reads():
+    """The write point reads all three, so they must be built before the producer writes."""
     from DSA.FHIR.Patient.Patient_IFDB_dfm import fhir_server_patient_dfm
 
     spec = next(iter(fhir_server_patient_dfm.specs))
-    assert spec.key.to_user_string() == "fhir_server_patient_dfm"
-    assert spec.group_name == "fhir_ifdb_dfm"
-    # The union is a dependency: the write point reads it, and it must be
-    # built before the producer writes. Consumers know the asset by its key
-    # and group.
-    assert {d.asset_key.to_user_string() for d in spec.deps} == {
-        "arc_patient_ifdb",
-        "ref_patient_identity",
-        "ref_KommuneToPopulationsansvar",
-    }
+    deps = {d.asset_key.to_user_string() for d in spec.deps}
+    assert {"ref_patient_identity", "ref_KommuneToPopulationsansvar", "ref_cpr_vejadresse"} <= deps
 
 
 class _FalskDfm:

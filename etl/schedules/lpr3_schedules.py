@@ -7,16 +7,9 @@
 """Daily LPR3 delivery detection; weekly and monthly files share one checkpoint."""
 
 import dagster as dg
+from core.active_runs import job_run_active
 from core.branch_postfix import get_postfixed_name
 from jobs.lpr3_jobs import lpr3_freshness_job, lpr3_ingest_job
-
-_ACTIVE_STATUSES = [
-    dg.DagsterRunStatus.QUEUED,
-    dg.DagsterRunStatus.NOT_STARTED,
-    dg.DagsterRunStatus.STARTING,
-    dg.DagsterRunStatus.STARTED,
-    dg.DagsterRunStatus.CANCELING,
-]
 
 
 @dg.schedule(
@@ -32,13 +25,7 @@ _ACTIVE_STATUSES = [
 )
 def lpr3_ingest_daily_schedule(context: dg.ScheduleEvaluationContext):
     # A full load can outlast a day; a second run would fail on the landing claim.
-    active = context.instance.get_run_records(
-        filters=dg.RunsFilter(
-            job_name=get_postfixed_name(lpr3_ingest_job.name), statuses=_ACTIVE_STATUSES
-        ),
-        limit=1,
-    )
-    if active:
+    if job_run_active(context.instance, get_postfixed_name(lpr3_ingest_job.name)):
         return dg.SkipReason("An lpr3_ingest_job run is still active")
     return dg.RunRequest()
 

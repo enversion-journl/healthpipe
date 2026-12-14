@@ -9,32 +9,32 @@ dso_lineage:
   TableName: fct.Budget
   Domain: [ERP]
   Description: "Budgetfaktatabel — én række pr. budgetpost fra SydAX"
-  Grain: "Én række pr. budgetpost, identificeret ved dw_ek_Budget (fra map.Budget)"
+  Grain: "Én række pr. budgetpost, identificeret ved dw_ek_Budget"
 
   SourceSystems:
     - sydax: [Finans.Budgetpost, Finans.Budgetmodel, Finans.OmkostningsstedHierarki]
 
   Columns:
-    dw_ek_Budget:             { Type: PK, DataType: INT }
-    bk_ref_ledgerbudget_id:    { DataType: NVARCHAR(100), Source: [sydax.Finans.Budgetpost.ref_LedgerbudgetId] }
+    dw_ek_Budget:             { Type: PK, DataType: INT, Description: "Nøgle til budgetposten." }
+    bk_ref_ledgerbudget_id:    { DataType: NVARCHAR(100), Source: [sydax.Finans.Budgetpost.ref_LedgerbudgetId], Description: "Budgetpostens id i SydAX; identificerer budgetposten entydigt." }
 
-    dw_ek_BudgetEgenskaber: { Type: FK, DataType: INT, Source: [sydax.Finans.Budgetpost.ref_BudgetmodelId, sydax.Finans.Budgetmodel.Budgetmodelnummer, sydax.Finans.Budgetmodel.Budgetmodeltype] }
-    dw_ek_Kontoplan:        { Type: FK, DataType: INT, Source: [sydax.Finans.Budgetpost.FinanskontoId] }
-    dw_ek_Okosted:          { Type: FK, DataType: INT, FK-Target: dim.Okosted, Source: [sydax.Finans.OmkostningsstedHierarki.nummer1..nummer20], Expr: "Dybeste ikke-NULL niveau (nummer20..nummer1) → map.Okosted via clean_code_Okosted" }
+    dw_ek_BudgetEgenskaber: { Type: FK, DataType: INT, Source: [sydax.Finans.Budgetmodel.ref_BudgetmodelId, sydax.Finans.Budgetmodel.Budgetmodelnummer, sydax.Finans.Budgetmodel.Budgetmodeltype], Description: "Nøgle til budgetmodel og budgetpostens egenskaber i dim.BudgetEgenskaber." }
+    dw_ek_Kontoplan:        { Type: FK, DataType: INT, Source: [sydax.Finans.Budgetpost.FinanskontoId], Description: "Nøgle til finanskontoen, budgetposten er budgetteret på." }
+    dw_ek_Okosted:          { Type: FK, DataType: INT, FK-Target: dim.Okosted, Source: [sydax.Finans.OmkostningsstedHierarki.nummer1..nummer20], Expr: "Dybeste ikke-NULL niveau (nummer20..nummer1) → map.Okosted via clean_code_Okosted", Description: "Nøgle til omkostningsstedet, budgetposten er budgetteret på; det dybeste udfyldte niveau i hierarkiet." }
 
-    dw_ek_Dato_budget:          { Type: FK, DataType: INT, Source: [sydax.Finans.Budgetpost.Budgetdato] }
-    dato_tid_budget:             { DataType: DATETIME2, Source: [sydax.Finans.Budgetpost.Budgetdato] }
-    dw_ek_Dato_budget_adopted:   { Type: FK, DataType: INT, Source: [sydax.Finans.Budgetpost.BudgetAdoptedDate] }
-    dato_tid_budget_adopted:      { DataType: DATETIME2, Source: [sydax.Finans.Budgetpost.BudgetAdoptedDate] }
-    dw_ek_Dato_budget_oprettet:  { Type: FK, DataType: INT, Source: [sydax.Finans.Budgetpost.Oprettelsestidspunkt] }
-    dato_tid_budget_oprettet:     { DataType: DATETIME2, Source: [sydax.Finans.Budgetpost.Oprettelsestidspunkt] }
-    dw_ek_Dato_budget_aendret:   { Type: FK, DataType: INT, Source: [sydax.Finans.Budgetpost.SidstAendretTidspunkt] }
-    dato_tid_budget_aendret:      { DataType: DATETIME2, Source: [sydax.Finans.Budgetpost.SidstAendretTidspunkt] }
+    dw_ek_Dato_budget:          { Type: FK, DataType: INT, Source: [sydax.Finans.Budgetpost.Budgetdato], Description: "Datoen, budgetposten gælder for." }
+    dato_tid_budget:             { DataType: DATETIME2, Source: [sydax.Finans.Budgetpost.Budgetdato], Description: "Tidspunktet, budgetposten gælder for." }
+    dw_ek_Dato_budget_adopted:   { Type: FK, DataType: INT, Source: [sydax.Finans.Budgetpost.BudgetAdoptedDate], Description: "Datoen, hvor budgetposten blev vedtaget." }
+    dato_tid_budget_adopted:      { DataType: DATETIME2, Source: [sydax.Finans.Budgetpost.BudgetAdoptedDate], Description: "Tidspunktet, hvor budgetposten blev vedtaget." }
+    dw_ek_Dato_budget_oprettet:  { Type: FK, DataType: INT, Source: [sydax.Finans.Budgetpost.Oprettelsestidspunkt], Description: "Datoen, hvor budgetposten blev oprettet." }
+    dato_tid_budget_oprettet:     { DataType: DATETIME2, Source: [sydax.Finans.Budgetpost.Oprettelsestidspunkt], Description: "Tidspunktet, hvor budgetposten blev oprettet." }
+    dw_ek_Dato_budget_aendret:   { Type: FK, DataType: INT, Source: [sydax.Finans.Budgetpost.SidstAendretTidspunkt], Description: "Datoen, hvor budgetposten sidst blev ændret." }
+    dato_tid_budget_aendret:      { DataType: DATETIME2, Source: [sydax.Finans.Budgetpost.SidstAendretTidspunkt], Description: "Tidspunktet, hvor budgetposten sidst blev ændret." }
 
-    budgetbeloeb:       { Type: Measure, DataType: DECIMAL(30,12), Source: [sydax.Finans.Budgetpost.Budgetbeloeb] }
-    budgetbeloeb_valuta: { Type: Measure, DataType: DECIMAL(30,12), Source: [sydax.Finans.Budgetpost.BudgetbeloebValuta] }
+    budgetbeloeb:       { Type: Measure, DataType: DECIMAL(30,12), Source: [sydax.Finans.Budgetpost.Budgetbeloeb], Description: "Budgetbeløbet." }
+    budgetbeloeb_valuta: { Type: Measure, DataType: DECIMAL(30,12), Source: [sydax.Finans.Budgetpost.BudgetbeloebValuta], Description: "Budgetbeløb i valuta, som det er registreret på budgetposten." }
 
-    dw_haendelsestidspunkt: { DataType: DATETIME2, Source: [sydax.Finans.Budgetpost.Oprettelsestidspunkt] }
+    dw_haendelsestidspunkt: { DataType: DATETIME2, Source: [sydax.Finans.Budgetpost.Oprettelsestidspunkt], Description: "Tidspunktet, hvor budgetposten blev oprettet." }
 
   Notes:
-    - "SOR organisation for reporting: opløses via conceptmap.OkostedToSOR (vw_okosted_to_sor: dw_ek_Okosted → dw_ek_Organisation_target). fct.Budget has no dw_ek_Organisation column."
+    - "SOR-organisation til rapportering fås via conceptmap.OkostedToSOR (dw_ek_Okosted til dw_ek_Organisation_target). fct.Budget har ingen dw_ek_Organisation-kolonne."

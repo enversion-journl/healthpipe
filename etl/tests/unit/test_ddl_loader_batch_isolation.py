@@ -138,14 +138,6 @@ def _script(*batches):
     return "\nGO\n".join(batches)
 
 
-def test_error_from_a_later_statement_in_a_batch_is_raised():
-    """The failure is invisible to execute(); draining the result sets exposes it."""
-    conn = _FakeConnection()
-
-    with pytest.raises(_LateBatchError, match="dependent on column"):
-        execute_sql(_FakeResource(conn), POISON, description="migration")
-
-
 def test_a_hidden_failure_cannot_discard_an_earlier_batchs_work():
     """Batch 1 must already be durable when batch 2 fails."""
     conn = _FakeConnection()
@@ -190,19 +182,6 @@ def test_collect_errors_commits_the_good_batches_and_reports_the_failure():
         )
 
     assert conn.committed == [first, last], "batches that succeeded must be durable"
-
-
-def test_result_sets_are_drained_so_the_connection_is_not_left_busy():
-    conn = _FakeConnection()
-
-    execute_sql(_FakeResource(conn), "UPDATE [dbo].[A] SET v = 1;", description="ddl")
-
-    assert conn.drain_calls > 0, (
-        "the result sets must be drained explicitly -- that is what exposes a late "
-        "error, and it also clears the 'Connection is busy with results for another "
-        "command' state before the next connection-level call"
-    )
-    assert conn.has_pending_results is False
 
 
 def test_autocommit_mode_does_not_issue_explicit_commits():

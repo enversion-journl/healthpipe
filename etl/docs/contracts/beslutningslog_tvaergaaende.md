@@ -269,9 +269,60 @@ organisationsnøgle pr. rolle (se nedenfor). Mekanikken står i
   anden ændring.
 
 **`EpisodeOfCare.period_start`/`period_end` er `DATETIME2(0)` med klokkeslættet, som IFDB
-leverer det.** IFDB leverer dansk lokaltid, men FHIR-værdien bærer `+00:00` uden at være
-omregnet. Offset fjernes ved indlæsningen uden omregning, og sekunddele afkortes.
+leverer det.** Offset fjernes ved indlæsningen uden omregning, og sekunddele afkortes, så
+`+00:00`, intet offset og dansk offset på samme vægurstid giver samme værdi.
 *Aftager:* værdien er dansk lokaltid uden offset; den er ikke UTC.
+
+## Borgernøgler på fct- og dm-tabellerne
+
+**`dw_sk_Borger` og `populationsansvar` på de fct- og dm-tabeller, der står i
+`BORGER_KEYS_CONFIG`.** Et fælles trin sætter dem efter samme regel som på de flade tabeller.
+Tabellerne står under "Tabellerne" i `etl/docs/architecture/dwh_borger_keys.md`.
+
+- **Versionen gælder på rækkens `dw_haendelsestidspunkt`**, medmindre tabellen er sat op med
+  en anden tidspunktskolonne. *Aftager:* på `fct.Udredningsforloeb` er versionen den, der
+  gjaldt ved forløbets start, ikke ved opgørelsen.
+- **En negativ `dw_ek_Borger` føres uændret over.** -1, -2 og -99 betyder det samme i
+  `dw_sk_Borger` som i `dw_ek_Borger`. Ud over det er `dw_sk_Borger` -1, når rækken mangler et
+  tidspunkt, eller borgeren ikke har en levende version på tidspunktet. *Aftager:* en række
+  med en kendt borger kan godt have `dw_sk_Borger` -1, og et view, der joiner på
+  `dw_sk_Borger`, finder sentinelrækken -1 i `dim.Borger`.
+- **`populationsansvar` kommer fra den version, `dw_sk_Borger` peger på**, og er NULL uden
+  version, som på de flade tabeller.
+- **En borgerændring flytter `dw_timestamp_update`, selvom kilden ikke har leveret noget.**
+  Kun rækker, hvor `dw_sk_Borger` eller `populationsansvar` ændres, skrives. *Aftager:* en
+  aftager, der læser deltaer fra en fct-tabel, ser også rækker, som kilden ikke har ændret.
+
+## Tidspunkter fra IFDB
+
+**Et tidspunkt fra IFDB bærer dansk offset.** IFDB leverer dansk vægurstid uden tidszone.
+FHIR-værdien beholder vægurstiden og får Europe/Copenhagen-offsettet: `+01:00` om vinteren og
+`+02:00` om sommeren, fx `2025-07-01T08:30:00+02:00`. Det gælder også tidspunkter i
+`valueString` (fx `Procedure.ifdb_modified_at` og `opdateret_tid`) og klinisk indtastede
+SFI-værdier. *Aftager:* teksten kan læses som et entydigt tidspunkt; vægurstiden er dansk tid.
+
+**Ved overgangen til vintertid får 02:00–02:59 sommertid.** Timen findes to gange, og IFDB
+skelner ikke. Værdien får den første forekomsts offset, `+02:00`. *Aftager:* et tidspunkt i den
+anden forekomst står én time for tidligt.
+
+**Ved overgangen til sommertid får 02:00–02:59 vintertid.** Timen findes ikke. Værdien beholder
+vægurstiden og får `+01:00`, som er samme øjeblik som 03:00–03:59 sommertid. *Aftager:* omregnet
+til dansk tid lander værdien en time senere end teksten.
+
+**Midnat er et tidspunkt, ikke en dato.** Oracle `DATE` har altid et klokkeslæt, og koden kan
+ikke se, om kolonnen er en ren dato. `00:00:00` skrives derfor som `T00:00:00+01:00`. Kun en
+værdi uden klokkeslæt i kilden (`2025-01-15` eller kompakt `20250115`) bliver en FHIR `date`.
+*Aftager:* en ren dato i IFDB står som midnat med offset.
+
+**En værdi, der ikke kan læses, udelades og logges.** Det gælder også et årstal før 1894, hvor
+dansk tid ikke har et offset i hele minutter. *Aftager:* et tomt felt kan skyldes en ulæselig
+kildeværdi; loggen fra kørslen viser værdien.
+
+**To producere afviger fra reglen om ulæselige værdier.** Et `QuestionnaireResponse`-svar af
+typen dato eller tidspunkt, der ikke kan læses, beholdes som `valueString` med kildens råtekst.
+En `EpisodeOfCare`-periode i CLOB-form, der ikke kan læses, stopper kørslen med en fejl.
+*Aftager:* et SFI-svar kan stå som tekst i stedet for dato; en ulæselig EpisodeOfCare-periode
+når ikke FHIR-lageret, før kilden er rettet.
 
 ## Delta og ændringsopdagelse
 

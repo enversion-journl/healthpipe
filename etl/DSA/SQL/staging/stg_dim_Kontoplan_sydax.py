@@ -7,226 +7,342 @@
 """
 Staging Asset: Kontoplan from SydAX (Dimension Layer)
 
-Aggregate SydAX kontoplan data at clean_code_Kontoplan level with full hierarchy
-attributes, built directly from the arc.sydax_* konto/hierarchy archives.
+One row per FinanskontoId, built from the arc.sydax_* archives:
 
-The hierarchy joins (finanskonto -> hovedkonto/gruppering/art/funktion/dranst +
-finanskonto_omkostningssted -> omkostningssted_hierarki) are all keyed on
-FinanskontoId, so the chart of accounts is reconstructed at account grain
-without going through the postering pre-staging. This also enriches accounts
-that have no postings (previously NULL hierarchy).
+- the newest version of the account;
+- its path in the cost-centre hierarchy (s1-s20), its own omkostningssted,
+  afdeling and virksomhedsenhed (kontostrengen), each the current version of the
+  key on the account (os_RECID, afd_RECID, ve_RECID). The path rule lives in
+  DSA/SQL/common/kontoplan_sti.py;
+- its hovedkonto through the link arc.sydax_finanskonto_hovedkonto, and from the
+  hovedkonto F1-F3, D1, G1 and, through arc.sydax_finanskonto_gruppering_autoriseret,
+  the autoriseret gruppering's text;
+- its gruppering, art and ejerforhold.
+
+A link points at versions through version ids (HovedkontoId, G1Id, EjerforholdId).
+Staging maps each id to its row's AX key or code and joins on that, so a link to an
+older version still finds the current one.
 """
 
 from core.resources import MSSQLResource
 from dagster import AssetExecutionContext, AssetKey, MaterializeResult, asset
+from DSA.CodeSystem.okosted.okosted import MAX_LEVELS
+from DSA.SQL.common.kontoplan_sti import (
+    KONTO_STI_CTES,
+    KONTO_STI_FROM,
+    STI_BLAD_NUMMER_SQL,
+    STI_NIVEAU_SQL,
+)
+from DSA.SQL.common.okosted_kode import okosted_kode_sql
 
-STG_SQL = """
-    ;WITH konto_dedup AS (
-        SELECT *,
-               ROW_NUMBER() OVER (
-                   PARTITION BY [FinanskontoId]
-                   ORDER BY [EndDateTime] DESC, [StartDateTime] DESC, [dw_timestamp_update] DESC
-               ) AS _rn
-        FROM [arc].[sydax_finanskonto]
-        WHERE [FinanskontoId] IS NOT NULL
+_NIVEAUER = range(1, MAX_LEVELS + 1)
+
+
+def _blank_to_null(column: str) -> str:
+    return f"NULLIF(LTRIM(RTRIM({column})), '')"
+
+
+def _version_id_cte(name: str, table: str, version_id: str, key: str) -> str:
+    """CTE of the AX key or code that each version id in an archive belongs to."""
+    return f"""{name} AS (
+        SELECT * FROM (
+            SELECT t.[Kildesystem], t.[{version_id}], t.[{key}], ROW_NUMBER() OVER (
+                PARTITION BY t.[Kildesystem], t.[{version_id}]
+                ORDER BY t.[EndDateTime] DESC, t.[StartDateTime] DESC, t.[{key}]
+            ) AS _rn
+            FROM [arc].[{table}] t
+        ) v WHERE v._rn = 1
+    )"""
+
+
+# (column, expression) for every column of stg.dim_Kontoplan_sydax.
+_COLUMNS: list[tuple[str, str]] = [
+    (
+        "clean_code_Kontoplan",
+        "'KONTOPLAN_' + UPPER(LTRIM(RTRIM(REPLACE("
+        "CAST(konto.[FinanskontoId] AS NVARCHAR(100)), ' ', ''))))",
     ),
-    omkost_link_dedup AS (
-        SELECT *,
-               ROW_NUMBER() OVER (
-                   PARTITION BY [FinanskontoOmkostningsstedid]
-                   ORDER BY [EndDateTime] DESC, [StartDateTime] DESC, [dw_timestamp_update] DESC
-               ) AS _rn
-        FROM [arc].[sydax_finanskonto_omkostningssted]
+    ("finanskonto_id", "CAST(konto.[FinanskontoId] AS BIGINT)"),
+    ("kontonummer", "konto.[Kontonummer]"),
+    ("er_lukket", "CAST(konto.[ErLukket] AS BIT)"),
+    ("hovedkontonummer", "CAST(hk.[Hovedkontonummer] AS NVARCHAR(20))"),
+    ("tekst_hovedkonto", "CAST(hk.[Hovedkontotekst] AS NVARCHAR(60))"),
+    ("f1", "CAST(hk.[F1] AS NVARCHAR(50))"),
+    ("f2", "CAST(hk.[F2] AS NVARCHAR(50))"),
+    ("f3", "CAST(hk.[F3] AS NVARCHAR(50))"),
+    ("d1", "CAST(hk.[D1] AS NVARCHAR(50))"),
+    ("g1", "CAST(hk.[G1] AS NVARCHAR(50))"),
+    ("tekst_f1", "CAST(funk_f1.[FunktionTekst] AS NVARCHAR(255))"),
+    ("tekst_f2", "CAST(funk_f2.[FunktionTekst] AS NVARCHAR(255))"),
+    ("tekst_f3", "CAST(funk_f3.[FunktionTekst] AS NVARCHAR(255))"),
+    ("tekst_d1", "CAST(dr.[D1Tekst] AS NVARCHAR(255))"),
+    ("tekst_g1", "CAST(ga.[G1Tekst] AS NVARCHAR(255))"),
+    ("g2", "CAST(grp.[Grupperingsnummer] AS NVARCHAR(50))"),
+    ("tekst_g2", "CAST(grp.[Grupperingstekst] AS NVARCHAR(255))"),
+    ("aktiv_fra_gruppering", "CAST(grp.[AktivFra] AS DATE)"),
+    ("aktiv_til_gruppering", "CAST(grp.[AktivTil] AS DATE)"),
+    ("suspenderet_gruppering", "CAST(grp.[Suspenderet] AS INT)"),
+    ("a1", "CAST(art.[A1] AS NVARCHAR(50))"),
+    ("a2", "CAST(art.[A2] AS NVARCHAR(50))"),
+    ("tekst_a1", "CAST(art.[Artstekst] AS NVARCHAR(255))"),
+    ("tekst_a2", "CAST(art.[Artstekst] AS NVARCHAR(255))"),
+    ("aktiv_fra_art", "CAST(art.[AktivFra] AS DATE)"),
+    ("aktiv_til_art", "CAST(art.[AktivTil] AS DATE)"),
+    ("virksomhedsenhed", "CAST(ve.[VirksomhedsenhedVærdi] AS NVARCHAR(20))"),
+    (
+        "tekst_virksomhedsenhed",
+        "CAST(LTRIM(RTRIM(ve.[VirksomhedsenhedBetegnelse])) AS NVARCHAR(100))",
     ),
-    omk_hier_dedup AS (
-        SELECT *,
-               ROW_NUMBER() OVER (
-                   PARTITION BY [OmkostningsstedHierarkiId]
-                   ORDER BY [EndDateTime] DESC, [StartDateTime] DESC, [dw_timestamp_update] DESC
-               ) AS _rn
-        FROM [arc].[sydax_omkostningssted_hierarki]
+    ("afdelingsnummer", "CAST(afd.[Afdelingsnummer] AS NVARCHAR(20))"),
+    ("tekst_afdeling", "CAST(afd.[Afdelingstekst] AS NVARCHAR(1000))"),
+    ("aktiv_fra_afdeling", "CAST(afd.[AktivFra] AS DATE)"),
+    ("aktiv_til_afdeling", "CAST(afd.[AktivTil] AS DATE)"),
+    ("omkostningsstednummer", "CAST(omk.[omkostningsstednummer] AS NVARCHAR(50))"),
+    ("tekst_omkostningssted", "CAST(omk.[Omkostningsstedtekst] AS NVARCHAR(1000))"),
+    ("aktiv_fra_omkostningssted", "CAST(omk.[AktivFra] AS DATE)"),
+    ("aktiv_til_omkostningssted", "CAST(omk.[AktivTil] AS DATE)"),
+    ("e1", "CAST(ef.[E1] AS NVARCHAR(4))"),
+    ("tekst_e1", "CAST(ef.[E1Tekst] AS NVARCHAR(360))"),
+    *((f"s{n}", f"CAST(sti.[nummer{n}] AS NVARCHAR(100))") for n in _NIVEAUER),
+    *((f"tekst_s{n}", f"CAST(sti.[tekst{n}] AS NVARCHAR(1000))") for n in _NIVEAUER),
+    ("omkostningssted_niveau", STI_NIVEAU_SQL),
+    ("okosted_kode", okosted_kode_sql(STI_BLAD_NUMMER_SQL, STI_NIVEAU_SQL)),
+    (
+        "afdeling_afviger_fra_sti",
+        "CAST(CASE"
+        " WHEN afd.[Afdelingsnummer] IS NULL OR sti.[max_OmkostningsstedId] IS NULL THEN NULL"
+        " WHEN afd.[Afdelingsnummer] IN ("
+        + ", ".join(f"sti.[nummer{n}]" for n in _NIVEAUER)
+        + ") THEN 0 ELSE 1 END AS BIT)",
     ),
-    hk_dedup AS (
-        SELECT *,
-               ROW_NUMBER() OVER (
-                   PARTITION BY [ref_RECID]
-                   ORDER BY [EndDateTime] DESC, [StartDateTime] DESC, [dw_timestamp_update] DESC
-               ) AS _rn
-        FROM [arc].[sydax_hovedkonto]
-        WHERE [ref_RECID] IS NOT NULL
+]
+
+# Columns dim.Kontoplan takes as they are; okosted_kode becomes dw_ek_Okosted there.
+KONTOPLAN_STG_ATTRIBUTES: tuple[str, ...] = tuple(
+    column for column, _ in _COLUMNS if column not in ("clean_code_Kontoplan", "okosted_kode")
+)
+
+# Current version per key; the last sort keys complete the archive's primary key.
+_CTES = f"""
+    {KONTO_STI_CTES},
+    afdeling AS (
+        SELECT * FROM (
+            SELECT a.*, ROW_NUMBER() OVER (
+                PARTITION BY a.[RECID]
+                ORDER BY a.[EndDateTime] DESC, a.[StartDateTime] DESC, a.[Kildesystem]
+            ) AS _rn
+            FROM [arc].[sydax_afdeling] a
+        ) v WHERE v._rn = 1
     ),
-    grp_dedup AS (
-        SELECT *,
-               ROW_NUMBER() OVER (
-                   PARTITION BY [RECID]
-                   ORDER BY [EndDateTime] DESC, [StartDateTime] DESC, [dw_timestamp_update] DESC
-               ) AS _rn
-        FROM [arc].[sydax_gruppering]
-        WHERE [RECID] IS NOT NULL
+    virksomhedsenhed AS (
+        SELECT * FROM (
+            SELECT ve.*, ROW_NUMBER() OVER (
+                PARTITION BY ve.[RECID]
+                ORDER BY ve.[EndDateTime] DESC, ve.[StartDateTime] DESC, ve.[Kildesystem]
+            ) AS _rn
+            FROM [arc].[sydax_virksomhedsenhed] ve
+        ) v WHERE v._rn = 1
     ),
-    grp_aut_dedup AS (
-        SELECT *,
-               ROW_NUMBER() OVER (
-                   PARTITION BY [ref_RECID]
-                   ORDER BY [EndDateTime] DESC, [StartDateTime] DESC, [dw_timestamp_update] DESC
-               ) AS _rn
-        FROM [arc].[sydax_gruppering_autoriseret]
+    hovedkonto_kobling AS (
+        SELECT * FROM (
+            SELECT l.*, ROW_NUMBER() OVER (
+                PARTITION BY l.[FinanskontoId]
+                ORDER BY l.[EndDateTime] DESC, l.[StartDateTime] DESC, l.[Kildesystem]
+            ) AS _rn
+            FROM [arc].[sydax_finanskonto_hovedkonto] l
+        ) v WHERE v._rn = 1
     ),
-    art_dedup AS (
-        SELECT *,
-               ROW_NUMBER() OVER (
-                   PARTITION BY [RECID]
-                   ORDER BY [EndDateTime] DESC, [StartDateTime] DESC, [dw_timestamp_update] DESC
-               ) AS _rn
-        FROM [arc].[sydax_art]
-        WHERE [RECID] IS NOT NULL
+    {_version_id_cte("hovedkonto_id", "sydax_hovedkonto", "HovedkontoId", "ref_RECID")},
+    hovedkonto AS (
+        SELECT * FROM (
+            SELECT hk.*, ROW_NUMBER() OVER (
+                PARTITION BY hk.[ref_RECID]
+                ORDER BY hk.[EndDateTime] DESC, hk.[StartDateTime] DESC, hk.[Kildesystem]
+            ) AS _rn
+            FROM [arc].[sydax_hovedkonto] hk
+        ) v WHERE v._rn = 1
     ),
-    funk_dedup AS (
-        SELECT *,
-               ROW_NUMBER() OVER (
-                   PARTITION BY [F1], [F2], [F3]
-                   ORDER BY [Modified] DESC, [EndDateTime] DESC, [StartDateTime] DESC, [dw_timestamp_update] DESC
-               ) AS _rn
-        FROM [arc].[sydax_funktion]
+    gruppering_autoriseret_kobling AS (
+        SELECT * FROM (
+            SELECT l.*, hk_v.[ref_RECID] AS [hovedkonto_ref_RECID], ROW_NUMBER() OVER (
+                PARTITION BY hk_v.[ref_RECID]
+                ORDER BY l.[EndDateTime] DESC, l.[StartDateTime] DESC,
+                         l.[FinanskontoGrupperingAutoriseretId] DESC, l.[Kildesystem]
+            ) AS _rn
+            FROM [arc].[sydax_finanskonto_gruppering_autoriseret] l
+            INNER JOIN hovedkonto_id hk_v
+                ON hk_v.[Kildesystem] = l.[Kildesystem]
+               AND hk_v.[HovedkontoId] = l.[HovedkontoId]
+        ) v WHERE v._rn = 1
     ),
-    dr_dedup AS (
-        SELECT *,
-               ROW_NUMBER() OVER (
-                   PARTITION BY [ref_RECID]
-                   ORDER BY [EndDateTime] DESC, [StartDateTime] DESC, [dw_timestamp_update] DESC
-               ) AS _rn
-        FROM [arc].[sydax_dranst]
+    {_version_id_cte(
+        "gruppering_autoriseret_id", "sydax_gruppering_autoriseret", "G1Id", "ref_RECID"
+    )},
+    gruppering_autoriseret AS (
+        SELECT * FROM (
+            SELECT ga.*, ROW_NUMBER() OVER (
+                PARTITION BY ga.[ref_RECID]
+                ORDER BY ga.[EndDateTime] DESC, ga.[StartDateTime] DESC, ga.[Kildesystem]
+            ) AS _rn
+            FROM [arc].[sydax_gruppering_autoriseret] ga
+        ) v WHERE v._rn = 1
+    ),
+    gruppering AS (
+        SELECT * FROM (
+            SELECT g.*, ROW_NUMBER() OVER (
+                PARTITION BY g.[RECID]
+                ORDER BY g.[EndDateTime] DESC, g.[StartDateTime] DESC, g.[Kildesystem]
+            ) AS _rn
+            FROM [arc].[sydax_gruppering] g
+        ) v WHERE v._rn = 1
+    ),
+    art AS (
+        SELECT * FROM (
+            SELECT a.*, ROW_NUMBER() OVER (
+                PARTITION BY a.[RECID]
+                ORDER BY a.[EndDateTime] DESC, a.[StartDateTime] DESC, a.[Kildesystem]
+            ) AS _rn
+            FROM [arc].[sydax_art] a
+        ) v WHERE v._rn = 1
+    ),
+    funktion AS (
+        SELECT * FROM (
+            SELECT f.*, ROW_NUMBER() OVER (
+                PARTITION BY f.[F1], {_blank_to_null("f.[F2]")}, {_blank_to_null("f.[F3]")}
+                ORDER BY f.[Modified] DESC, f.[EndDateTime] DESC, f.[StartDateTime] DESC,
+                         f.[Kildesystem], f.[ref_RECID]
+            ) AS _rn
+            FROM [arc].[sydax_funktion] f
+        ) v WHERE v._rn = 1
+    ),
+    dranst AS (
+        SELECT * FROM (
+            SELECT d.*, ROW_NUMBER() OVER (
+                PARTITION BY d.[D1]
+                ORDER BY d.[EndDateTime] DESC, d.[StartDateTime] DESC,
+                         d.[Kildesystem], d.[ref_RECID]
+            ) AS _rn
+            FROM [arc].[sydax_dranst] d
+        ) v WHERE v._rn = 1
+    ),
+    ejerforhold_kobling AS (
+        SELECT * FROM (
+            SELECT l.*, ROW_NUMBER() OVER (
+                PARTITION BY l.[FinanskontoId]
+                ORDER BY l.[EndDateTime] DESC, l.[StartDateTime] DESC, l.[Kildesystem]
+            ) AS _rn
+            FROM [arc].[sydax_finanskonto_ejerforhold] l
+        ) v WHERE v._rn = 1
+    ),
+    {_version_id_cte("ejerforhold_id", "sydax_ejerforhold", "EjerforholdId", "E1")},
+    ejerforhold AS (
+        SELECT * FROM (
+            SELECT e.*, ROW_NUMBER() OVER (
+                PARTITION BY e.[E1]
+                ORDER BY e.[EndDateTime] DESC, e.[StartDateTime] DESC, e.[Kildesystem]
+            ) AS _rn
+            FROM [arc].[sydax_ejerforhold] e
+        ) v WHERE v._rn = 1
+    )"""
+
+# A level-1 or level-2 function has blank lower levels.
+_FROM = f"""{KONTO_STI_FROM}
+    LEFT JOIN afdeling afd
+        ON afd.[RECID] = konto.[afd_RECID]
+    LEFT JOIN virksomhedsenhed ve
+        ON ve.[RECID] = konto.[ve_RECID]
+    LEFT JOIN hovedkonto_kobling hk_link
+        ON hk_link.[FinanskontoId] = konto.[FinanskontoId]
+    LEFT JOIN hovedkonto_id hk_id
+        ON hk_id.[Kildesystem] = hk_link.[Kildesystem]
+       AND hk_id.[HovedkontoId] = hk_link.[Hovedkontoid]
+    LEFT JOIN hovedkonto hk
+        ON hk.[ref_RECID] = hk_id.[ref_RECID]
+    LEFT JOIN gruppering_autoriseret_kobling ga_link
+        ON ga_link.[hovedkonto_ref_RECID] = hk.[ref_RECID]
+    LEFT JOIN gruppering_autoriseret_id ga_id
+        ON ga_id.[Kildesystem] = ga_link.[Kildesystem]
+       AND ga_id.[G1Id] = ga_link.[G1Id]
+    LEFT JOIN gruppering_autoriseret ga
+        ON ga.[ref_RECID] = ga_id.[ref_RECID]
+    LEFT JOIN gruppering grp
+        ON grp.[RECID] = konto.[grp_RECID]
+    LEFT JOIN art
+        ON art.[RECID] = konto.[art_RECID]
+    LEFT JOIN funktion funk_f1
+        ON funk_f1.[F1] = hk.[F1]
+       AND {_blank_to_null("funk_f1.[F2]")} IS NULL
+       AND {_blank_to_null("funk_f1.[F3]")} IS NULL
+    LEFT JOIN funktion funk_f2
+        ON funk_f2.[F1] = hk.[F1]
+       AND funk_f2.[F2] = hk.[F2]
+       AND {_blank_to_null("hk.[F2]")} IS NOT NULL
+       AND {_blank_to_null("funk_f2.[F3]")} IS NULL
+    LEFT JOIN funktion funk_f3
+        ON funk_f3.[F1] = hk.[F1]
+       AND funk_f3.[F2] = hk.[F2]
+       AND funk_f3.[F3] = hk.[F3]
+       AND {_blank_to_null("hk.[F3]")} IS NOT NULL
+    LEFT JOIN dranst dr
+        ON dr.[D1] = hk.[D1]
+    LEFT JOIN ejerforhold_kobling ef_link
+        ON ef_link.[FinanskontoId] = konto.[FinanskontoId]
+    LEFT JOIN ejerforhold_id ef_id
+        ON ef_id.[Kildesystem] = ef_link.[Kildesystem]
+       AND ef_id.[EjerforholdId] = ef_link.[EjerforholdId]
+    LEFT JOIN ejerforhold ef
+        ON ef.[E1] = ef_id.[E1]"""
+
+STG_SQL = (
+    f";WITH {_CTES}\n    SELECT\n"
+    + ",\n".join(f"        {expression} AS {column}" for column, expression in _COLUMNS)
+    + f"\n    INTO [stg].[dim_Kontoplan_sydax]{_FROM};"
+)
+
+# Keys on the account or its links that find nothing in the archive they point at.
+# The source can send anything, so these are logged, not raised.
+_LOOKUP_MISSES: list[tuple[str, str]] = [
+    ("os_recid_not_found", "konto.[os_RECID] IS NOT NULL AND omk.[RECID] IS NULL"),
+    (
+        "omkostningssted_without_path",
+        "omk.[RECID] IS NOT NULL AND sti.[max_OmkostningsstedId] IS NULL",
+    ),
+    ("afd_recid_not_found", "konto.[afd_RECID] IS NOT NULL AND afd.[RECID] IS NULL"),
+    ("ve_recid_not_found", "konto.[ve_RECID] IS NOT NULL AND ve.[RECID] IS NULL"),
+    ("grp_recid_not_found", "konto.[grp_RECID] IS NOT NULL AND grp.[RECID] IS NULL"),
+    ("art_recid_not_found", "konto.[art_RECID] IS NOT NULL AND art.[RECID] IS NULL"),
+    (
+        "hovedkonto_not_found",
+        "hk_link.[FinanskontoId] IS NOT NULL AND hk.[ref_RECID] IS NULL",
+    ),
+    (
+        "gruppering_autoriseret_not_found",
+        "ga_link.[G1Id] IS NOT NULL AND ga.[ref_RECID] IS NULL",
+    ),
+    ("f1_without_funktion_text", "hk.[F1] IS NOT NULL AND funk_f1.[F1] IS NULL"),
+    (
+        "f2_without_funktion_text",
+        f"{_blank_to_null('hk.[F2]')} IS NOT NULL AND funk_f2.[F1] IS NULL",
+    ),
+    (
+        "f3_without_funktion_text",
+        f"{_blank_to_null('hk.[F3]')} IS NOT NULL AND funk_f3.[F1] IS NULL",
+    ),
+    ("d1_not_found_in_dranst", "hk.[D1] IS NOT NULL AND dr.[D1] IS NULL"),
+    (
+        "ejerforhold_not_found",
+        "ef_link.[FinanskontoId] IS NOT NULL AND ef.[E1] IS NULL",
+    ),
+]
+
+LOOKUP_MISSES_SQL = (
+    f";WITH {_CTES}\n    SELECT\n"
+    + ",\n".join(
+        f"        SUM(CASE WHEN {condition} THEN 1 ELSE 0 END) AS {name}"
+        for name, condition in _LOOKUP_MISSES
     )
-
-    SELECT
-        clean_code_Kontoplan,
-        finanskonto_id,
-        kontonummer,
-        f1, f2, f3, d1, g1, g2,
-        s1, s2, s3, s4, s5, s6, s7,
-        a1, a2,
-        tekst_s1, tekst_s2, tekst_s3, tekst_s4, tekst_s5, tekst_s6, tekst_s7,
-        tekst_g1, tekst_g2, tekst_a1, tekst_a2,
-        tekst_f1, tekst_f2, tekst_f3, tekst_d1,
-        omkostningsstednummer, omkostningssted_niveau,
-        dw_timestamp_update
-    INTO [stg].[dim_Kontoplan_sydax]
-    FROM (
-        SELECT
-            enriched.*,
-            ROW_NUMBER() OVER (
-                PARTITION BY clean_code_Kontoplan
-                ORDER BY
-                    CASE WHEN omkostningsstednummer IS NOT NULL THEN 0 ELSE 1 END,
-                    dw_timestamp_update DESC
-            ) AS rn
-        FROM (
-            SELECT
-                'KONTOPLAN_' + UPPER(LTRIM(RTRIM(REPLACE(
-                    CAST(konto.[FinanskontoId] AS NVARCHAR(100)), ' ', '')
-                ))) AS clean_code_Kontoplan,
-                CAST(konto.[FinanskontoId] AS BIGINT) AS finanskonto_id,
-                konto.[Kontonummer] AS kontonummer,
-
-                CAST(hk.[F1] AS NVARCHAR(50)) AS f1,
-                CAST(hk.[F2] AS NVARCHAR(50)) AS f2,
-                CAST(hk.[F3] AS NVARCHAR(50)) AS f3,
-                CAST(hk.[D1] AS NVARCHAR(50)) AS d1,
-                CAST(hk.[G1] AS NVARCHAR(50)) AS g1,
-                CAST(grp.[Grupperingsnummer] AS NVARCHAR(50)) AS g2,
-
-                CAST(omk_hier.[nummer1] AS NVARCHAR(50)) AS s1,
-                CAST(omk_hier.[nummer2] AS NVARCHAR(50)) AS s2,
-                CAST(omk_hier.[nummer3] AS NVARCHAR(50)) AS s3,
-                CAST(omk_hier.[nummer4] AS NVARCHAR(50)) AS s4,
-                CAST(omk_hier.[nummer5] AS NVARCHAR(50)) AS s5,
-                CAST(omk_hier.[nummer6] AS NVARCHAR(50)) AS s6,
-                CAST(omk_hier.[nummer7] AS NVARCHAR(50)) AS s7,
-
-                CAST(art.[A1] AS NVARCHAR(50)) AS a1,
-                CAST(art.[A2] AS NVARCHAR(50)) AS a2,
-
-                CAST(omk_hier.[tekst1] AS NVARCHAR(255)) AS tekst_s1,
-                CAST(omk_hier.[tekst2] AS NVARCHAR(255)) AS tekst_s2,
-                CAST(omk_hier.[tekst3] AS NVARCHAR(255)) AS tekst_s3,
-                CAST(omk_hier.[tekst4] AS NVARCHAR(255)) AS tekst_s4,
-                CAST(omk_hier.[tekst5] AS NVARCHAR(255)) AS tekst_s5,
-                CAST(omk_hier.[tekst6] AS NVARCHAR(255)) AS tekst_s6,
-                CAST(omk_hier.[tekst7] AS NVARCHAR(255)) AS tekst_s7,
-
-                COALESCE(
-                    CAST(grp_aut.[G1Tekst] AS NVARCHAR(255)),
-                    CAST(grp.[Grupperingstekst] AS NVARCHAR(255))
-                ) AS tekst_g1,
-                CAST(grp.[Grupperingstekst] AS NVARCHAR(255)) AS tekst_g2,
-                CAST(art.[Artstekst] AS NVARCHAR(255)) AS tekst_a1,
-                CAST(art.[Artstekst] AS NVARCHAR(255)) AS tekst_a2,
-                CAST(funk_f1.[FunktionTekst] AS NVARCHAR(255)) AS tekst_f1,
-                CAST(funk_f2.[FunktionTekst] AS NVARCHAR(255)) AS tekst_f2,
-                CAST(funk_f3.[FunktionTekst] AS NVARCHAR(255)) AS tekst_f3,
-                CAST(dr.[D1Tekst] AS NVARCHAR(255)) AS tekst_d1,
-
-                COALESCE(
-                    CAST(omk_hier.[nummer20] AS NVARCHAR(50)), CAST(omk_hier.[nummer19] AS NVARCHAR(50)),
-                    CAST(omk_hier.[nummer18] AS NVARCHAR(50)), CAST(omk_hier.[nummer17] AS NVARCHAR(50)),
-                    CAST(omk_hier.[nummer16] AS NVARCHAR(50)), CAST(omk_hier.[nummer15] AS NVARCHAR(50)),
-                    CAST(omk_hier.[nummer14] AS NVARCHAR(50)), CAST(omk_hier.[nummer13] AS NVARCHAR(50)),
-                    CAST(omk_hier.[nummer12] AS NVARCHAR(50)), CAST(omk_hier.[nummer11] AS NVARCHAR(50)),
-                    CAST(omk_hier.[nummer10] AS NVARCHAR(50)), CAST(omk_hier.[nummer9] AS NVARCHAR(50)),
-                    CAST(omk_hier.[nummer8] AS NVARCHAR(50)), CAST(omk_hier.[nummer7] AS NVARCHAR(50)),
-                    CAST(omk_hier.[nummer6] AS NVARCHAR(50)), CAST(omk_hier.[nummer5] AS NVARCHAR(50)),
-                    CAST(omk_hier.[nummer4] AS NVARCHAR(50)), CAST(omk_hier.[nummer3] AS NVARCHAR(50)),
-                    CAST(omk_hier.[nummer2] AS NVARCHAR(50)), CAST(omk_hier.[nummer1] AS NVARCHAR(50))
-                ) AS omkostningsstednummer,
-                CASE
-                    WHEN omk_hier.[nummer20] IS NOT NULL THEN 20 WHEN omk_hier.[nummer19] IS NOT NULL THEN 19
-                    WHEN omk_hier.[nummer18] IS NOT NULL THEN 18 WHEN omk_hier.[nummer17] IS NOT NULL THEN 17
-                    WHEN omk_hier.[nummer16] IS NOT NULL THEN 16 WHEN omk_hier.[nummer15] IS NOT NULL THEN 15
-                    WHEN omk_hier.[nummer14] IS NOT NULL THEN 14 WHEN omk_hier.[nummer13] IS NOT NULL THEN 13
-                    WHEN omk_hier.[nummer12] IS NOT NULL THEN 12 WHEN omk_hier.[nummer11] IS NOT NULL THEN 11
-                    WHEN omk_hier.[nummer10] IS NOT NULL THEN 10 WHEN omk_hier.[nummer9] IS NOT NULL THEN 9
-                    WHEN omk_hier.[nummer8] IS NOT NULL THEN 8 WHEN omk_hier.[nummer7] IS NOT NULL THEN 7
-                    WHEN omk_hier.[nummer6] IS NOT NULL THEN 6 WHEN omk_hier.[nummer5] IS NOT NULL THEN 5
-                    WHEN omk_hier.[nummer4] IS NOT NULL THEN 4 WHEN omk_hier.[nummer3] IS NOT NULL THEN 3
-                    WHEN omk_hier.[nummer2] IS NOT NULL THEN 2 WHEN omk_hier.[nummer1] IS NOT NULL THEN 1
-                    ELSE NULL
-                END AS omkostningssted_niveau,
-
-                konto.[dw_timestamp_update]
-
-            FROM konto_dedup konto
-
-            LEFT JOIN omkost_link_dedup omkost_link
-                ON omkost_link.[FinanskontoId] = konto.[FinanskontoId]
-                AND omkost_link._rn = 1
-
-            LEFT JOIN omk_hier_dedup omk_hier
-                ON CAST(CAST(omk_hier.[max_OmkostningsstedId] AS FLOAT) AS BIGINT) =
-                   CAST(omkost_link.[Omkostningsstedid] AS BIGINT)
-                AND omk_hier._rn = 1
-
-            LEFT JOIN hk_dedup hk
-                ON hk.[ref_RECID] = konto.[hk_RECID] AND hk._rn = 1
-            LEFT JOIN grp_dedup grp
-                ON grp.[RECID] = konto.[grp_RECID] AND grp._rn = 1
-            LEFT JOIN grp_aut_dedup grp_aut
-                ON grp_aut.[ref_RECID] = konto.[grp_RECID] AND grp_aut._rn = 1
-            LEFT JOIN art_dedup art
-                ON art.[RECID] = konto.[art_RECID] AND art._rn = 1
-            LEFT JOIN funk_dedup funk_f1
-                ON funk_f1.[F1] = hk.[F1] AND funk_f1.[F2] IS NULL AND funk_f1.[F3] IS NULL AND funk_f1._rn = 1
-            LEFT JOIN funk_dedup funk_f2
-                ON funk_f2.[F1] = hk.[F1] AND funk_f2.[F2] = hk.[F2] AND funk_f2.[F3] IS NULL AND funk_f2._rn = 1
-            LEFT JOIN funk_dedup funk_f3
-                ON funk_f3.[F1] = hk.[F1] AND funk_f3.[F2] = hk.[F2] AND funk_f3.[F3] = hk.[F3] AND funk_f3._rn = 1
-            LEFT JOIN dr_dedup dr
-                ON dr.[ref_RECID] = TRY_CAST(konto.[d1_RECID] AS BIGINT) AND dr._rn = 1
-
-            WHERE konto._rn = 1
-        ) enriched
-    ) ranked
-    WHERE rn = 1;
-"""
+    + f"{_FROM};"
+)
 
 
 @asset(
@@ -235,14 +351,20 @@ STG_SQL = """
     compute_kind="mssql",
     deps=[
         "arc_sydax_finanskonto",
-        "arc_sydax_finanskonto_omkostningssted",
+        "arc_sydax_omkostningssted",
         "arc_sydax_omkostningssted_hierarki",
+        "arc_sydax_afdeling",
+        "arc_sydax_virksomhedsenhed",
+        "arc_sydax_finanskonto_hovedkonto",
         "arc_sydax_hovedkonto",
         "arc_sydax_gruppering",
+        "arc_sydax_finanskonto_gruppering_autoriseret",
         "arc_sydax_gruppering_autoriseret",
         "arc_sydax_art",
         "arc_sydax_funktion",
         "arc_sydax_dranst",
+        "arc_sydax_finanskonto_ejerforhold",
+        "arc_sydax_ejerforhold",
     ],
     tags={
         "domain": "erp",
@@ -250,34 +372,23 @@ STG_SQL = """
         "source": "sydax",
         "entity": "kontoplan",
     },
-    description="Aggregate SydAX kontoplan at clean_code_Kontoplan level with full hierarchy attributes from arc.sydax_* konto archives",
+    description=(
+        "One row per SydAX FinanskontoId: the account's path s1-s20 through its own "
+        "omkostningssted, its kontostreng, its hovedkonto through FinanskontoHovedkonto, "
+        "and gruppering, art and ejerforhold, each from the current archive version."
+    ),
 )
 def stg_dim_Kontoplan_sydax(
     context: AssetExecutionContext,
     mssql_target_staging: MSSQLResource,
 ) -> MaterializeResult:
-    """
-    Staging for SydAX kontoplan (chart of accounts) data with hierarchy enrichment.
-
-    Reconstructs the account hierarchy directly from arc.sydax_finanskonto and
-    its konto-keyed lookup archives (hovedkonto, gruppering, art, funktion,
-    dranst, finanskonto_omkostningssted -> omkostningssted_hierarki). The
-    hierarchy CTEs are the same proven current-version collapses used in
-    pre_stg_Postering_sydax / pre_stg_Finanskladdelinje_sydax.
-
-    Deduplicates at clean_code_Kontoplan level.
-    """
+    """Rebuild stg.dim_Kontoplan_sydax from the archives; log keys that find nothing."""
 
     with mssql_target_staging.get_connection() as conn:
         cursor = conn.cursor()
         try:
-
-            context.log.info("Creating staging table stg.dim_Kontoplan_sydax from arc layer...")
-
             cursor.execute("DROP TABLE IF EXISTS [stg].[dim_Kontoplan_sydax];")
-
             cursor.execute(STG_SQL)
-
             row_count = cursor.rowcount
             context.log.info(f"Created stg.dim_Kontoplan_sydax with {row_count} rows")
 
@@ -285,29 +396,35 @@ def stg_dim_Kontoplan_sydax(
                 """
                 CREATE UNIQUE CLUSTERED INDEX IX_dim_kontoplan_sydax_CleanCode
                 ON [stg].[dim_Kontoplan_sydax](clean_code_Kontoplan);
-            """
+                """
             )
-            context.log.info("Created unique clustered index")
-
             conn.commit()
+
+            cursor.execute(LOOKUP_MISSES_SQL)
+            misses = dict(zip((name for name, _ in _LOOKUP_MISSES), cursor.fetchone(), strict=True))
+            for name, count in misses.items():
+                if count:
+                    context.log.warning(f"stg.dim_Kontoplan_sydax: {name} for {count} accounts")
 
             cursor.execute(
                 """
                 SELECT
-                    COUNT(*) AS total,
-                    COUNT(kontonummer) AS has_kontonummer,
-                    COUNT(s1) AS has_s1,
-                    COUNT(f1) AS has_f1,
-                    COUNT(omkostningsstednummer) AS has_omkost
+                    COUNT(s1),
+                    COUNT(hovedkontonummer),
+                    COUNT(tekst_g1),
+                    COUNT(virksomhedsenhed),
+                    COUNT(e1)
                 FROM [stg].[dim_Kontoplan_sydax]
-            """
+                """
             )
-            stats = cursor.fetchone()
-            context.log.info(
-                f"Coverage: {stats[1]}/{stats[0]} with kontonummer, "
-                f"{stats[2]}/{stats[0]} with s1, {stats[3]}/{stats[0]} with f1, "
-                f"{stats[4]}/{stats[0]} with omkostningsstednummer"
+            coverage = dict(
+                zip(
+                    ("has_s1", "has_hovedkonto", "has_tekst_g1", "has_virksomhedsenhed", "has_e1"),
+                    cursor.fetchone(),
+                    strict=True,
+                )
             )
+            context.log.info(f"Coverage of {row_count} rows: {coverage}")
         finally:
             cursor.close()
 
@@ -315,12 +432,7 @@ def stg_dim_Kontoplan_sydax(
         metadata={
             "table": "stg.dim_Kontoplan_sydax",
             "row_count": row_count,
-            "source_tables": "arc.sydax_finanskonto + konto-keyed hierarchy archives",
-            "deduplication": "ROW_NUMBER() on clean_code_Kontoplan (prefer hierarchy-enriched rows)",
-            "has_kontonummer": stats[1],
-            "has_s1": stats[2],
-            "has_f1": stats[3],
-            "has_omkost": stats[4],
-            "layer": "dim (Layer 1)",
+            **coverage,
+            **misses,
         }
     )

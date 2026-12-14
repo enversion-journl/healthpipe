@@ -47,11 +47,18 @@ def test_put_succeeds_first_attempt_targets_correct_url():
         _fhir_server(put),
         resource_id="sor",
         resource_json="{}",
-        json_size_mb=0.0,
+        json_size_mb=69.5,
     )
     assert resp.status_code == 200
     assert put.call_count == 1
     assert put.call_args.args[0] == "http://fhir-server:8888/fhir/CodeSystem/sor"
+    assert put.call_args.kwargs["timeout"] == _compute_put_timeout(69.5)
+
+
+def test_put_timeout_is_flat_up_to_10_mb_and_grows_above():
+    baseline = _compute_put_timeout(0.0)
+    assert _compute_put_timeout(10.0) == baseline
+    assert _compute_put_timeout(10.1) > baseline
 
 
 @patch(f"{MODULE}.time.sleep")
@@ -89,32 +96,3 @@ def test_put_raises_failure_after_max_retries(mock_sleep):
         )
     assert put.call_count == 3
     assert mock_sleep.call_count == 2
-
-
-@pytest.mark.parametrize(
-    "size_mb,expected",
-    [
-        (0.0, 600),
-        (3.9, 600),
-        (9.0, 600),
-        (10.0, 600),
-        (10.1, 604),
-        (69.5, 600 + int((69.5 - 10.0) * 45)),
-    ],
-)
-def test_compute_put_timeout_scales_with_payload_size(size_mb, expected):
-    assert _compute_put_timeout(size_mb) == expected
-
-
-@patch(f"{MODULE}.time.sleep")
-def test_put_uses_scaled_timeout_for_large_payload(mock_sleep):
-    put = MagicMock(return_value=_ok_response())
-    put_content_complete_codesystem(
-        MagicMock(),
-        _fhir_server(put),
-        resource_id="sor",
-        resource_json="{}",
-        json_size_mb=69.5,
-    )
-    call_kwargs = put.call_args.kwargs
-    assert call_kwargs["timeout"] == _compute_put_timeout(69.5)

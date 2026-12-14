@@ -17,11 +17,9 @@ Lookup rules (see docs/architecture/fhir_dw_keys.md):
 
 * ``dw_ek_Borger``: dim.Borger on ``fhir_Patient_id``, also when every version of the
   borger is soft-deleted. A child table reads the patient from its parent row.
-* ``dw_sk_Borger``: the live version whose ``[dw_valid_from, dw_valid_to)`` holds the row's
-  time; on overlap the newest ``dw_valid_from`` wins, as in ``dbo.GetBorgerSK_TVF``. The
-  function is not reused because it reads WITH (NOLOCK), and a persisted key read from a
-  rolled-back dim_Borger version would never be re-evaluated. The time is the first of an
-  ordered list of columns that holds one, on the row itself or on a referenced row.
+* ``dw_sk_Borger``: the version ``utils.sql.borger_version`` picks for the row's time. The
+  time is the first of an ordered list of columns that holds one, on the row itself or on a
+  referenced row.
 * ``populationsansvar``: the version's ``populationsansvar``, read in the same lookup; NULL
   when ``dw_sk_Borger`` is -1.
 * ``dw_ek_Organisation``: dim.Organisation on ``fhir_Organization_id``. A table with more
@@ -36,6 +34,12 @@ from dataclasses import dataclass
 from datetime import datetime, timedelta
 from typing import Any
 
+from utils.sql import key_batches
+from utils.sql.borger_version import (
+    borger_version_apply,
+    populationsansvar_differs_sql,
+    populationsansvar_null_with_version_sql,
+)
 from utils.sql.write_timestamp import WRITE_TIMESTAMP_UTC
 
 UNKNOWN = -1
@@ -45,8 +49,6 @@ POPULATIONSANSVAR = "populationsansvar"
 # be held back to a run in flight; re-reading this much before the run start covers one.
 # The same bound is used for every referenced fhir table.
 ORGANISATION_READ_MARGIN = timedelta(hours=1)
-
-BATCH_ROWS = 250_000
 
 
 def _single_primary_key(via: "DWKeysConfig") -> str:
@@ -312,15 +314,7 @@ def lookup_sql(cfg: DWKeysConfig, alias: str = "f") -> tuple[str, str]:
             ) AS borger_entity""",
             *time_applies,
             f"CROSS APPLY (SELECT {row_time} AS t) AS row_time",
-            f"""OUTER APPLY (
-                SELECT TOP (1) d.dw_sk_Borger, d.populationsansvar
-                FROM [dim].[Borger] AS d
-                WHERE d.fhir_Patient_id = {patient}
-                  AND d.dw_is_deleted = 0
-                  AND row_time.t >= d.dw_valid_from
-                  AND row_time.t < d.dw_valid_to
-                ORDER BY d.dw_valid_from DESC, d.dw_sk_Borger DESC
-            ) AS borger_version""",
+            borger_version_apply("fhir_Patient_id", patient, "row_time.t"),
         ]
     for organisation in cfg.organisations:
         found = []
@@ -346,20 +340,6 @@ def lookup_sql(cfg: DWKeysConfig, alias: str = "f") -> tuple[str, str]:
             )
         expressions.append(f"COALESCE({', '.join(found)}, {UNKNOWN}) AS {organisation.key_column}")
     return ",\n            ".join(expressions), "\n        ".join(applies)
-
-
-def candidates_table_sql(cfg: DWKeysConfig) -> str:
-    """Create an empty ``#candidates`` with the table's primary-key columns.
-
-    Run without parameters: a temp table created inside a parameterised batch (executed
-    via sp_executesql) is dropped when that batch ends.
-    """
-    return f"""
-        SET NOCOUNT ON;
-        DROP TABLE IF EXISTS #candidates;
-        SELECT TOP (0) {_pk_list(cfg, "f")} INTO #candidates FROM [fhir].[{cfg.table}] AS f;
-        CREATE UNIQUE CLUSTERED INDEX [IX_candidates] ON #candidates ({_pk_list(cfg)});
-    """
 
 
 def _pk_list(cfg: DWKeysConfig, alias: str | None = None) -> str:
@@ -438,25 +418,11 @@ def candidates_sql(cfg: DWKeysConfig) -> tuple[str, list[str]]:
     union = "\n        UNION\n        ".join(sql for sql, _ in parts)
     sql = f"""
         SET NOCOUNT ON;
-        INSERT INTO #candidates ({_pk_list(cfg)})
+        INSERT INTO {key_batches.CANDIDATES} ({_pk_list(cfg)})
         {union};
-        SELECT COUNT_BIG(*) FROM #candidates;
+        SELECT COUNT_BIG(*) FROM {key_batches.CANDIDATES};
     """
     return sql, [checkpoint for _, checkpoint in parts]
-
-
-def batch_bound_sql(cfg: DWKeysConfig, *, from_candidates: bool) -> str:
-    """Upper bound on the first primary-key column of the next batch after ``?``; NULL when
-    nothing is left."""
-    source = "#candidates" if from_candidates else f"[fhir].[{cfg.table}]"
-    pk = f"[{cfg.primary_keys[0]}]"
-    return f"""
-        SELECT MAX(b.{pk}) FROM (
-            SELECT TOP ({BATCH_ROWS}) s.{pk} FROM {source} AS s
-            WHERE (? IS NULL OR s.{pk} > ?)
-            ORDER BY s.{pk}
-        ) AS b
-    """
 
 
 def computed_apply_sql(cfg: DWKeysConfig, alias: str = "f") -> str:
@@ -473,11 +439,7 @@ def differs_sql(cfg: DWKeysConfig, alias: str = "f") -> dict[str, str]:
     """Per written column, the predicate that the row ``alias`` differs from ``computed``."""
     differs = {c: f"{alias}.[{c}] <> computed.[{c}]" for c in key_columns(cfg)}
     if cfg.has_borger:
-        # NULL-safe: populationsansvar is NULL without a version.
-        differs[POPULATIONSANSVAR] = (
-            f"NOT EXISTS (SELECT {alias}.[{POPULATIONSANSVAR}] "
-            f"INTERSECT SELECT computed.[{POPULATIONSANSVAR}])"
-        )
+        differs[POPULATIONSANSVAR] = populationsansvar_differs_sql(alias)
     return differs
 
 
@@ -490,7 +452,11 @@ def update_sql(cfg: DWKeysConfig, *, from_candidates: bool) -> str:
     pk = f"[{cfg.primary_keys[0]}]"
     assignments = ",\n            ".join(f"f.[{c}] = computed.[{c}]" for c in written_columns(cfg))
     changed = "\n           OR ".join(differs_sql(cfg, "f").values())
-    join = f"JOIN #candidates AS k ON {_pk_join(cfg, 'k', 'f')}" if from_candidates else ""
+    join = (
+        f"JOIN {key_batches.CANDIDATES} AS k ON {_pk_join(cfg, 'k', 'f')}"
+        if from_candidates
+        else ""
+    )
     return f"""
         SET NOCOUNT ON;
         UPDATE f
@@ -520,10 +486,7 @@ def distribution_sql(cfg: DWKeysConfig, *, from_candidates: bool) -> str:
             f"COALESCE(SUM(CASE WHEN f.[{c}] = {UNKNOWN} THEN 1 ELSE 0 END), 0) AS [{c}_minus1]",
         ]
     if cfg.has_borger:
-        parts.append(
-            f"COALESCE(SUM(CASE WHEN f.[dw_sk_Borger] > 0 AND f.[{POPULATIONSANSVAR}] IS NULL "
-            f"THEN 1 ELSE 0 END), 0) AS [{POPULATIONSANSVAR}_null_with_version]"
-        )
+        parts.append(populationsansvar_null_with_version_sql("f"))
     columns, applies = _time_columns(cfg, "f")
     for column, time in zip(columns, cfg.times, strict=True):
         if time.is_text:
@@ -532,14 +495,12 @@ def distribution_sql(cfg: DWKeysConfig, *, from_candidates: bool) -> str:
                 f"AND ({time_value(column, is_text=True)}) IS NULL THEN 1 ELSE 0 END), 0) "
                 f"AS [time_unparseable_{time.label}]"
             )
-    join = f"JOIN #candidates AS k ON {_pk_join(cfg, 'k', 'f')}" if from_candidates else ""
-    return f"SELECT {', '.join(parts)} FROM [fhir].[{cfg.table}] AS f {join} {' '.join(applies)}"
-
-
-def fhir_watermark_sql(cfg: DWKeysConfig) -> str:
-    return (
-        "SELECT CONVERT(NVARCHAR(50), MAX(dw_timestamp_update), 121) " f"FROM [fhir].[{cfg.table}]"
+    join = (
+        f"JOIN {key_batches.CANDIDATES} AS k ON {_pk_join(cfg, 'k', 'f')}"
+        if from_candidates
+        else ""
     )
+    return f"SELECT {', '.join(parts)} FROM [fhir].[{cfg.table}] AS f {join} {' '.join(applies)}"
 
 
 def organisation_read_bound(started_at: str | None) -> str | None:
@@ -580,32 +541,30 @@ def run_dw_keys(
     Counts found keys and -1 per key column among the rows evaluated, and logs a warning
     for the -1s: a reference the dimensions do not have, or a row without a time.
     """
+    table = f"[fhir].[{cfg.table}]"
     candidates: int | None = None
     if not full:
         sql, bound_checkpoints = candidates_sql(cfg)
-        cursor.execute(candidates_table_sql(cfg))
-        conn.commit()
-        cursor.execute(sql, [checkpoints[name] for name in bound_checkpoints])
-        candidates = int(cursor.fetchone()[0])
-        conn.commit()
+        candidates = key_batches.fill_candidates(
+            cursor,
+            conn,
+            table,
+            cfg.primary_keys,
+            sql,
+            [checkpoints[name] for name in bound_checkpoints],
+        )
         log.info("%s: %d candidate rows", cfg.table, candidates)
 
-    bound = batch_bound_sql(cfg, from_candidates=not full)
-    update = update_sql(cfg, from_candidates=not full)
-    lower: Any = None
     written = batches = 0
     if candidates != 0:
-        while True:
-            cursor.execute(bound, (lower, lower))
-            row = cursor.fetchone()
-            upper = row[0] if row else None
-            if upper is None:
-                break
-            cursor.execute(update, (lower, lower, upper))
-            written += int(cursor.fetchone()[0] or 0)
-            conn.commit()
-            batches += 1
-            lower = upper
+        written, batches = key_batches.run_batches(
+            cursor,
+            conn,
+            key_batches.batch_bound_sql(
+                key_batches.CANDIDATES if not full else table, cfg.primary_keys[0]
+            ),
+            update_sql(cfg, from_candidates=not full),
+        )
     log.info("%s: %d rows written in %d batch(es)", cfg.table, written, batches)
 
     distribution = None
@@ -633,7 +592,7 @@ def run_dw_keys(
                     time.label,
                 )
 
-    cursor.execute(fhir_watermark_sql(cfg))
+    cursor.execute(key_batches.watermark_sql(table))
     row = cursor.fetchone()
     return {
         "candidates": candidates,

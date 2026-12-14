@@ -12,54 +12,54 @@ dso_lineage:
   Grain: "Én række pr. kalenderdato samt sentinel-rækker for ukendt/før/blank/efter range"
 
   Columns:
-    dw_ek_Dato:             { Type: PK, DataType: INT, Expr: "YYYYMMDD smart key; sentinels: -1 (ukendt), -2 (før min), 99999998 (blank), 99999999 (efter max)" }
-    dato:                   { DataType: DATE, Expr: "Kalenderdato (NULL på sentinel-rækker)" }
-    aar:                    { DataType: SMALLINT, Expr: "YEAR(dato)" }
-    aar_startdato:          { DataType: DATE, Expr: "DATEFROMPARTS(aar,1,1)" }
-    aar_slutdato:           { DataType: DATE, Expr: "DATEFROMPARTS(aar,12,31)" }
-    aar_afsluttet:          { DataType: BIT, Expr: "1 når aar < current year (Europe/Copenhagen)" }
-    aar_antal_dage:         { DataType: SMALLINT, Expr: "COUNT(*) pr. aar" }
-    aar_relativ:            { DataType: SMALLINT, Expr: "Antal år fra i dag (Europe/Copenhagen)" }
-    kvartal_id:             { DataType: TINYINT, Expr: "DATEPART(QUARTER, dato)" }
-    kvartal:                { DataType: NVARCHAR(50), Expr: "K1-K4" }
-    kvartal_startdato:      { DataType: DATE, Expr: "Første dato i kvartalet" }
-    kvartal_slutdato:       { DataType: DATE, Expr: "Sidste dato i kvartalet" }
-    kvartal_afsluttet:      { DataType: BIT, Expr: "1 når kvartal ligger før indeværende kvartal" }
-    kvartal_aar_id:         { DataType: INT, Expr: "YYYYQQ (fx 202001 for Q1 2020)" }
-    kvartal_aar:            { DataType: NVARCHAR(50), Expr: "K<kvartal> <år>, fx K1 2020" }
-    kvartal_antal_dage:     { DataType: TINYINT, Expr: "COUNT(*) pr. kvartal_aar_id" }
-    kvartal_relativ:        { DataType: SMALLINT, Expr: "Antal kvartaler fra i dag (Europe/Copenhagen)" }
-    maaned_id:              { DataType: TINYINT, Expr: "1-12" }
-    maaned_lang:            { DataType: NVARCHAR(50), Expr: "Fuldt månedsnavn (dansk)" }
-    maaned:                 { DataType: NVARCHAR(50), Expr: "Kort månedsnavn (dansk, 3 tegn)" }
-    maaned_startdato:       { DataType: DATE, Expr: "Første dato i måneden" }
-    maaned_slutdato:        { DataType: DATE, Expr: "Sidste dato i måneden" }
-    maaned_afsluttet:       { DataType: BIT, Expr: "1 når måneden ligger før indeværende måned" }
-    maaned_aar_id:          { DataType: INT, Expr: "YYYYMM" }
-    maaned_aar:             { DataType: NVARCHAR(50), Expr: "Kort månedsnavn + år, fx Jan 2020" }
-    maaned_antal_dage:      { DataType: TINYINT, Expr: "COUNT(*) pr. maaned_aar_id" }
-    maaned_relativ:         { DataType: SMALLINT, Expr: "Antal måneder fra i dag (Europe/Copenhagen)" }
-    uge_id:                 { DataType: TINYINT, Expr: "ISO-uge (1-53)" }
-    uge:                    { DataType: NVARCHAR(50), Expr: "U<uge>, fx U1" }
-    uge_startdato:          { DataType: DATE, Expr: "Mandag i ISO-ugen" }
-    uge_slutdato:           { DataType: DATE, Expr: "Søndag i ISO-ugen" }
-    uge_afsluttet:          { DataType: BIT, Expr: "1 når ugen ligger før indeværende uge" }
-    uge_aar_id:             { DataType: INT, Expr: "YYYYWW (ISO uge-år)" }
-    uge_aar:                { DataType: NVARCHAR(50), Expr: "U<uge med 2 cifre> <uge-år>, fx U01 2020" }
-    uge_relativ:            { DataType: SMALLINT, Expr: "Antal uger fra i dag (Europe/Copenhagen)" }
-    dag_aar:                { DataType: SMALLINT, Expr: "Dagnummer i året (1-366)" }
-    dag_kvartal:            { DataType: TINYINT, Expr: "Dagnummer i kvartalet (1-92)" }
-    dag_maaned:             { DataType: TINYINT, Expr: "Dagnummer i måneden (1-31)" }
-    dag_uge:                { DataType: TINYINT, Expr: "Dagnummer i ugen (1=mandag, 7=søndag)" }
-    dag_relativ:            { DataType: SMALLINT, Expr: "Antal dage fra i dag (Europe/Copenhagen)" }
-    ugedag_lang:            { DataType: NVARCHAR(50), Expr: "Fuldt ugedagsnavn (dansk)" }
-    ugedag:                 { DataType: NVARCHAR(50), Expr: "Kort ugedagsnavn (dansk, 3 tegn)" }
-    er_hverdag:             { DataType: BIT, Expr: "1 for mandag-fredag, ellers 0" }
-    hverdag_weekend:        { DataType: NVARCHAR(50), Expr: "Hverdag eller Weekend" }
-    er_helligdag:           { DataType: BIT, Expr: "1 på officielle danske helligdage, ellers 0" }
-    helligdag:              { DataType: NVARCHAR(50), Expr: "Helligdagsnavn eller 'Ikke en helligdag'" }
-    er_beredskabshelligdag: { DataType: BIT, Expr: "1 for officielle helligdage samt 24/12 og 31/12" }
-    beredskabshelligdag:    { DataType: NVARCHAR(50), Expr: "Helligdagsnavn, Juleaftensdag, Nytårsaftensdag eller 'Ikke en helligdag'" }
+    dw_ek_Dato:             { Type: PK, DataType: INT, Expr: "YYYYMMDD smart key; sentinels: -1 (ukendt), -2 (før min), 99999998 (blank), 99999999 (efter max)", Description: "Datonøgle på formen ÅÅÅÅMMDD. Særlige værdier: -1 (ukendt dato), -2 (før første dato i tabellen), 99999998 (tom dato) og 99999999 (efter sidste dato i tabellen)." }
+    dato:                   { DataType: DATE, Expr: "Kalenderdato (NULL på sentinel-rækker)", Description: "Kalenderdatoen; tom på rækkerne for de særlige værdier." }
+    aar:                    { DataType: SMALLINT, Expr: "YEAR(dato)", Description: "Årstal." }
+    aar_startdato:          { DataType: DATE, Expr: "DATEFROMPARTS(aar,1,1)", Description: "Første dato i året." }
+    aar_slutdato:           { DataType: DATE, Expr: "DATEFROMPARTS(aar,12,31)", Description: "Sidste dato i året." }
+    aar_afsluttet:          { DataType: BIT, Expr: "1 når aar < current year (Europe/Copenhagen)", Description: "1 hvis året ligger før det indeværende år, ellers 0." }
+    aar_antal_dage:         { DataType: SMALLINT, Expr: "COUNT(*) pr. aar", Description: "Antal dage i året i tabellen." }
+    aar_relativ:            { DataType: SMALLINT, Expr: "Antal år fra i dag (Europe/Copenhagen)", Description: "Antal år fra i dag til datoens år; negativ for fortid, 0 for indeværende og positiv for fremtid." }
+    kvartal_id:             { DataType: TINYINT, Expr: "DATEPART(QUARTER, dato)", Description: "Kvartalets nummer i året (1-4)." }
+    kvartal:                { DataType: NVARCHAR(50), Expr: "K1-K4", Description: "Kvartalets navn (K1-K4)." }
+    kvartal_startdato:      { DataType: DATE, Expr: "Første dato i kvartalet", Description: "Første dato i kvartalet." }
+    kvartal_slutdato:       { DataType: DATE, Expr: "Sidste dato i kvartalet", Description: "Sidste dato i kvartalet." }
+    kvartal_afsluttet:      { DataType: BIT, Expr: "1 når kvartal ligger før indeværende kvartal", Description: "1 hvis kvartalet ligger før det indeværende kvartal, ellers 0." }
+    kvartal_aar_id:         { DataType: INT, Expr: "YYYYQQ (fx 202001 for Q1 2020)", Description: "Kvartal og år som tal på formen ÅÅÅÅKK, fx 202001 for 1. kvartal 2020." }
+    kvartal_aar:            { DataType: NVARCHAR(50), Expr: "K<kvartal> <år>, fx K1 2020", Description: "Kvartal og år som tekst, fx K1 2020." }
+    kvartal_antal_dage:     { DataType: TINYINT, Expr: "COUNT(*) pr. kvartal_aar_id", Description: "Antal dage i kvartalet i tabellen." }
+    kvartal_relativ:        { DataType: SMALLINT, Expr: "Antal kvartaler fra i dag (Europe/Copenhagen)", Description: "Antal kvartaler fra i dag til datoens kvartal; negativ for fortid, 0 for indeværende og positiv for fremtid." }
+    maaned_id:              { DataType: TINYINT, Expr: "1-12", Description: "Månedens nummer i året (1-12)." }
+    maaned_lang:            { DataType: NVARCHAR(50), Expr: "Fuldt månedsnavn (dansk)", Description: "Månedens fulde navn på dansk." }
+    maaned:                 { DataType: NVARCHAR(50), Expr: "Kort månedsnavn (dansk, 3 tegn)", Description: "Månedens korte navn på dansk (tre tegn)." }
+    maaned_startdato:       { DataType: DATE, Expr: "Første dato i måneden", Description: "Første dato i måneden." }
+    maaned_slutdato:        { DataType: DATE, Expr: "Sidste dato i måneden", Description: "Sidste dato i måneden." }
+    maaned_afsluttet:       { DataType: BIT, Expr: "1 når måneden ligger før indeværende måned", Description: "1 hvis måneden ligger før den indeværende måned, ellers 0." }
+    maaned_aar_id:          { DataType: INT, Expr: "YYYYMM", Description: "Måned og år som tal på formen ÅÅÅÅMM." }
+    maaned_aar:             { DataType: NVARCHAR(50), Expr: "Kort månedsnavn + år, fx Jan 2020", Description: "Månedens korte navn og år som tekst, fx Jan 2020." }
+    maaned_antal_dage:      { DataType: TINYINT, Expr: "COUNT(*) pr. maaned_aar_id", Description: "Antal dage i måneden i tabellen." }
+    maaned_relativ:         { DataType: SMALLINT, Expr: "Antal måneder fra i dag (Europe/Copenhagen)", Description: "Antal måneder fra i dag til datoens måned; negativ for fortid, 0 for indeværende og positiv for fremtid." }
+    uge_id:                 { DataType: TINYINT, Expr: "ISO-uge (1-53)", Description: "Ugens nummer efter ISO-ugenummerering (1-53)." }
+    uge:                    { DataType: NVARCHAR(50), Expr: "U<uge>, fx U1", Description: "Ugens navn, fx U1." }
+    uge_startdato:          { DataType: DATE, Expr: "Mandag i ISO-ugen", Description: "Ugens mandag." }
+    uge_slutdato:           { DataType: DATE, Expr: "Søndag i ISO-ugen", Description: "Ugens søndag." }
+    uge_afsluttet:          { DataType: BIT, Expr: "1 når ugen ligger før indeværende uge", Description: "1 hvis ugen ligger før den indeværende uge, ellers 0." }
+    uge_aar_id:             { DataType: INT, Expr: "YYYYWW (ISO uge-år)", Description: "Uge og ISO-år som tal på formen ÅÅÅÅUU." }
+    uge_aar:                { DataType: NVARCHAR(50), Expr: "U<uge med 2 cifre> <uge-år>, fx U01 2020", Description: "Uge og ISO-år som tekst, fx U01 2020." }
+    uge_relativ:            { DataType: SMALLINT, Expr: "Antal uger fra i dag (Europe/Copenhagen)", Description: "Antal uger fra i dag til datoens uge; negativ for fortid, 0 for indeværende og positiv for fremtid." }
+    dag_aar:                { DataType: SMALLINT, Expr: "Dagnummer i året (1-366)", Description: "Dagens nummer i året (1-366)." }
+    dag_kvartal:            { DataType: TINYINT, Expr: "Dagnummer i kvartalet (1-92)", Description: "Dagens nummer i kvartalet (1-92)." }
+    dag_maaned:             { DataType: TINYINT, Expr: "Dagnummer i måneden (1-31)", Description: "Dagens nummer i måneden (1-31)." }
+    dag_uge:                { DataType: TINYINT, Expr: "Dagnummer i ugen (1=mandag, 7=søndag)", Description: "Dagens nummer i ugen (1 = mandag, 7 = søndag)." }
+    dag_relativ:            { DataType: SMALLINT, Expr: "Antal dage fra i dag (Europe/Copenhagen)", Description: "Antal dage fra i dag til datoens dato; negativ for fortid, 0 for indeværende og positiv for fremtid." }
+    ugedag_lang:            { DataType: NVARCHAR(50), Expr: "Fuldt ugedagsnavn (dansk)", Description: "Ugedagens fulde navn på dansk." }
+    ugedag:                 { DataType: NVARCHAR(50), Expr: "Kort ugedagsnavn (dansk, 3 tegn)", Description: "Ugedagens korte navn på dansk (tre tegn)." }
+    er_hverdag:             { DataType: BIT, Expr: "1 for mandag-fredag, ellers 0", Description: "1 for mandag til fredag, ellers 0." }
+    hverdag_weekend:        { DataType: NVARCHAR(50), Expr: "Hverdag eller Weekend", Description: "Angiver, om datoen er en hverdag eller weekend." }
+    er_helligdag:           { DataType: BIT, Expr: "1 på officielle danske helligdage, ellers 0", Description: "1 på officielle danske helligdage, ellers 0." }
+    helligdag:              { DataType: NVARCHAR(50), Expr: "Helligdagsnavn eller 'Ikke en helligdag'", Description: "Helligdagens navn, eller Ikke en helligdag." }
+    er_beredskabshelligdag: { DataType: BIT, Expr: "1 for officielle helligdage samt 24/12 og 31/12", Description: "1 på officielle helligdage samt 24. og 31. december, ellers 0." }
+    beredskabshelligdag:    { DataType: NVARCHAR(50), Expr: "Helligdagsnavn, Juleaftensdag, Nytårsaftensdag eller 'Ikke en helligdag'", Description: "Helligdagens navn, Juleaftensdag eller Nytårsaftensdag; ellers Ikke en helligdag." }
     dw_timestamp_insert:    { Type: Audit, DataType: DATETIME2(0), Expr: "SYSDATETIME() ved første insert" }
     dw_timestamp_update:    { Type: Audit, DataType: DATETIME2(0), Expr: "SYSDATETIME() ved ændringer" }
 

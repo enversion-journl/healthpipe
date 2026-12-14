@@ -10,6 +10,7 @@ dso_lineage:
   Domain: [ERP]
   Description: "Leverandør-/kreditordimension konsolideret fra SydAX, ILS og MySupply via cvr"
   Grain: "Én række pr. leverandør/kreditor"
+  Privacy: "Er kreditoren en person, kan cvrnr indeholde et CPR-nummer, og kreditornavn, søgenavn, adresse og postnummer kan være personens navn og adresse. Adgangen følger DSO's almindelige adgangsstyring og er ikke kolonnebegrænset."
 
   SourceSystems:
     - sydax: [Kreditor.Kreditor]
@@ -17,25 +18,25 @@ dso_lineage:
     - mysupply: [dbo.metadata, dbo.statistic_invoice_header]
 
   Columns:
-    dw_ek_Kreditor:  { Type: PK, DataType: INT }
-    clean_code_Kreditor: { DataType: NVARCHAR(255), Source: [sydax.Kreditor.Kreditor.JuridiskEnhed, ils.dbo.lev.se_nr, mysupply.dbo.metadata.LeverandorCVR], Expr: "'CVR_' + nummeret uden mellemrum og bindestreger og uden landepræfiks (to bogstaver foran et ciffer, fx DK eller SE); samme rensning i alle tre kilder" }
-    cvrnr:           { DataType: NVARCHAR(50), Source: [sydax.Kreditor.Kreditor.JuridiskEnhed, ils.dbo.lev.se_nr, ils.dbo.lev.cvr_nr, mysupply.dbo.metadata.LeverandorCVR], Expr: "COALESCE-prioritet SydAX -> ILS (se_nr, ellers cvr_nr) -> MySupply; trimmet råværdi fra SydAX og ILS (landepræfiks IKKE fjernet), renset nummer som i clean_code_Kreditor fra MySupply; 'UNKNOWN' hvis alle mangler" }
-    kreditornavn:    { DataType: NVARCHAR(255), Source: [sydax.Kreditor.Kreditor.Kreditornavn, ils.dbo.lev.navn, mysupply.dbo.metadata.FirmaNavn], Expr: "COALESCE-prioritet SydAX -> ILS -> MySupply" }
-    kreditornavn_sydax:    { DataType: NVARCHAR(255), Source: [sydax.Kreditor.Kreditor.Kreditornavn] }
-    kreditornavn_ils:      { DataType: NVARCHAR(255), Source: [ils.dbo.lev.navn] }
-    kreditornavn_mysupply: { DataType: NVARCHAR(255), Source: [mysupply.dbo.metadata.FirmaNavn] }
-    soegenavn_sydax:       { DataType: NVARCHAR(255), Source: [sydax.Kreditor.Kreditor.Soegenavn] }
-    vejnavn:         { DataType: NVARCHAR(255), Source: [ils.dbo.lev.adr, mysupply.dbo.metadata.Adresse], Expr: "COALESCE-prioritet ILS -> MySupply" }
-    vejnavn_ils:      { DataType: NVARCHAR(255), Source: [ils.dbo.lev.adr] }
-    vejnavn_mysupply: { DataType: NVARCHAR(255), Source: [mysupply.dbo.metadata.Adresse] }
-    bynavn:          { DataType: NVARCHAR(255), Source: [ils.dbo.lev.adr2, mysupply.dbo.metadata.ByNavn], Expr: "COALESCE-prioritet ILS -> MySupply" }
-    bynavn_ils:      { DataType: NVARCHAR(255), Source: [ils.dbo.lev.adr2] }
-    bynavn_mysupply: { DataType: NVARCHAR(255), Source: [mysupply.dbo.metadata.ByNavn] }
-    postnummer:      { DataType: NVARCHAR(20), Source: [ils.dbo.lev.postdi, mysupply.dbo.metadata.Postnummer], Expr: "COALESCE-prioritet ILS -> MySupply" }
-    postnummer_ils:      { DataType: NVARCHAR(255), Source: [ils.dbo.lev.postdi] }
-    postnummer_mysupply: { DataType: NVARCHAR(50), Source: [mysupply.dbo.metadata.Postnummer] }
-    kontakt:         { DataType: NVARCHAR(255), Source: [ils.dbo.lev.kontakt] }
-    valutakode:      { DataType: NVARCHAR(10), Source: [mysupply.dbo.statistic_invoice_header.FakturaValutaKode] }
-    dw_source_sydax:    { DataType: BIT, Expr: "1 hvis CVR'et nogensinde er set i SydAX, ellers 0 (sticky via map.Kreditor — flippes aldrig tilbage til 0)" }
-    dw_source_ils:      { DataType: BIT, Expr: "1 hvis CVR'et nogensinde er set i ILS, ellers 0 (sticky via map.Kreditor — flippes aldrig tilbage til 0)" }
-    dw_source_mysupply: { DataType: BIT, Expr: "1 hvis CVR'et nogensinde er set i MySupply, ellers 0 (sticky via map.Kreditor — flippes aldrig tilbage til 0)" }
+    dw_ek_Kreditor:  { Type: PK, DataType: INT, Description: "Nøgle til kreditoren; bruges til at koble fakturaer, posteringer og andre tabeller til kreditoren." }
+    clean_code_Kreditor: { DataType: NVARCHAR(255), Source: [sydax.Kreditor.Kreditor.JuridiskEnhed, ils.dbo.lev.se_nr, mysupply.dbo.metadata.LeverandorCVR], Expr: "'CVR_' + nummeret uden mellemrum og bindestreger og uden landepræfiks (to bogstaver foran et ciffer, fx DK eller SE); samme rensning i alle tre kilder", Description: "Forretningsnøgle, der identificerer kreditoren entydigt; dannet af CVR-nummeret (CVR_ efterfulgt af nummeret)." }
+    cvrnr:           { DataType: NVARCHAR(50), Source: [sydax.Kreditor.Kreditor.JuridiskEnhed, ils.dbo.lev.se_nr, ils.dbo.lev.cvr_nr, mysupply.dbo.metadata.LeverandorCVR], Expr: "COALESCE-prioritet SydAX -> ILS (se_nr, ellers cvr_nr) -> MySupply; trimmet råværdi fra SydAX og ILS (landepræfiks IKKE fjernet), renset nummer som i clean_code_Kreditor fra MySupply; 'UNKNOWN' hvis alle mangler", Description: "Kreditorens CVR-nummer; hentet fra SydAX, ellers ILS, ellers MySupply. UNKNOWN, hvis ingen af dem har et nummer." }
+    kreditornavn:    { DataType: NVARCHAR(255), Source: [sydax.Kreditor.Kreditor.Kreditornavn, ils.dbo.lev.navn, mysupply.dbo.metadata.FirmaNavn], Expr: "COALESCE-prioritet SydAX -> ILS -> MySupply", Description: "Kreditorens navn; hentet fra SydAX, ellers ILS, ellers MySupply." }
+    kreditornavn_sydax:    { DataType: NVARCHAR(255), Source: [sydax.Kreditor.Kreditor.Kreditornavn], Description: "Kreditorens navn i SydAX." }
+    kreditornavn_ils:      { DataType: NVARCHAR(255), Source: [ils.dbo.lev.navn], Description: "Kreditorens navn i ILS." }
+    kreditornavn_mysupply: { DataType: NVARCHAR(255), Source: [mysupply.dbo.metadata.FirmaNavn], Description: "Kreditorens firmanavn i MySupply." }
+    soegenavn_sydax:       { DataType: NVARCHAR(255), Source: [sydax.Kreditor.Kreditor.Soegenavn], Description: "Kreditorens søgenavn i SydAX." }
+    vejnavn:         { DataType: NVARCHAR(255), Source: [ils.dbo.lev.adr, mysupply.dbo.metadata.Adresse], Expr: "COALESCE-prioritet ILS -> MySupply", Description: "Kreditorens adresse; hentet fra ILS, ellers MySupply." }
+    vejnavn_ils:      { DataType: NVARCHAR(255), Source: [ils.dbo.lev.adr], Description: "Kreditorens adresse i ILS." }
+    vejnavn_mysupply: { DataType: NVARCHAR(255), Source: [mysupply.dbo.metadata.Adresse], Description: "Kreditorens adresse i MySupply." }
+    bynavn:          { DataType: NVARCHAR(255), Source: [ils.dbo.lev.adr2, mysupply.dbo.metadata.By], Expr: "COALESCE-prioritet ILS -> MySupply", Description: "Kreditorens by; hentet fra ILS, ellers MySupply." }
+    bynavn_ils:      { DataType: NVARCHAR(255), Source: [ils.dbo.lev.adr2], Description: "Kreditorens by i ILS." }
+    bynavn_mysupply: { DataType: NVARCHAR(255), Source: [mysupply.dbo.metadata.By], Description: "Kreditorens by i MySupply." }
+    postnummer:      { DataType: NVARCHAR(20), Source: [ils.dbo.lev.postdi, mysupply.dbo.metadata.Postnummer], Expr: "COALESCE-prioritet ILS -> MySupply", Description: "Kreditorens postnummer; hentet fra ILS, ellers MySupply." }
+    postnummer_ils:      { DataType: NVARCHAR(255), Source: [ils.dbo.lev.postdi], Description: "Kreditorens postnummer i ILS." }
+    postnummer_mysupply: { DataType: NVARCHAR(50), Source: [mysupply.dbo.metadata.Postnummer], Description: "Kreditorens postnummer i MySupply." }
+    kontakt:         { DataType: NVARCHAR(255), Source: [ils.dbo.lev.kontakt], Description: "Kontakt hos kreditoren, som den er registreret i ILS." }
+    valutakode:      { DataType: NVARCHAR(10), Source: [mysupply.dbo.statistic_invoice_header.FakturaValutaKode], Description: "Valutakoden på kreditorens fakturaer i MySupply." }
+    dw_source_sydax:    { DataType: BIT, Expr: "1 hvis CVR'et nogensinde er set i SydAX, ellers 0 (sticky via map.Kreditor — flippes aldrig tilbage til 0)", Description: "1 hvis kreditorens CVR-nummer er set i SydAX, ellers 0. Forbliver 1, når nummeret først er set." }
+    dw_source_ils:      { DataType: BIT, Expr: "1 hvis CVR'et nogensinde er set i ILS, ellers 0 (sticky via map.Kreditor — flippes aldrig tilbage til 0)", Description: "1 hvis kreditorens CVR-nummer er set i ILS, ellers 0. Forbliver 1, når nummeret først er set." }
+    dw_source_mysupply: { DataType: BIT, Expr: "1 hvis CVR'et nogensinde er set i MySupply, ellers 0 (sticky via map.Kreditor — flippes aldrig tilbage til 0)", Description: "1 hvis kreditorens CVR-nummer er set i MySupply, ellers 0. Forbliver 1, når nummeret først er set." }

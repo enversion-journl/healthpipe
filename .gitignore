@@ -120,6 +120,7 @@ Thumbs.db
 # End Generation Here
 
 # Output files
+**/output/
 etl/infrastructure/security/output/
 storage/**
 *.db
@@ -194,16 +195,11 @@ work/*
 # scratch area: anything added directly here is UNTRACKED. Scripts referenced
 # by pre-commit or a pipeline belong in infrastructure/devops/scripts/.
 scripts/*
-.claude/*
-.codex/
 outputs/
 # NOT `docs/*`: that blanket rule silently swallowed real repo docs — a new file
 # there is untracked, `git add -A` skips it, and the commit looks clean.
-# docs/superpowers/ (internal design notes) is already excluded below.
 PROJECT_INTELLIGENCE.md
 etl/data_lineage/tools/star_schema/star_schema.html
-etl/docs/superpowers/
-**/docs/superpowers/
 etl/docs/plans/
 tmp_*/
 podcasts/*.mp3
@@ -232,11 +228,7 @@ id_rsa*
 /etl/docs/erp_star_schema_sprint_review.html
 /etl/docs/star_schema.html
 /healthpipe.sln
-/.superpowers/
 
-# Local editor/AI configs — kept out of this client-facing repo
-# (mcp.json also holds local DB credentials).
-/.cursor/
 gitlab-cicd-verified-project/
 
 # Git Nexus + CRG files

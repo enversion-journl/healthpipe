@@ -21,7 +21,7 @@ dso_lineage:
     - sds_drg: [DRG.PROCEDURE, DRGPSYK.Psyk_procedure]
 
   Columns:
-    dw_ek_DRGProcedureGruppe: { Type: PK, DataType: INT, Description: "Del af sammensat PK. Gruppenøgle mintet i map.DRGProcedureGruppe over kontaktens distinkte (procedure, enhed)-sæt; refereres af fct.DRGKontakt (ingen egen dimension)." }
-    dw_ek_DRGProcedure: { Type: FK, DataType: INT, FK-Target: dim.DRGProcedure, Source: [sds_drg.DRG.PROCEDURE.PROCEDURE, sds_drg.DRGPSYK.Psyk_procedure.PROCEDUREKODE], Description: "Del af sammensat PK. Opslag via map.DRGProcedure på kodekombinationens clean_code." }
+    dw_ek_DRGProcedureGruppe: { Type: PK, DataType: INT, Description: "Del af den sammensatte nøgle. Nøgle til en gruppe af procedurer, dvs. kontaktens distinkte sæt af procedure og enhed; refereres af fct.DRGKontakt (ingen egen dimension)." }
+    dw_ek_DRGProcedure: { Type: FK, DataType: INT, FK-Target: dim.DRGProcedure, Source: [sds_drg.DRG.PROCEDURE.PROCEDURE, sds_drg.DRGPSYK.Psyk_procedure.PROCEDUREKODE], Description: "Del af den sammensatte nøgle. Nøgle til proceduren i dim.DRGProcedure." }
     dw_ek_Organisation_producerende: { Type: FK, DataType: INT, FK-Target: dim.Organisation, Source: [sds_drg.DRG.PROCEDURE.PRODUCERENDE_ENHED, sds_drg.DRGPSYK.Psyk_procedure.PRODUCERENDE_ENHED], Description: "Del af sammensat PK. Producerende enhed (SOR) opslået i dim.Organisation; -1 ved tom/ukendt." }
-    dw_is_deleted: { DataType: BIT, Expr: "Altid 0 — medlemskab er append-only og immutabelt pr. gruppe." }
+    dw_is_deleted: { DataType: BIT, Expr: "Altid 0 — medlemskab er append-only og immutabelt pr. gruppe.", Description: "Altid 0; medlemskab af en gruppe fjernes aldrig." }

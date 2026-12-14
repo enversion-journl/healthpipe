@@ -19,24 +19,24 @@ dso_lineage:
   # questionnaire_response_view (rækkefølge/typer følger infrastructure/ddl/tables/fhir/01_tables.sql).
   # questionnaire_canonical/_version udledes fra 'questionnaire' (canonical|version) i migration.
   Columns:
-    qr_id:                   { Type: PK, DataType: NVARCHAR(255), FhirPath: "id" }
-    questionnaire:           { DataType: NVARCHAR(600), FhirPath: "questionnaire", Expr: "canonical|version reference tilbage til fhir.Questionnaire" }
-    questionnaire_canonical: { DataType: NVARCHAR(500), Expr: "LEFT(questionnaire, CHARINDEX('|')-1) — canonical-del af 'questionnaire'" }
-    questionnaire_version:   { DataType: NVARCHAR(100), Expr: "SUBSTRING efter '|' i 'questionnaire' — version-del" }
-    status:                  { DataType: NVARCHAR(50), FhirPath: "status" }
-    patient_id:              { DataType: NVARCHAR(255), FhirPath: "subject.id", FK-Target: fhir.Patient, FK-Key: patient_id, FK-Required: false, Source: [ifdb_aktivitetsresultat.IFDB.AKTIVITETSRESULTAT.PATIENT_ID], Description: "FHIR-tildelt Patient-reference (Aidbox UUID) — resolver-tildelt ved posting ud fra IFDB.AKTIVITETSRESULTAT.patient_id_ifdb; ikke direkte projiceret fra kilden." }
-    encounter_id:            { DataType: NVARCHAR(255), FhirPath: "encounter.id", FK-Target: fhir.Encounter, FK-Key: encounter_id, FK-Required: false, Source: [ifdb_aktivitetsresultat.IFDB.AKTIVITETSRESULTAT.ENCOUNTER_ID], Description: "FHIR-tildelt Encounter-reference (Aidbox UUID) — resolver-tildelt ved posting ud fra IFDB.AKTIVITETSRESULTAT.ENCOUNTER_ID; ikke direkte projiceret fra kilden." }
-    organization_id:         { DataType: NVARCHAR(255), FhirPath: "author.getReferenceKey(Organization)", FK-Target: fhir.Organization, FK-Key: organization_id, FK-Required: false }
+    qr_id:                   { Type: PK, DataType: NVARCHAR(255), FhirPath: "id", Description: "Besvarelsens id på FHIR-serveren." }
+    questionnaire:           { DataType: NVARCHAR(600), FhirPath: "questionnaire", Expr: "canonical|version reference tilbage til fhir.Questionnaire", Description: "Reference til det skema, besvarelsen er udfyldt efter (adresse og version)." }
+    questionnaire_canonical: { DataType: NVARCHAR(500), Expr: "LEFT(questionnaire, CHARINDEX('|')-1) — canonical-del af 'questionnaire'", Description: "Adressen på det skema, besvarelsen er udfyldt efter." }
+    questionnaire_version:   { DataType: NVARCHAR(100), Expr: "SUBSTRING efter '|' i 'questionnaire' — version-del", Description: "Versionen af det skema, besvarelsen er udfyldt efter." }
+    status:                  { DataType: NVARCHAR(50), FhirPath: "status", Description: "Besvarelsens status." }
+    patient_id:              { DataType: NVARCHAR(255), FhirPath: "subject.id", FK-Target: fhir.Patient, FK-Key: patient_id, FK-Required: false, Source: [ifdb_aktivitetsresultat.IFDB.AKTIVITETSRESULTAT.PATIENT_ID], Description: "Id på patienten." }
+    encounter_id:            { DataType: NVARCHAR(255), FhirPath: "encounter.id", FK-Target: fhir.Encounter, FK-Key: encounter_id, FK-Required: false, Source: [ifdb_aktivitetsresultat.IFDB.AKTIVITETSRESULTAT.ENCOUNTER_ID], Description: "Id på kontakten, besvarelsen hører til." }
+    organization_id:         { DataType: NVARCHAR(255), FhirPath: "author.getReferenceKey(Organization)", FK-Target: fhir.Organization, FK-Key: organization_id, FK-Required: false, Description: "Id på den organisation, der har udfyldt besvarelsen." }
     practitioner_id:         { DataType: NVARCHAR(255), FhirPath: "author.where(type='Practitioner').identifier.value.first()", FK-None: true, Description: "Behandlerens personalekode fra IFDB (urn:source:ifdb:staff) — ikke en reference. Kan joines til EPJI-rækkerne i fhir.Practitioner: f.practitioner_id COLLATE Latin1_General_BIN2 = p.identifier_staff_exact AND p.dw_is_deleted = 0. Uden COLLATE rammer en kode, der findes i to stavemåder, begge konti. Filteret på dw_is_deleted giver højst én række pr. kode; en konto, der er slettet i EPJ, rammes ikke. Enkelte koder er systembrugere uden en række i fhir.Practitioner." }
-    practitioner_display:    { DataType: NVARCHAR(500), FhirPath: "author.where(type='Practitioner').display.first()" }
-    authored:                { DataType: NVARCHAR(50), FhirPath: "authored", Source: [ifdb_aktivitetsresultat.IFDB.AKTIVITETSRESULTAT.UDFOERT_TIDSPUNKT] }
-    source_aktivitet_id:     { DataType: NVARCHAR(255), FhirPath: "identifier.where(system='urn:source:ifdb:aktivitetsresultat').value.first()", Source: [ifdb_aktivitetsresultat.IFDB.AKTIVITETSRESULTAT.OBJEKT_ID], FK-None: true }
-    source_model_name:       { DataType: NVARCHAR(255), Source: [ifdb_aktivitetsresultat.IFDB.AKTIVITETSRESULTAT.MODELLERINGSNAVN], Expr: "Modelnavn fra den refererede Questionnaire" }
-    source_model_version:    { DataType: NVARCHAR(100), Source: [ifdb_aktivitetsresultat.IFDB.AKTIVITETSRESULTAT.MODELLERINGSVERSION], Expr: "Modelversion fra den refererede Questionnaire" }
-    dw_is_deleted:           { DataType: INT, Description: "Slettet-flag (0 = live, 1 = slettet). Warehouse-styret: resourcen baerer ingen urn:fhir:isDeleted-extension, og viewet projicerer ikke feltet. Saettes kun af dqa_fhir_server_cleanup og nulstilles ved MERGE-match. NOT NULL DEFAULT 0, saa konsumenter kan skrive '= 0' ensartet paa tvaers af alle fhir.*-tabeller." }
-    last_updated:            { DataType: DATETIME2, FhirPath: "r.ts" }
-    created_at:              { DataType: DATETIME2, FhirPath: "r.cts" }
-    dw_timestamp_effective:  { Type: Audit, DataType: DATETIME2, Expr: "ISNULL(dw_timestamp_update, dw_timestamp_insert) PERSISTED — sargbar delta-discovery-kolonne" }
+    practitioner_display:    { DataType: NVARCHAR(500), FhirPath: "author.where(type='Practitioner').display.first()", Description: "Navnet på den kliniker, der har udfyldt besvarelsen, som kilden skrev det." }
+    authored:                { DataType: NVARCHAR(50), FhirPath: "authored", Source: [ifdb_aktivitetsresultat.IFDB.AKTIVITETSRESULTAT.UDFOERT_TIDSPUNKT], Description: "Tidspunktet, hvor besvarelsen blev udfyldt." }
+    source_aktivitet_id:     { DataType: NVARCHAR(255), FhirPath: "identifier.where(system='urn:source:ifdb:aktivitetsresultat').value.first()", Source: [ifdb_aktivitetsresultat.IFDB.AKTIVITETSRESULTAT.OBJEKT_ID], FK-None: true, Description: "Aktivitetsresultatets id i IFDB." }
+    source_model_name:       { DataType: NVARCHAR(255), Source: [ifdb_aktivitetsresultat.IFDB.AKTIVITETSRESULTAT.MODELLERINGSNAVN], Expr: "Modelnavn fra den refererede Questionnaire", Description: "Navnet på modellen i skemaet, besvarelsen er udfyldt efter." }
+    source_model_version:    { DataType: NVARCHAR(100), Source: [ifdb_aktivitetsresultat.IFDB.AKTIVITETSRESULTAT.MODELLERINGSVERSION], Expr: "Modelversion fra den refererede Questionnaire", Description: "Versionen af modellen i skemaet, besvarelsen er udfyldt efter." }
+    dw_is_deleted:           { DataType: INT, Description: "1 hvis ressourcen er slettet, ellers 0. En ressource, der er slettet på FHIR-serveren, markeres som slettet; en genopstået ressource nulstilles til 0." }
+    last_updated:            { DataType: DATETIME2, FhirPath: "r.ts", Description: "Tidspunktet, hvor ressourcen sidst blev ændret på FHIR-serveren." }
+    created_at:              { DataType: DATETIME2, FhirPath: "r.cts", Description: "Tidspunktet, hvor ressourcen blev oprettet på FHIR-serveren." }
+    dw_timestamp_effective:  { Type: Audit, DataType: DATETIME2, Expr: "ISNULL(dw_timestamp_update, dw_timestamp_insert) PERSISTED — sargbar delta-discovery-kolonne", Description: "Tidspunktet for rækkens seneste ændring; indsættelsestidspunktet, hvis rækken ikke er opdateret." }
 
   Notes:
     - "De flade svar-rækker (item/answer) ligger i fhir.QuestionnaireResponse_item (egen lineage-fil); til analyse bruges fhir.SFI_datapoint. QR.item.linkId matcher Questionnaire.item.linkId (SFI-koden)."

@@ -19,7 +19,7 @@ from __future__ import annotations
 
 from typing import Any
 
-from DSA.FHIR.utils.ifdb.transforms import parse_clob_datetime_safe
+from DSA.FHIR.utils.ifdb.transforms import ifdb_datetime_to_fhir
 from fhir.resources.R4B.attachment import Attachment
 from fhir.resources.R4B.coding import Coding
 from fhir.resources.R4B.documentreference import DocumentReferenceContent
@@ -64,12 +64,12 @@ def append_subfield(
 
     Shared by the signature-role and recipient extension builders (Mønster A/B):
     empty/None values are skipped; ``is_date`` emits ``valueDateTime`` (parsed
-    defensively via ``parse_clob_datetime_safe``), otherwise ``valueString``.
+    defensively via ``ifdb_datetime_to_fhir``), otherwise ``valueString``.
     """
     if raw is None:
         return
     if is_date:
-        dt = parse_clob_datetime_safe(raw)
+        dt = ifdb_datetime_to_fhir(raw)
         if dt:
             subfields.append(Extension(url=sub_url, valueDateTime=dt))
         return

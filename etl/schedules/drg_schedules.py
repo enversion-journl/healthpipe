@@ -25,25 +25,37 @@ next entry when the previous run succeeds. Three properties fall out of that:
   schedule tick rebuilds the queue from scratch, and everything already
   ingested is a tier-1 no-op.
 
-The queue starts at 20:00 so it can cross midnight and still finish before
-``ifdb_dfm_daily_schedule`` at 06:00 mints dw_ek_Borger for the ingest runs'
-stub Patients. Publishing is not on this clock — ``drg_publish_sensor`` fires
-after that chain.
+The queue starts at 07:00. The deliveries are copied to the share in a nightly
+batch that ends before 05:00, and a queue started at 07:00, a monthly one
+included, finishes well before ``ifdb_dfm_daily_schedule`` (23:00) mints
+dw_ek_Borger for the ingest runs' stub Patients. Publishing is not on this clock
+— ``drg_publish_sensor`` fires when ``dwh_borger_keys_job``, which follows that
+chain, has ended, and skips while a queue is still in progress, so a queue that
+outlasts that job is published after the next night's run of it.
+
+The schedule skips while ``drg_publish_job`` is active: the publish sets its
+checkpoints when it finishes, so an arc row the queue writes during the publish
+would fall below them and never be read. The next day's tick ingests the delivery.
+An active publish run older than ``PUBLISH_RUN_MAX_AGE`` does not hold the queue
+back.
 
 A run with nothing pending is a fast no-op, so the queue deliberately contains
-every takstsystem every night — including retired ones.
+every takstsystem every day — including retired ones.
 """
 
 import json
-from datetime import date
+from datetime import date, timedelta
 
 import dagster as dg
+from core.active_runs import ACTIVE_RUN_STATUSES, job_run_active
+from core.branch_postfix import get_postfixed_name
 from core.resources import FileShareResource
 from DSI.csv_files.drg import discover_archives, matches_kadence
 from jobs.drg_jobs import (
     drg_freshness_job,
     drg_ingest_psyk_maaned_job,
     drg_ingest_somatik_maaned_job,
+    drg_publish_job,
 )
 from schedules.schedule_default_status import get_schedule_default_status
 
@@ -54,8 +66,8 @@ LEVERANCETYPE_TAG = "drg/leverancetype"
 # dig the op key out of the run config.
 UNIT_TAG = "drg/enhed"
 # The cycle's date (the schedule tick's Europe/Copenhagen date), carried through
-# every link so the whole cycle shares one run_key day — the queue starts at
-# 20:00 and crosses midnight, and a per-link UTC date would split it.
+# every link so the whole cycle shares one run_key day — a long queue can cross
+# midnight, and a per-link UTC date would split it.
 CYCLE_DATE_TAG = "drg/cyklus-dato"
 
 # Cadences each leverancetype delivers in, in QUEUE ORDER. Psyk ships M only.
@@ -63,12 +75,34 @@ KADENCER = {"DRG": ("M", "U"), "DRGPSYK": ("M",)}
 
 EXT_ASSET = {"DRG": "ext_drg", "DRGPSYK": "ext_drgpsyk"}
 
-_ACTIVE_STATUSES = [
-    dg.DagsterRunStatus.QUEUED,
-    dg.DagsterRunStatus.NOT_STARTED,
-    dg.DagsterRunStatus.STARTING,
-    dg.DagsterRunStatus.STARTED,
-]
+# A publish starts after the 23:00 chain and runs for hours at most, so an active run
+# created before the previous evening is a dead worker's run left in STARTED.
+PUBLISH_RUN_MAX_AGE = timedelta(hours=12)
+
+
+def queue_in_progress(
+    instance: dg.DagsterInstance, leverancetype: str, job_names: list[str]
+) -> bool:
+    """True while the newest queue run of the leverancetype is active or has units left to walk.
+
+    ``job_names`` are this code location's ingest jobs; other locations share the instance.
+    """
+    newest = None
+    for job_name in job_names:
+        records = instance.get_run_records(
+            filters=dg.RunsFilter(job_name=job_name, tags={LEVERANCETYPE_TAG: leverancetype}),
+            limit=1,
+        )
+        if records and (newest is None or records[0].create_timestamp > newest.create_timestamp):
+            newest = records[0]
+    if newest is None:
+        return False
+    run = newest.dagster_run
+    if run.status in ACTIVE_RUN_STATUSES:
+        return True
+    return run.status == dg.DagsterRunStatus.SUCCESS and bool(
+        json.loads(run.tags.get(QUEUE_TAG, "[]"))
+    )
 
 
 def build_queue(archives: list, leverancetype: str) -> list[list[str]]:
@@ -123,16 +157,18 @@ def _build_queue_schedule(leverancetype: str, job, cron: str, name: str):
         description=(
             f"Build the {leverancetype} ingest queue from the share and request "
             f"its first unit. The rest is walked by drg_queue_sensor as each run "
-            f"succeeds, so the takstsystemer are processed one at a time."
+            f"succeeds, so the takstsystemer are processed one at a time. Skips "
+            f"while a drg_publish_job run created in the last "
+            f"{int(PUBLISH_RUN_MAX_AGE.total_seconds() // 3600)} hours is active."
         ),
     )
     def _schedule(context: dg.ScheduleEvaluationContext, drg_share: FileShareResource):
-        # An M load can run past midnight. The run_key only dedupes within a
-        # day, so without this a long load would be overtaken by the next tick
-        # and the two would clear each other's ext.
+        # The run_key only dedupes within a day, so without this a load still
+        # running at the next tick would be overtaken and the two would clear
+        # each other's ext.
         active = context.instance.get_run_records(
             filters=dg.RunsFilter(
-                tags={LEVERANCETYPE_TAG: leverancetype}, statuses=_ACTIVE_STATUSES
+                tags={LEVERANCETYPE_TAG: leverancetype}, statuses=ACTIVE_RUN_STATUSES
             ),
             limit=1,
         )
@@ -140,6 +176,12 @@ def _build_queue_schedule(leverancetype: str, job, cron: str, name: str):
             return dg.SkipReason(
                 f"En {leverancetype}-koersel er stadig i gang — koeen startes ikke forfra"
             )
+        if job_run_active(
+            context.instance,
+            get_postfixed_name(drg_publish_job.name),
+            created_after=context.scheduled_execution_time - PUBLISH_RUN_MAX_AGE,
+        ):
+            return dg.SkipReason("drg_publish_job koerer — koeen startes i morgen")
 
         archives = discover_archives(drg_share.root(), leverancetype)
         queue = build_queue(archives, leverancetype)
@@ -156,10 +198,7 @@ def _build_queue_schedule(leverancetype: str, job, cron: str, name: str):
 drg_somatik_ingest_schedule = _build_queue_schedule(
     "DRG",
     drg_ingest_somatik_maaned_job,
-    # 20:00: the whole queue — every takstsystem in sequence — must finish
-    # before ifdb_dfm_daily_schedule at 06:00, and a full monthly load is hours
-    # of work, so the evening start gives 10 hours instead of 01:00's five.
-    "0 20 * * *",
+    "0 7 * * *",
     "drg_somatik_ingest_schedule",
 )
 
@@ -167,15 +206,15 @@ drg_psyk_ingest_schedule = _build_queue_schedule(
     "DRGPSYK",
     drg_ingest_psyk_maaned_job,
     # Same hour: psyk uses its own ext tables, so the two queues do not collide.
-    "0 20 * * *",
+    "0 7 * * *",
     "drg_psyk_ingest_schedule",
 )
 
 drg_freshness_daily_schedule = dg.ScheduleDefinition(
     name="drg_freshness_daily_schedule",
     job=drg_freshness_job,
-    # After the ingest window: the check reports on the SHARE, so it is
-    # deliberately independent of whether the night's loads succeeded.
+    # The check reports on the SHARE, so it is deliberately independent of
+    # whether the queue's loads succeed.
     cron_schedule="0 7 * * *",
     execution_timezone="Europe/Copenhagen",
     default_status=get_schedule_default_status(),
@@ -190,6 +229,7 @@ __all__ = [
     "QUEUE_TAG",
     "UNIT_TAG",
     "build_queue",
+    "queue_in_progress",
     "drg_freshness_daily_schedule",
     "drg_psyk_ingest_schedule",
     "drg_somatik_ingest_schedule",

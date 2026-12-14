@@ -28,10 +28,15 @@ Business day is anchored to each monitored run's **start time** (Europe/Copenhag
 not the sensor's wall clock, so a backlog processed after daemon downtime still maps
 each run to its own day (mirrors ``sensors/dfm_base_job_sensor``).
 
-Why sensors instead of a cron: the pipeline starts at 06:00 but its finish time
+Why sensors instead of a cron: the pipeline starts at 23:00 but its finish time
 varies with data volume, so a fixed clock would race it. The
 non-FHIR DSO reconciliation domains have scattered sync sources and no single
 "after ETL" signal, so those stay on a staggered Saturday cron (see ``schedules.py``).
+
+**Arc remediation.** For an arc source with ``ArchiveSource.auto_remediation`` a second
+sensor watches the source's weekly check and, when a check run that the post-ETL sensor
+started succeeds, requests ``dqa_arc_remediation_job`` once per entity. A check run an
+operator starts by hand, or a re-execution of a check run, triggers nothing.
 
 Sensors default to RUNNING in dev/prod (``get_sensor_default_status``) and STOPPED
 elsewhere.
@@ -43,13 +48,22 @@ import calendar
 from datetime import date, datetime
 
 import dagster as dg
+from dagster._core.storage.tags import ROOT_RUN_ID_TAG
 from dqa.config import ARC_SOURCES
+from dqa.config.dwh_borger_keys_subjects import SOURCE as BORGER_KEYS_SOURCE
 from dqa.jobs import dqa_job_name
 from dqa.model import Cadence, Track
+from dqa.remediation.arc_remediation import ARC_REMEDIATION_OP, remediation_entities
 from schedules.schedule_default_status import get_sensor_default_status
 from utils.business_time import DW_TIMEZONE
 
 _SATURDAY = 5  # datetime.weekday(): Monday=0 .. Sunday=6
+_TRIGGERED_BY = "dagster/triggered_by"
+
+
+def _arc_after_archive_name(source: str) -> str:
+    return f"dqa_{Track.ARCHIVE.value}_{source}_after_archive"
+
 
 # Per pipeline: the ETL job(s) that must have succeeded (AND-join) before the DQA
 # jobs run, the daily DQA job (fired every day), and the weekly DQA jobs (fired on
@@ -110,6 +124,14 @@ DQA_AFTER_ETL_SENSOR_SPECS: list[dict] = [
         "default_status": dg.DefaultSensorStatus.STOPPED,
     },
     {
+        "name": "dqa_borger_keys_after_job",
+        # dw_sk_Borger on the DWH tables is settled once dwh_borger_keys_job has run; the
+        # subjects have their own source, so the other DWH checks do not run with them.
+        "monitored": ["dwh_borger_keys_job"],
+        "daily_job": dqa_job_name(Track.DWH, BORGER_KEYS_SOURCE, Cadence.DAILY),
+        "weekly_jobs": [dqa_job_name(Track.DWH, BORGER_KEYS_SOURCE, Cadence.WEEKLY)],
+    },
+    {
         "name": "dqa_haiba_after_publish",
         # dm.HAIBA_* only changes when the publish job ran (delivery-driven,
         # sensor-requested), so every HAIBA check runs at DAILY cadence and
@@ -127,13 +149,26 @@ DQA_AFTER_ETL_SENSOR_SPECS: list[dict] = [
     # hasn't caught up to. No daily arc checks.
     *(
         {
-            "name": f"dqa_{Track.ARCHIVE.value}_{source.name}_after_archive",
+            "name": _arc_after_archive_name(source.name),
             "monitored": list(source.monitored_jobs),
             "daily_job": None,
             "weekly_jobs": [dqa_job_name(Track.ARCHIVE, source.name, Cadence.WEEKLY)],
         }
         for source in ARC_SOURCES
     ),
+]
+
+# Per auto_remediation arc source: the weekly check to watch, the sensor whose check
+# runs count, and the entities to remediate. Un-postfixed job names, like above.
+DQA_ARC_REMEDIATION_SENSOR_SPECS: list[dict] = [
+    {
+        "name": f"dqa_{Track.ARCHIVE.value}_{source.name}_remediation_after_check",
+        "monitored": dqa_job_name(Track.ARCHIVE, source.name, Cadence.WEEKLY),
+        "trigger": _arc_after_archive_name(source.name),
+        "entities": remediation_entities(source.name),
+    }
+    for source in ARC_SOURCES
+    if source.auto_remediation
 ]
 
 
@@ -171,7 +206,7 @@ def _job_succeeded_on(instance, job_name: str, business_date: date) -> bool:
 
 def _tags(name: str, parent: str, cadence: str) -> dict:
     return {
-        "dagster/triggered_by": name,
+        _TRIGGERED_BY: name,
         "dagster/parent_run_id": parent,
         "dqa_cadence": cadence,
     }
@@ -260,5 +295,56 @@ def build_dqa_after_etl_sensor(
             daily_name=daily_name,
             weekly_names=weekly_names,
         )
+
+    return _sensor
+
+
+def _evaluate_arc_remediation(context, *, name: str, trigger: str, entities: list[str]):
+    """One remediation RunRequest per entity after a check run ``trigger`` started."""
+    check_run = context.dagster_run
+    if check_run.tags.get(_TRIGGERED_BY) != trigger:
+        return dg.SkipReason(
+            f"{name}: check run {check_run.run_id} was not started by {trigger}; "
+            f"after a manual check an operator runs dqa_arc_remediation_job."
+        )
+    # A re-execution inherits the parent's triggered_by tag; only it carries the root run id.
+    if ROOT_RUN_ID_TAG in check_run.tags:
+        return dg.SkipReason(
+            f"{name}: check run {check_run.run_id} re-executes "
+            f"{check_run.tags[ROOT_RUN_ID_TAG]}; after a re-executed check an operator runs "
+            f"dqa_arc_remediation_job."
+        )
+    day = _business_date(context).isoformat()
+    return [
+        dg.RunRequest(
+            run_key=f"{name}-{entity}-{day}",
+            run_config={"ops": {ARC_REMEDIATION_OP: {"config": {"entity": entity}}}},
+            tags=_tags(name, check_run.run_id, "weekly"),
+        )
+        for entity in entities
+    ]
+
+
+def build_dqa_arc_remediation_sensor(
+    *,
+    name: str,
+    trigger: str,
+    monitored_job,
+    remediation_job,
+    entities: list[str],
+    description: str = "",
+):
+    """A run-status sensor that remediates every entity after the weekly arc check succeeds."""
+
+    @dg.run_status_sensor(
+        name=name,
+        run_status=dg.DagsterRunStatus.SUCCESS,
+        monitored_jobs=[monitored_job],
+        request_job=remediation_job,
+        default_status=get_sensor_default_status(),
+        description=description,
+    )
+    def _sensor(context: dg.RunStatusSensorContext):
+        return _evaluate_arc_remediation(context, name=name, trigger=trigger, entities=entities)
 
     return _sensor

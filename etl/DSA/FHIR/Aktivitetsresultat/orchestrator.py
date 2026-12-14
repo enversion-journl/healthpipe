@@ -74,10 +74,6 @@ from DSA.FHIR.utils.ifdb.fhir_posting import post_resource_dicts_direct
 from DSA.FHIR.utils.ifdb.posting_config import aktivitetsresultat_chunk_size_from_context
 from DSA.FHIR.utils.ifdb.routing import RoutingResolver
 from DSA.FHIR.utils.ifdb.transforms import normalize_oracle_id as _normalize_oracle_id
-from DSA.FHIR.utils.ifdb.xml_aktivitetsresultat import (
-    AktivitetskontekstRow,
-    AktivitetsresultatRow,
-)
 from DSA.FHIR.utils.ifdb.xml_child_reconcile import (
     FAMILY_DELOP,
     FAMILY_SFI_OBS,
@@ -87,6 +83,11 @@ from DSA.FHIR.utils.ifdb.xml_child_reconcile import (
 from DSA.FHIR.utils.ifdb.xml_parsing_workers import (
     _parse_xml_components_for_rows,
     _parse_xml_lossless_for_rows,
+    load_parsed_rows_and_derivations_from_archive,
+)
+from DSI.oracle.ifdb_xml.aktivitetsresultat_parser import (
+    AktivitetskontekstRow,
+    AktivitetsresultatRow,
 )
 
 
@@ -659,7 +660,9 @@ def _transform_chunk(
     questionnaires_by_id: dict[str, dict],
     dirty_questionnaire_ids: list[str],
     unified_sfi_outputs: bool,
+    mssql_target_staging: MSSQLResource | None,
     logger: Any,
+    read_xml_from_archive: bool = False,
 ) -> tuple[
     list[tuple[str, dict]],
     list[tuple[str, dict]],
@@ -676,13 +679,30 @@ def _transform_chunk(
     ``_reconcile_posted_xml_children``).
 
     Sporene:
-    - SFI med skema-output (produktionskaldet): lossless parse, opslag af
-      alle barnefamilier, samlet bygning af Observation/Procedure/Condition/QR.
-    - SFI uden skema-output: samme parse og opslag, kun de tre familier.
-    - Legacy: den hidtidige transform (FAST eller LOSSLESS).
+    - SFI med skema-output (produktionskaldet): udpakket XML og de afledte
+      værdier (SFI-kode, datatype, flag m.m.) læses fra arkivet
+      (``arc_aktivitetsresultat_xml_ifdb``), opslag af alle barnefamilier,
+      samlet bygning af Observation/Procedure/Condition/QR.
+    - SFI uden skema-output: samme læsning og opslag, kun de tre familier.
+    - Legacy: den hidtidige transform (FAST eller LOSSLESS) med inline parse.
+
+    Læsekontakten (``read_switch``) afgør for hele kørslen, om SFI-sporene parser
+    XML-kolonnen eller læser arkivets udpakning, som er præcis det, den lossless
+    parser giver. På ``archive`` fejler en manglende eller forældet udpakning kørslen.
     """
     if _sfi_mode_enabled():
-        parsed_rows, kontekst_rows, _ = _parse_xml_lossless_for_rows(chunk, logger)
+        derived_rows: list[Any]
+        if read_xml_from_archive:
+            if mssql_target_staging is None:
+                raise RuntimeError(
+                    "SFI-sporet læser udpakket XML fra arkivet og kræver mssql_target_staging."
+                )
+            parsed_rows, kontekst_rows, derived_rows, _ = (
+                load_parsed_rows_and_derivations_from_archive(chunk, mssql_target_staging, logger)
+            )
+        else:
+            parsed_rows, kontekst_rows, _ = _parse_xml_lossless_for_rows(chunk, logger)
+            derived_rows = [None] * len(chunk)
         _pre_resolve_chunk_families(
             fhir_database=fhir_database,
             resolved=resolved,
@@ -705,6 +725,7 @@ def _transform_chunk(
                     sfi_catalog_sink=sfi_catalog_sink,
                     udf_lookup=udf_lookup,
                     speciale_lookup=speciale_lookup,
+                    derived_by_index=derived_rows,
                 )
             )
             return obs_dicts, proc_dicts, cond_dicts, qr_dicts, parsed_rows, build_errors
@@ -719,6 +740,7 @@ def _transform_chunk(
             sfi_catalog_sink=sfi_catalog_sink,
             udf_lookup=udf_lookup,
             speciale_lookup=speciale_lookup,
+            derived_by_index=derived_rows,
         )
         return obs_dicts, proc_dicts, cond_dicts, [], parsed_rows, build_errors
 
@@ -748,6 +770,7 @@ def _process_chunk(
     questionnaires_by_id: dict[str, dict],
     unified_sfi_outputs: bool,
     logger: Any,
+    read_xml_from_archive: bool = False,
 ) -> _ChunkTally:
     """Én chunk fra rækker til postede ressourcer — den ENESTE sti gennem chunk-forløbet.
 
@@ -792,7 +815,9 @@ def _process_chunk(
         questionnaires_by_id=questionnaires_by_id,
         dirty_questionnaire_ids=dirty_questionnaire_ids,
         unified_sfi_outputs=unified_sfi_outputs,
+        mssql_target_staging=mssql_target_staging,
         logger=logger,
+        read_xml_from_archive=read_xml_from_archive,
     )
     obs_dicts, proc_dicts, cond_dicts, qr_dicts, dup_counts = _dedupe_chunk_families(
         obs_dicts, proc_dicts, cond_dicts, qr_dicts, logger
@@ -882,6 +907,7 @@ def _run_aktivitetsresultat_pipeline_chunked(
     fhir_database: FHIRDatabaseResource,
     mssql_target_staging: MSSQLResource | None = None,
     emit_questionnaire_outputs: bool = False,
+    read_xml_from_archive: bool = False,
 ) -> dg.MaterializeResult | tuple[dg.MaterializeResult, dg.MaterializeResult, dg.MaterializeResult]:
     """Transform and post AKTIVITETSRESULTAT Observations + Procedures for a
     single partition using chunked streaming.
@@ -984,6 +1010,7 @@ def _run_aktivitetsresultat_pipeline_chunked(
                 questionnaires_by_id=questionnaires_by_id,
                 unified_sfi_outputs=unified_sfi_outputs,
                 logger=logger,
+                read_xml_from_archive=read_xml_from_archive,
             )
             # Rækkerne frigives, før næste batch bygges — ellers ligger to
             # chunks i hukommelsen på én gang.

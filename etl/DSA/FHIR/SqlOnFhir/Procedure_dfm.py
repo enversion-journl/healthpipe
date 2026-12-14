@@ -23,7 +23,6 @@ _PRODUCERS = [
 sof_procedure_dfm = create_sof_dfm_asset(
     asset_name="sof_procedure_dfm",
     config_key="procedure_view",
-    checkpoint_resource="Procedure",
     deps=_PRODUCERS,
 )
 
@@ -32,7 +31,6 @@ sof_procedure_dfm = create_sof_dfm_asset(
 sof_procedure_supplementary_code_dfm = create_sof_dfm_asset(
     asset_name="sof_procedure_supplementary_code_dfm",
     config_key="procedure_supplementary_code_view",
-    checkpoint_resource="Procedure_SupplementaryCode",
     deps=["fhir_sof_infrastructure", "sof_procedure_dfm"],
 )
 

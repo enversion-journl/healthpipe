@@ -10,6 +10,7 @@ from datetime import datetime
 from types import SimpleNamespace
 
 import pytest
+from core.resources import build_mssql_conn_str
 from DSI.connectors.mssql.parallel_extract import (
     WindowResult,
     _CountingContext,
@@ -201,31 +202,13 @@ def test_extract_window_refreshes_connection_every_100_chunks():
 
 
 @pytest.mark.unit
-def test_resource_to_conn_str_builds_string_and_resolves_secret(monkeypatch):
-    monkeypatch.delenv("MSSQL_TRUST_SERVER_CERTIFICATE", raising=False)
-
-    class _Secret:
-        def get_value(self):
-            return "s3cret"
-
-    class _Res:
-        host = "mysupply.example"
-        port = 1433
-        database = "mysupply_db"
-        user = "reader"
-        password = _Secret()
-
-    cs = _resource_to_conn_str(_Res())
-    assert "SERVER=mysupply.example,1433" in cs
-    assert "DATABASE=mysupply_db" in cs
-    assert "UID=reader" in cs
-    assert "PWD=s3cret" in cs  # secret resolved via get_value()
-    assert "Encrypt=yes;TrustServerCertificate=yes;" in cs
-
-    class _ResPlain:
-        host, port, database, user, password = "h", 1433, "d", "u", "plain"
-
-    assert "PWD=plain" in _resource_to_conn_str(_ResPlain())
+def test_resource_to_conn_str_maps_resource_fields_to_builder_arguments():
+    resource = SimpleNamespace(
+        host="mysupply.example", port=1433, database="mysupply_db", user="reader", password="pw"
+    )
+    assert _resource_to_conn_str(resource) == build_mssql_conn_str(
+        "mysupply.example", 1433, "mysupply_db", "reader", "pw"
+    )
 
 
 @pytest.mark.unit

@@ -16,6 +16,7 @@ Business key: bk_ref_ledgertrans_id
 
 from core.resources import MSSQLResource
 from dagster import AssetExecutionContext, AssetKey, MaterializeResult, asset
+from DSA.SQL.staging.pre_stg_Postering_sydax import POSTERING_SYDAX_ROW_ORDER
 
 
 @asset(
@@ -41,7 +42,7 @@ def stg_dim_Postering_sydax(
     Staging for SydAX postering dimension data.
 
     Deduplicates pre_stg_Postering_sydax at clean_code_Postering grain,
-    keeping the most recent row per CleanCode.
+    keeping one row per CleanCode by POSTERING_SYDAX_ROW_ORDER.
     """
 
     with mssql_target_staging.get_connection() as conn:
@@ -53,7 +54,7 @@ def stg_dim_Postering_sydax(
             cursor.execute("DROP TABLE IF EXISTS [stg].[dim_Postering_sydax];")
 
             cursor.execute(
-                """
+                f"""
                 SELECT
                     clean_code_Postering,
                     bk_ref_ledgertrans_id,
@@ -77,7 +78,7 @@ def stg_dim_Postering_sydax(
                         *,
                         ROW_NUMBER() OVER (
                             PARTITION BY clean_code_Postering
-                            ORDER BY dw_timestamp_update DESC
+                            ORDER BY {POSTERING_SYDAX_ROW_ORDER}
                         ) AS rn
                     FROM [stg].[pre_Postering_sydax]
                     WHERE clean_code_Postering IS NOT NULL

@@ -64,12 +64,8 @@ def test_unknown_birth_cohort_keeps_the_existing_hash_contract():
 
 def test_persisted_key_on_borger_matches_the_shared_expression():
     expression = f"AS ({borger_key_sql()}) PERSISTED"
-    for path in (
-        "tables/shared_dimensions/03_borgerdemografi.sql",
-        "migrations/20261028b_borgerdemografi_foedselsperiode.sql",
-    ):
-        sql = (DDL / path).read_text()
-        assert expression in sql or expression in sql.replace("''", "'")
+    sql = (DDL / "tables/shared_dimensions/03_borgerdemografi.sql").read_text()
+    assert expression in sql or expression in sql.replace("''", "'")
 
 
 def test_birth_date_day_cannot_participate_in_the_key():

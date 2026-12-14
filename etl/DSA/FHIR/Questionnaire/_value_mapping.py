@@ -16,6 +16,8 @@ from __future__ import annotations
 from datetime import date, datetime
 from typing import Any
 
+from DSA.FHIR.utils.ifdb.transforms import ifdb_datetime_to_fhir
+
 SFI_DATATYPE_TO_QUESTIONNAIRE_TYPE: dict[str, str] = {
     "integer": "integer",
     "decimal": "decimal",
@@ -57,17 +59,6 @@ def _parse_boolean(raw: str) -> bool | None:
     if s in ("false", "nej", "no", "0"):
         return False
     return None
-
-
-def _parse_datetime(raw: str) -> str | None:
-    s = raw.strip()
-    if not s:
-        return None
-    try:
-        dt = datetime.fromisoformat(s)
-        return dt.isoformat()
-    except ValueError:
-        return None
 
 
 def _parse_date(raw: str) -> str | None:
@@ -127,7 +118,7 @@ def coerce_answer_value(
         return "valueString", raw_value
 
     if dtype == "datetime":
-        parsed_dt = _parse_datetime(raw_value)
+        parsed_dt = ifdb_datetime_to_fhir(raw_value)
         if parsed_dt is not None:
             return "valueDateTime", parsed_dt
         return "valueString", raw_value

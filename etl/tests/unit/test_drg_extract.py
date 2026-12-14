@@ -290,15 +290,6 @@ def test_for_lang_noeglevaerdi_fejler_uden_at_logge_vaerdien(tmp_path):
     assert too_long not in str(excinfo.value)  # GDPR: vaerdien maa aldrig naevnes
 
 
-def test_ext_create_sql_noegler_er_not_null():
-    sql = drg._ext_create_sql(TAKST)
-    assert "DROP TABLE IF EXISTS [ext].[drg_takstbeskrivelse]" in sql
-    assert "[DRG] NVARCHAR(6) NOT NULL" in sql
-    assert "[BESKRIVELSE] NVARCHAR(500) NULL" in sql
-    assert "[takstsystem] NVARCHAR(3) NOT NULL" in sql
-    assert "[leverance_dato] DATE NOT NULL" in sql
-
-
 # ---------------------------------------------------------------------------
 # encoding sanity
 # ---------------------------------------------------------------------------

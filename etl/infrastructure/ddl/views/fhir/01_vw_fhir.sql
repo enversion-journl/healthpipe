@@ -273,6 +273,34 @@ SELECT *
 FROM [fhir].[ServiceRequest_SupplementaryCode];
 GO
 
+-- Borgerens nuvaerende aegtefaelle eller registrerede partner. Aegtefaellens
+-- personnummer vises kun, naar aegtefaellen selv er en kendt Patient uden
+-- navne- og adressebeskyttelse; ellers er related_ssn NULL.
+CREATE OR ALTER VIEW [vw_fhir].[RelatedPerson]
+AS
+SELECT
+    rp.[related_person_id],
+    rp.[patient_id],
+    rp.[relationship_code],
+    CASE
+        WHEN rp.[dw_is_deleted] = 0
+         AND EXISTS (
+             SELECT 1
+             FROM [fhir].[Patient] AS s
+             WHERE s.[patient_ssn] = rp.[related_ssn]
+               AND s.[dw_is_deleted] = 0
+               AND s.[address_protection] = 0
+         )
+            THEN rp.[related_ssn]
+    END AS [related_ssn],
+    rp.[dw_is_deleted],
+    rp.[last_updated],
+    rp.[created_at],
+    rp.[dw_timestamp_insert],
+    rp.[dw_timestamp_update]
+FROM [fhir].[RelatedPerson] AS rp;
+GO
+
 -- Personalet fra SilkeborgDatas loenudtraek. Gennemstik som de oevrige: laget
 -- begraenser ikke kolonner, og fhir.Patient eksponeres paa samme vis.
 CREATE OR ALTER VIEW [vw_fhir].[Practitioner]

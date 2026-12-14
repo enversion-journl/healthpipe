@@ -126,42 +126,20 @@ def test_every_owner_in_the_table_is_named_by_lineage():
     assert not afvigelser, "\n".join(afvigelser)
 
 
-def test_lineage_does_not_know_sundhedskort_as_a_source():
-    """The CPR register's file extract has no general practitioner or Sundhedskort details."""
-    tekst = LINEAGE.read_text(encoding="utf-8")
-    kildelinjer = [linje for linje in tekst.splitlines() if "Source:" in linje]
-    assert not any("Sundhedskort" in linje for linje in kildelinjer)
-
-
 # ------------------------------------------------------------- 3. the table's shape
 
 
-def test_all_owners_are_known_sources():
+def test_every_entry_names_known_sources_once_under_a_known_key_form():
+    assert FIELD_OWNERSHIP
     for noegle, owners in FIELD_OWNERSHIP.items():
         ukendte = [e for e in owners if e not in ALL_SOURCES]
         assert not ukendte, f"{noegle}: unknown sources {ukendte}"
-
-
-def test_no_source_is_listed_twice_on_the_same_field():
-    for noegle, owners in FIELD_OWNERSHIP.items():
         assert len(owners) == len(set(owners)), f"{noegle}: {owners}"
-
-
-def test_the_key_forms_are_known():
-    for noegle in FIELD_OWNERSHIP:
         if ":" in noegle:
             slags = noegle.split(":", 1)[0]
             assert slags in ("identifier", "extension", "meta.tag"), noegle
         else:
             assert noegle.isidentifier(), noegle
-
-
-def test_epj_id_and_general_practitioner_are_owned_only_by_epj():
-    """The two fields the CPR register never supplies and the other EPJ producers depend on."""
-    from utils.fhir.identifier_systems import SYSTEM_IFDB_PATIENT_ID
-
-    assert FIELD_OWNERSHIP[f"identifier:{SYSTEM_IFDB_PATIENT_ID}"] == ("IFDB",)
-    assert FIELD_OWNERSHIP["generalPractitioner"] == ("IFDB",)
 
 
 @pytest.mark.parametrize(

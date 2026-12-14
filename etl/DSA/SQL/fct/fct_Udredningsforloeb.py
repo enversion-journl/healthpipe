@@ -16,7 +16,8 @@ Reads stg.fct_Udredningsforloeb (typed measures, resolved Borger/Organisation/
 Dato keys, materialised clean_codes) and resolves the three remaining keys from
 map.Udredningsforloeb, map.Helbredsforloeb and map.UdredningsretKlassifikation.
 dim.Udredningsforloeb shares this PK, so the fact carries no separate
-dimension key.
+dimension key. A new row also gets dw_sk_Borger and populationsansvar from
+dim.Borger; borger_keys_fct_Udredningsforloeb keeps them current afterwards.
 
 Retirement (spec section 6): a forloeb that vanishes from a delivery — every
 marker soft-deleted, or the markers regrouped under another start — keeps its
@@ -47,8 +48,15 @@ and only counts are logged and reported.
 import dagster as dg
 from core.dfm_config import RunModeConfig
 from core.dfm_manager import DfmManager
+from core.mssql_application_lock import application_lock
 from core.resources import MSSQLResource
 from dagster import AssetExecutionContext, AssetKey, MaterializeResult, asset
+from DSA.SQL.borger_keys.config import BORGER_KEYS_CONFIG
+from DSA.SQL.borger_keys.engine import (
+    TABLE_LOCK_TIMEOUT_MS,
+    WRITTEN_COLUMNS,
+    new_row_keys_sql,
+)
 from DSA.SQL.common.dato_dimension import DATO_BLANK_KEY
 from DSA.SQL.staging.udredningsret_kolonner import (
     FCT_FORLOEB_DWH_TABLE,
@@ -120,8 +128,10 @@ FACT_COLUMNS: tuple[str, ...] = (
 )
 
 _staged_selects = ",\n    ".join(f"src.[{c}]" for c in STAGED_COLUMNS)
-_src_cols = ",\n        ".join(f"src.[{c}]" for c in FACT_COLUMNS)
-_insert_cols = ",\n        ".join(f"[{c}]" for c in FACT_COLUMNS)
+# The borger keys are set on INSERT only; borger_keys_fct_* keeps them current afterwards.
+_key_selects, _key_apply = new_row_keys_sql(BORGER_KEYS_CONFIG["udredningsforloeb"], "src")
+_src_cols = ",\n        ".join(f"src.[{c}]" for c in (*FACT_COLUMNS, *WRITTEN_COLUMNS))
+_insert_cols = ",\n        ".join(f"[{c}]" for c in (*FACT_COLUMNS, *WRITTEN_COLUMNS))
 _cmp_src = ",\n        ".join(f"src.[{c}]" for c in FACT_COLUMNS)
 _cmp_tgt = ",\n        ".join(f"tgt.[{c}]" for c in FACT_COLUMNS)
 _updates = ",\n        ".join(f"tgt.[{c}] = src.[{c}]" for c in FACT_COLUMNS)
@@ -155,7 +165,8 @@ SELECT
     src.[clean_code_Udredningsforloeb],
     hf.[dw_ek_Helbredsforloeb],
     klass.[dw_ek_UdredningsretKlassifikation],
-    {_staged_selects}
+    {_staged_selects},
+    {_key_selects}
 
 INTO {TEMP_TABLE}
 FROM {FCT_FORLOEB_TABLE} src
@@ -168,7 +179,8 @@ INNER JOIN {MAP_HF_TABLE} hf
 
 INNER JOIN {MAP_KLASSIFIKATION_TABLE} klass
     ON klass.[clean_code_UdredningsretKlassifikation]
-        = src.[clean_code_UdredningsretKlassifikation];
+        = src.[clean_code_UdredningsretKlassifikation]
+{_key_apply};
 
 -- Clustered but NOT unique on purpose: a duplicated staging row must reach the
 -- grain check below as a counted ValueError, not die as a failed index build.
@@ -343,6 +355,8 @@ WHERE [dw_is_deleted] = 0;
         AssetKey(["map_Udredningsforloeb"]),
         AssetKey(["map_Helbredsforloeb"]),
         AssetKey(["map_UdredningsretKlassifikation"]),
+        # A new row's dw_sk_Borger and populationsansvar are read from dim.Borger.
+        AssetKey(["dim_Borger"]),
         # The control total reads the archive directly (live rows with F_ID).
         AssetKey(["arc_udredningsret_mont"]),
     ],
@@ -369,7 +383,15 @@ def fct_Udredningsforloeb(
     )
 
     try:
-        with mssql_target_staging.get_connection() as conn:
+        # Shared with the borger-key asset, which writes dw_sk_Borger on the same rows.
+        with (
+            application_lock(
+                mssql_target_staging,
+                BORGER_KEYS_CONFIG["udredningsforloeb"].lock_name,
+                timeout_ms=TABLE_LOCK_TIMEOUT_MS,
+            ),
+            mssql_target_staging.get_connection() as conn,
+        ):
             cursor = conn.cursor()
             try:
                 cursor.execute(f"SELECT COUNT(*) FROM {FCT_FORLOEB_TABLE}")

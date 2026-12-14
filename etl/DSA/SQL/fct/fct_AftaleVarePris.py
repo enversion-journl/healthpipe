@@ -31,9 +31,8 @@ is deliberately the LINE (bk_leverandoernummer, bk_aftale_nummer,
 bk_ils_varenummer), never the agreement: sibling lines on the same agreement
 are not necessarily restaged in the same run and must not be swept. This is
 safe because staging always carries the FULL history for an affected line
-(delta_join gates on the line keys, never on price-version/timestamp level) —
-pinned by test_aftalevarepris_delta_contract.py. The arc layer itself never
-deletes (detect_deletes=False on all ILS archives).
+(delta_join gates on the line keys, never on price-version/timestamp level).
+The arc layer itself never deletes (detect_deletes=False on all ILS archives).
 """
 
 from core.dfm_config import RunModeConfig
@@ -187,7 +186,7 @@ WHEN NOT MATCHED BY TARGET THEN
 # never the agreement: sibling lines are not necessarily restaged in the same
 # run and must not be swept. Safe because staging always carries the FULL
 # history for an affected line (delta_join gates on the line keys —
-# contract-tested, load-bearing for this sweep). Swept-then-resurrected rows
+# load-bearing for this sweep). Swept-then-resurrected rows
 # get two timestamp bumps in one run — accepted churn. The arc layer itself
 # never deletes (detect_deletes=False on all ILS archives).
 PRE_DELETE_SQL = f"""

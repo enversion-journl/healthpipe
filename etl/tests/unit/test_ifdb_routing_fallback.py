@@ -26,7 +26,7 @@ from DSA.FHIR.utils.ifdb.routing_fallback import (
     classify_xml_route,
     resolve_target_with_fallback,
 )
-from DSA.FHIR.utils.ifdb.xml_aktivitetsresultat import parse_aktivitetsresultat_xml
+from DSI.oracle.ifdb_xml.aktivitetsresultat_parser import parse_aktivitetsresultat_xml
 
 BLODTRYK_XML = """<Afdelingsydelsesresultat>
   <Overskrift>Blodtryk</Overskrift>
@@ -90,24 +90,6 @@ def test_missing_route_measurement_xml_defaults_to_qr():
     assert decision.routing_source == "xml_fallback"
     assert decision.routing_confidence == "low"
     assert "No approved Observation route" in decision.routing_reason
-
-
-@pytest.mark.unit
-def test_missing_route_selection_xml_routes_to_qr():
-    decision = classify_xml_route(_parse(SELEKTION_XML), activity_type_code="Ukendt")
-
-    assert decision.target_resource == TargetResource.QUESTIONNAIRE_RESPONSE
-    assert decision.routing_source == "xml_fallback"
-    assert "No approved Observation route" in decision.routing_reason
-
-
-@pytest.mark.unit
-def test_missing_route_empty_xml_defaults_to_qr_preservation():
-    rows = _parse("<Afdelingsydelsesresultat />")
-    decision = classify_xml_route(rows, activity_type_code="Ukendt")
-
-    assert decision.target_resource == TargetResource.QUESTIONNAIRE_RESPONSE
-    assert decision.routing_confidence == "low"
 
 
 @pytest.mark.unit

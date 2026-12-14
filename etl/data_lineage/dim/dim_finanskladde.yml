@@ -15,17 +15,17 @@ dso_lineage:
     - sydax: [Finans.Finanskladde]
 
   Columns:
-    dw_ek_Finanskladde:          { Type: PK, DataType: INT }
-    bk_ref_ledgerjournaltable_id: { DataType: NVARCHAR(100), Source: [sydax.Finans.Finanskladde.ref_LedgerjournaltableId] }
-    kladdenummer:                { DataType: NVARCHAR(20), Source: [sydax.Finans.Finanskladde.Kladdenummer] }
-    kladdetekst:                 { DataType: NVARCHAR(1000), Source: [sydax.Finans.Finanskladde.Kladdetekst] }
-    kladdenavn:                  { DataType: NVARCHAR(100), Source: [sydax.Finans.Finanskladde.Kladdenavn] }
-    er_lukket:                    { DataType: BIT, Source: [sydax.Finans.Finanskladde.ErLukket] }
-    data_area_id:                  { DataType: NVARCHAR(4), Source: [sydax.Finans.Finanskladde.DataAreaId] }
-    maskinnummer:                { DataType: NVARCHAR(5), Source: [sydax.Finans.Finanskladde.Maskinnummer] }
-    dw_ek_Dato_oprettet:         { Type: FK, DataType: INT, Source: [sydax.Finans.Finanskladde.CreatedOn] }
-    dato_tid_oprettet:            { DataType: DATETIME2, Source: [sydax.Finans.Finanskladde.CreatedOn] }
-    dw_ek_Dato_aendret:          { Type: FK, DataType: INT, Source: [sydax.Finans.Finanskladde.Modified] }
-    dato_tid_aendret:             { DataType: DATETIME2, Source: [sydax.Finans.Finanskladde.Modified] }
+    dw_ek_Finanskladde:          { Type: PK, DataType: INT, Description: "Nøgle til finanskladden; bruges til at koble andre tabeller til kladden." }
+    bk_ref_ledgerjournaltable_id: { DataType: NVARCHAR(100), Source: [sydax.Finans.Finanskladde.ref_LedgerjournaltableId], Description: "Kladdens id i SydAX; identificerer finanskladden entydigt." }
+    kladdenummer:                { DataType: NVARCHAR(20), Source: [sydax.Finans.Finanskladde.Kladdenummer], Description: "Finanskladdens nummer." }
+    kladdetekst:                 { DataType: NVARCHAR(1000), Source: [sydax.Finans.Finanskladde.Kladdetekst], Description: "Fritekst, der beskriver finanskladden." }
+    kladdenavn:                  { DataType: NVARCHAR(100), Source: [sydax.Finans.Finanskladde.Kladdenavn], Description: "Finanskladdens navn." }
+    er_lukket:                    { DataType: BIT, Source: [sydax.Finans.Finanskladde.ErLukket], Description: "Angiver, om finanskladden er lukket (1 = ja)." }
+    data_area_id:                  { DataType: NVARCHAR(4), Source: [sydax.Finans.Finanskladde.DataAreaId], Description: "Kode for den virksomhed (dataområde) i SydAX, som kladden hører til." }
+    maskinnummer:                { DataType: NVARCHAR(5), Source: [sydax.Finans.Finanskladde.Maskinnummer], Description: "Maskinnummer, som SydAX har registreret på kladden." }
+    dw_ek_Dato_oprettet:         { Type: FK, DataType: INT, Source: [sydax.Finans.Finanskladde.CreatedOn], Description: "Datoen, hvor kladden blev oprettet." }
+    dato_tid_oprettet:            { DataType: DATETIME2, Source: [sydax.Finans.Finanskladde.CreatedOn], Description: "Tidspunktet, hvor kladden blev oprettet." }
+    dw_ek_Dato_aendret:          { Type: FK, DataType: INT, Source: [sydax.Finans.Finanskladde.Modified], Description: "Datoen, hvor kladden sidst blev ændret." }
+    dato_tid_aendret:             { DataType: DATETIME2, Source: [sydax.Finans.Finanskladde.Modified], Description: "Tidspunktet, hvor kladden sidst blev ændret." }
     dw_timestamp_insert:         { Type: Audit, DataType: DATETIME2(0), Expr: "SYSUTCDATETIME() ved første INSERT" }
     dw_timestamp_update:         { Type: Audit, DataType: DATETIME2(0), Expr: "SYSUTCDATETIME() ved INSERT (= dw_timestamp_insert) og ved hver UPDATE" }
