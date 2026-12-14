@@ -9,6 +9,25 @@ example from 1.0.8 to 1.0.9.
 
 ## [Unreleased]
 
+## [1.3.2] - 2026-12-14
+
+### Added
+
+- The Demo Weather example in `examples/demo_weather`: a made-up source with 3 weather
+  stations and 8 readings, from DSI through DSA (`dim.DemoStation`, `fct.DemoReading`)
+  to DSO. `just example` runs it, and `just example-ui` shows it in the Dagster UI.
+- CI job `example` that runs the example in the devcontainer on x86 Linux and compares
+  the row counts with `examples/demo_weather/expected_result.txt`.
+
+### Changed
+
+- The devcontainer gives `healthpipe.egg-info` to the `vscode` user after the editable
+  install. Before, `uv run` failed on a Linux host, because root owned the directory.
+
+### Removed
+
+- The example `examples/example_source`. The Demo Weather example replaces it.
+
 ## [1.3.1] - 2026-12-14
 
 ### Added
@@ -648,7 +667,8 @@ example from 1.0.8 to 1.0.9.
 
 - First public release.
 
-[Unreleased]: https://github.com/enversion-journl/healthpipe/compare/v1.3.1...HEAD
+[Unreleased]: https://github.com/enversion-journl/healthpipe/compare/v1.3.2...HEAD
+[1.3.2]: https://github.com/enversion-journl/healthpipe/compare/v1.3.1...v1.3.2
 [1.3.1]: https://github.com/enversion-journl/healthpipe/compare/v1.3.0...v1.3.1
 [1.3.0]: https://github.com/enversion-journl/healthpipe/compare/v1.2.0...v1.3.0
 [1.2.0]: https://github.com/enversion-journl/healthpipe/compare/v1.1.1...v1.2.0
