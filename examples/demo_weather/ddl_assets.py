@@ -4,7 +4,7 @@
 # This file is part of Healthpipe. See the LICENSE file in the project
 # root for the full AGPL-3.0 license text.
 
-"""DDL assets: create the Demo Clinic tables in staging and in DSO.
+"""DDL assets: create the Demo Weather tables in staging and in DSO.
 
 In a real source, the SQL files go to ``etl/infrastructure/ddl/`` and these assets are
 ``staging_infra_<domain>`` and ``dso_infra_<domain>`` in
@@ -31,14 +31,14 @@ def _run_files(
 
 
 @dg.asset(
-    name="demo_clinic_staging_ddl",
-    group_name="demo_clinic_infrastructure",
+    name="demo_weather_staging_ddl",
+    group_name="demo_weather_infrastructure",
     compute_kind="mssql",
     deps=["staging_infra_schemas", "staging_infra_dfm"],
-    tags={"layer": "staging", "type": "infrastructure", "source": "demo_clinic"},
-    description="Create arc.demo_clinic_*, map.Demo*, dim.DemoClinic and fct.DemoDonation",
+    tags={"layer": "staging", "type": "infrastructure", "source": "demo_weather"},
+    description="Create arc.demo_weather_*, map.Demo*, dim.DemoStation and fct.DemoReading",
 )
-def demo_clinic_staging_ddl(
+def demo_weather_staging_ddl(
     context: dg.AssetExecutionContext,
     mssql_target_staging: MSSQLResource,
 ) -> dg.MaterializeResult:
@@ -46,14 +46,14 @@ def demo_clinic_staging_ddl(
 
 
 @dg.asset(
-    name="demo_clinic_dso_ddl",
-    group_name="demo_clinic_infrastructure",
+    name="demo_weather_dso_ddl",
+    group_name="demo_weather_infrastructure",
     compute_kind="mssql",
     deps=["dso_infra_schemas", "dso_infra_meta"],
-    tags={"layer": "dso", "type": "infrastructure", "source": "demo_clinic"},
-    description="Create dim.DemoClinic and fct.DemoDonation in DSO",
+    tags={"layer": "dso", "type": "infrastructure", "source": "demo_weather"},
+    description="Create dim.DemoStation and fct.DemoReading in DSO",
 )
-def demo_clinic_dso_ddl(
+def demo_weather_dso_ddl(
     context: dg.AssetExecutionContext,
     mssql_target_dso: MSSQLResource,
 ) -> dg.MaterializeResult:

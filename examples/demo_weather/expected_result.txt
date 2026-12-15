@@ -1,0 +1,17 @@
+source demo_weather.dbo.station              3 rows
+source demo_weather.dbo.reading              8 rows
+DSI    staging.arc.demo_weather_station      3 rows
+DSI    staging.arc.demo_weather_reading      8 rows
+DSA    staging.stg.dim_DemoStation           3 rows
+DSA    staging.map.DemoStation               4 rows
+DSA    staging.dim.DemoStation               4 rows
+DSA    staging.stg.fct_DemoReading           8 rows
+DSA    staging.map.DemoReading               8 rows
+DSA    staging.fct.DemoReading               8 rows
+DSO    dso.dim.DemoStation                   4 rows
+DSO    dso.fct.DemoReading                   8 rows
+
+(None, 'Unknown', 1, Decimal('4.50'))
+('ST01', 'Hilltop', 3, Decimal('-0.50'))
+('ST02', 'Lakeside', 3, Decimal('1.83'))
+('ST03', 'Old Mill', 1, Decimal('1.00'))

@@ -4,15 +4,15 @@
 # This file is part of Healthpipe. See the LICENSE file in the project
 # root for the full AGPL-3.0 license text.
 
-"""DSA: build dim.DemoClinic and fct.DemoDonation from the archive.
+"""DSA: build dim.DemoStation and fct.DemoReading from the archive.
 
 The chain is ``arc.* -> stg.dim_* / stg.fct_* -> map.* -> dim.* / fct.*``. In a real
 source, the assets go to ``etl/DSA/SQL/staging/``, ``map/``, ``dim/`` and ``fct/``.
 
 - Staging forms the CleanCodes and holds exactly the columns of the target table.
 - A map table gives each new CleanCode an entity key (``dw_ek``). It is insert-only.
-- The dim and fct MERGE look up the keys in the map tables. A donation whose clinic is
-  not in the map gets ``dw_ek_DemoClinic = -1``, the unknown member.
+- The dim and fct MERGE look up the keys in the map tables. A reading whose station is
+  not in the map gets ``dw_ek_DemoStation = -1``, the unknown member.
 """
 
 import dagster as dg
@@ -22,47 +22,47 @@ from core.resources import MSSQLResource
 from DSA.SQL.common.type1_merge import build_type1_merge_sql
 from utils.sql.write_timestamp import WRITE_TIMESTAMP_UTC
 
-CLINIC_CLEAN_CODE = "'DEMOCLINIC_' + UPPER(LTRIM(RTRIM(clinic_code)))"
+STATION_CLEAN_CODE = "'DEMOSTATION_' + UPPER(LTRIM(RTRIM(station_code)))"
 
-STG_DIM_CLINIC_SQL = f"""
+STG_DIM_STATION_SQL = f"""
     SELECT
-        {CLINIC_CLEAN_CODE} AS clean_code_DemoClinic,
-        CAST(UPPER(LTRIM(RTRIM(clinic_code))) AS NVARCHAR(8)) AS clinic_code,
-        NULLIF(LTRIM(RTRIM(clinic_name)), '') AS clinic_name,
-        donor_chairs AS donor_chairs,
+        {STATION_CLEAN_CODE} AS clean_code_DemoStation,
+        CAST(UPPER(LTRIM(RTRIM(station_code))) AS NVARCHAR(8)) AS station_code,
+        NULLIF(LTRIM(RTRIM(station_name)), '') AS station_name,
+        elevation_m AS elevation_m,
         is_active AS active
-    INTO [stg].[dim_DemoClinic]
-    FROM [arc].[demo_clinic_clinic]
-    WHERE NULLIF(LTRIM(RTRIM(clinic_code)), '') IS NOT NULL;
+    INTO [stg].[dim_DemoStation]
+    FROM [arc].[demo_weather_station]
+    WHERE NULLIF(LTRIM(RTRIM(station_code)), '') IS NOT NULL;
 """
 
-STG_FCT_DONATION_SQL = f"""
+STG_FCT_READING_SQL = f"""
     SELECT
-        'DEMODONATION_' + CAST(donation_id AS NVARCHAR(20)) AS clean_code_DemoDonation,
+        'DEMOREADING_' + CAST(reading_id AS NVARCHAR(20)) AS clean_code_DemoReading,
         CASE
-            WHEN NULLIF(LTRIM(RTRIM(clinic_code)), '') IS NOT NULL THEN {CLINIC_CLEAN_CODE}
-        END AS clean_code_DemoClinic,
-        donation_id AS bk_donation_id,
-        CAST(UPPER(LTRIM(RTRIM(donor_code))) AS NVARCHAR(8)) AS donor_code,
-        volume_ml AS volume_ml,
-        donated_at AS dw_haendelsestidspunkt
-    INTO [stg].[fct_DemoDonation]
-    FROM [arc].[demo_clinic_donation];
+            WHEN NULLIF(LTRIM(RTRIM(station_code)), '') IS NOT NULL THEN {STATION_CLEAN_CODE}
+        END AS clean_code_DemoStation,
+        reading_id AS bk_reading_id,
+        temperature_c AS temperature_c,
+        rainfall_mm AS rainfall_mm,
+        measured_at AS dw_haendelsestidspunkt
+    INTO [stg].[fct_DemoReading]
+    FROM [arc].[demo_weather_reading];
 """
 
-DIM_CLINIC_COLUMNS: tuple[str, ...] = (
-    "clean_code_DemoClinic",
-    "clinic_code",
-    "clinic_name",
-    "donor_chairs",
+DIM_STATION_COLUMNS: tuple[str, ...] = (
+    "clean_code_DemoStation",
+    "station_code",
+    "station_name",
+    "elevation_m",
     "active",
 )
 
-FCT_DONATION_COLUMNS: tuple[str, ...] = (
-    "dw_ek_DemoClinic",
-    "bk_donation_id",
-    "donor_code",
-    "volume_ml",
+FCT_READING_COLUMNS: tuple[str, ...] = (
+    "dw_ek_DemoStation",
+    "bk_reading_id",
+    "temperature_c",
+    "rainfall_mm",
     "dw_haendelsestidspunkt",
 )
 
@@ -83,38 +83,38 @@ def _map_insert_sql(entity: str, stg_table: str) -> str:
 """
 
 
-DIM_CLINIC_MERGE_SQL = build_type1_merge_sql(
-    target="[dim].[DemoClinic]",
+DIM_STATION_MERGE_SQL = build_type1_merge_sql(
+    target="[dim].[DemoStation]",
     source="""(
-        SELECT m.dw_ek_DemoClinic, s.*
-        FROM [stg].[dim_DemoClinic] s
-        INNER JOIN [map].[DemoClinic] m
-            ON m.clean_code_DemoClinic = s.clean_code_DemoClinic
+        SELECT m.dw_ek_DemoStation, s.*
+        FROM [stg].[dim_DemoStation] s
+        INNER JOIN [map].[DemoStation] m
+            ON m.clean_code_DemoStation = s.clean_code_DemoStation
     )""",
-    key_column="dw_ek_DemoClinic",
-    attribute_columns=DIM_CLINIC_COLUMNS,
-    exact_compare_columns=frozenset({"clean_code_DemoClinic", "clinic_code", "clinic_name"}),
+    key_column="dw_ek_DemoStation",
+    attribute_columns=DIM_STATION_COLUMNS,
+    exact_compare_columns=frozenset({"clean_code_DemoStation", "station_code", "station_name"}),
 )
 
-FCT_DONATION_MERGE_SQL = build_type1_merge_sql(
-    target="[fct].[DemoDonation]",
+FCT_READING_MERGE_SQL = build_type1_merge_sql(
+    target="[fct].[DemoReading]",
     source="""(
         SELECT
-            md.dw_ek_DemoDonation,
-            COALESCE(mc.dw_ek_DemoClinic, -1) AS dw_ek_DemoClinic,
-            s.bk_donation_id,
-            s.donor_code,
-            s.volume_ml,
+            mr.dw_ek_DemoReading,
+            COALESCE(ms.dw_ek_DemoStation, -1) AS dw_ek_DemoStation,
+            s.bk_reading_id,
+            s.temperature_c,
+            s.rainfall_mm,
             s.dw_haendelsestidspunkt
-        FROM [stg].[fct_DemoDonation] s
-        INNER JOIN [map].[DemoDonation] md
-            ON md.clean_code_DemoDonation = s.clean_code_DemoDonation
-        LEFT JOIN [map].[DemoClinic] mc
-            ON mc.clean_code_DemoClinic = s.clean_code_DemoClinic
+        FROM [stg].[fct_DemoReading] s
+        INNER JOIN [map].[DemoReading] mr
+            ON mr.clean_code_DemoReading = s.clean_code_DemoReading
+        LEFT JOIN [map].[DemoStation] ms
+            ON ms.clean_code_DemoStation = s.clean_code_DemoStation
     )""",
-    key_column="dw_ek_DemoDonation",
-    attribute_columns=FCT_DONATION_COLUMNS,
-    exact_compare_columns=frozenset({"donor_code"}),
+    key_column="dw_ek_DemoReading",
+    attribute_columns=FCT_READING_COLUMNS,
+    exact_compare_columns=frozenset(),
 )
 
 
@@ -151,17 +151,17 @@ def _run_step(
     )
 
 
-_TAGS = {"domain": "demo_clinic", "module": "datawarehouse"}
+_TAGS = {"domain": "demo_weather", "module": "datawarehouse"}
 
 
 @dg.asset(
-    group_name="demo_clinic_staging",
+    group_name="demo_weather_staging",
     compute_kind="mssql",
-    deps=["arc_demo_clinic_clinic"],
+    deps=["arc_demo_weather_station"],
     tags={**_TAGS, "layer": "stg_dim"},
-    description="Stage the clinics for dim.DemoClinic, with the CleanCode",
+    description="Stage the stations for dim.DemoStation, with the CleanCode",
 )
-def stg_dim_DemoClinic(
+def stg_dim_DemoStation(
     context: dg.AssetExecutionContext, mssql_target_staging: MSSQLResource, config: RunModeConfig
 ) -> dg.MaterializeResult:
     return _run_step(
@@ -169,19 +169,19 @@ def stg_dim_DemoClinic(
         mssql_target_staging,
         config,
         "stg",
-        "dim_DemoClinic",
-        ["DROP TABLE IF EXISTS [stg].[dim_DemoClinic];", STG_DIM_CLINIC_SQL],
+        "dim_DemoStation",
+        ["DROP TABLE IF EXISTS [stg].[dim_DemoStation];", STG_DIM_STATION_SQL],
     )
 
 
 @dg.asset(
-    group_name="demo_clinic_map",
+    group_name="demo_weather_map",
     compute_kind="mssql",
-    deps=["stg_dim_DemoClinic"],
+    deps=["stg_dim_DemoStation"],
     tags={**_TAGS, "layer": "maps"},
-    description="Give new clinic CleanCodes a dw_ek_DemoClinic (insert-only)",
+    description="Give new station CleanCodes a dw_ek_DemoStation (insert-only)",
 )
-def map_DemoClinic(
+def map_DemoStation(
     context: dg.AssetExecutionContext, mssql_target_staging: MSSQLResource, config: RunModeConfig
 ) -> dg.MaterializeResult:
     return _run_step(
@@ -189,34 +189,34 @@ def map_DemoClinic(
         mssql_target_staging,
         config,
         "map",
-        "DemoClinic",
-        [_map_insert_sql("DemoClinic", "dim_DemoClinic")],
+        "DemoStation",
+        [_map_insert_sql("DemoStation", "dim_DemoStation")],
     )
 
 
 @dg.asset(
-    group_name="demo_clinic_dimension",
+    group_name="demo_weather_dimension",
     compute_kind="mssql",
-    deps=["stg_dim_DemoClinic", "map_DemoClinic"],
+    deps=["stg_dim_DemoStation", "map_DemoStation"],
     tags={**_TAGS, "layer": "dimensions", "scd": "type1"},
-    description="MERGE dim.DemoClinic (type 1) from stg.dim_DemoClinic via map.DemoClinic",
+    description="MERGE dim.DemoStation (type 1) from stg.dim_DemoStation via map.DemoStation",
 )
-def dim_DemoClinic(
+def dim_DemoStation(
     context: dg.AssetExecutionContext, mssql_target_staging: MSSQLResource, config: RunModeConfig
 ) -> dg.MaterializeResult:
     return _run_step(
-        context, mssql_target_staging, config, "dim", "DemoClinic", [DIM_CLINIC_MERGE_SQL]
+        context, mssql_target_staging, config, "dim", "DemoStation", [DIM_STATION_MERGE_SQL]
     )
 
 
 @dg.asset(
-    group_name="demo_clinic_staging",
+    group_name="demo_weather_staging",
     compute_kind="mssql",
-    deps=["arc_demo_clinic_donation"],
+    deps=["arc_demo_weather_reading"],
     tags={**_TAGS, "layer": "stg_fct"},
-    description="Stage the donations for fct.DemoDonation, with the CleanCodes",
+    description="Stage the readings for fct.DemoReading, with the CleanCodes",
 )
-def stg_fct_DemoDonation(
+def stg_fct_DemoReading(
     context: dg.AssetExecutionContext, mssql_target_staging: MSSQLResource, config: RunModeConfig
 ) -> dg.MaterializeResult:
     return _run_step(
@@ -224,19 +224,19 @@ def stg_fct_DemoDonation(
         mssql_target_staging,
         config,
         "stg",
-        "fct_DemoDonation",
-        ["DROP TABLE IF EXISTS [stg].[fct_DemoDonation];", STG_FCT_DONATION_SQL],
+        "fct_DemoReading",
+        ["DROP TABLE IF EXISTS [stg].[fct_DemoReading];", STG_FCT_READING_SQL],
     )
 
 
 @dg.asset(
-    group_name="demo_clinic_map",
+    group_name="demo_weather_map",
     compute_kind="mssql",
-    deps=["stg_fct_DemoDonation"],
+    deps=["stg_fct_DemoReading"],
     tags={**_TAGS, "layer": "maps"},
-    description="Give new donation CleanCodes a dw_ek_DemoDonation (insert-only)",
+    description="Give new reading CleanCodes a dw_ek_DemoReading (insert-only)",
 )
-def map_DemoDonation(
+def map_DemoReading(
     context: dg.AssetExecutionContext, mssql_target_staging: MSSQLResource, config: RunModeConfig
 ) -> dg.MaterializeResult:
     return _run_step(
@@ -244,32 +244,32 @@ def map_DemoDonation(
         mssql_target_staging,
         config,
         "map",
-        "DemoDonation",
-        [_map_insert_sql("DemoDonation", "fct_DemoDonation")],
+        "DemoReading",
+        [_map_insert_sql("DemoReading", "fct_DemoReading")],
     )
 
 
 @dg.asset(
-    group_name="demo_clinic_fact",
+    group_name="demo_weather_fact",
     compute_kind="mssql",
     # A fact depends on the dimension and on the maps, so each key points to a dim row.
-    deps=["stg_fct_DemoDonation", "map_DemoDonation", "map_DemoClinic", "dim_DemoClinic"],
+    deps=["stg_fct_DemoReading", "map_DemoReading", "map_DemoStation", "dim_DemoStation"],
     tags={**_TAGS, "layer": "facts"},
-    description="MERGE fct.DemoDonation from stg.fct_DemoDonation via the map tables",
+    description="MERGE fct.DemoReading from stg.fct_DemoReading via the map tables",
 )
-def fct_DemoDonation(
+def fct_DemoReading(
     context: dg.AssetExecutionContext, mssql_target_staging: MSSQLResource, config: RunModeConfig
 ) -> dg.MaterializeResult:
     return _run_step(
-        context, mssql_target_staging, config, "fct", "DemoDonation", [FCT_DONATION_MERGE_SQL]
+        context, mssql_target_staging, config, "fct", "DemoReading", [FCT_READING_MERGE_SQL]
     )
 
 
 dsa_assets = [
-    stg_dim_DemoClinic,
-    map_DemoClinic,
-    dim_DemoClinic,
-    stg_fct_DemoDonation,
-    map_DemoDonation,
-    fct_DemoDonation,
+    stg_dim_DemoStation,
+    map_DemoStation,
+    dim_DemoStation,
+    stg_fct_DemoReading,
+    map_DemoReading,
+    fct_DemoReading,
 ]
