@@ -4,4 +4,4 @@
 # This file is part of Healthpipe. See the LICENSE file in the project
 # root for the full AGPL-3.0 license text.
 
-"""Demo Clinic: a made-up source that runs through DSI, DSA and DSO."""
+"""Demo Weather: a made-up source that runs through DSI, DSA and DSO."""
