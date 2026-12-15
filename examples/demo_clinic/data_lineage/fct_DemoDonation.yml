@@ -1,0 +1,24 @@
+# SPDX-FileCopyrightText: 2026 Enversion Journl ApS
+# SPDX-License-Identifier: AGPL-3.0-or-later
+#
+# This file is part of Healthpipe. See the LICENSE file in the project
+# root for the full AGPL-3.0 license text.
+
+dso_lineage:
+  Type: fact
+  TableName: fct.DemoDonation
+  Domain: [DemoClinic]
+  Description: "Blood donations of the made-up Demo Clinic source."
+  Grain: "One row for each donation (donation_id)."
+  Privacy: "Pseudonymous donor codes (P001 to P009). The data is fictional and identifies no real person."
+
+  SourceSystems:
+    - demo_clinic: [dbo.donation]
+
+  Columns:
+    dw_ek_DemoDonation:     { Type: PK, DataType: INT, Description: "Key of the donation." }
+    dw_ek_DemoClinic:       { Type: FK, DataType: INT, FK-Target: dim.DemoClinic, Source: [demo_clinic.dbo.donation.clinic_code], Expr: "map.DemoClinic via 'DEMOCLINIC_' + UPPER(TRIM(clinic_code)); no match → -1", Description: "Key of the clinic. -1 when the clinic is not in dbo.clinic." }
+    bk_donation_id:         { DataType: INT, Source: [demo_clinic.dbo.donation.donation_id], Description: "ID of the donation in the source." }
+    donor_code:             { DataType: NVARCHAR(8), Source: [demo_clinic.dbo.donation.donor_code], Expr: "UPPER(TRIM(donor_code))", Description: "Pseudonymous code of the donor." }
+    volume_ml:              { DataType: INT, Source: [demo_clinic.dbo.donation.volume_ml], Description: "Volume of the donation, in millilitres." }
+    dw_haendelsestidspunkt: { DataType: DATETIME2(0), Source: [demo_clinic.dbo.donation.donated_at], Description: "Time of the donation." }

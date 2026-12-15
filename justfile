@@ -48,13 +48,13 @@ validate:
 dev:
     cd etl && PYTHONPATH="{{ etl_path }}" {{ uv_run }} dagster dev -m definitions
 
-# Load the Demo Weather example source and run it from DSI to DSO (devcontainer only).
+# Load the Demo Clinic example source and run it from DSI to DSO (devcontainer only).
 example:
-    {{ uv_run }} python examples/demo_weather/source/load_source.py
+    {{ uv_run }} python examples/demo_clinic/source/load_source.py
     sed -i "s/^MSSQL_LINKED_SERVER_DB=.*/MSSQL_LINKED_SERVER_DB=staging/" .env
-    PYTHONPATH="{{ etl_path }}:{{ examples_path }}" {{ uv_run }} dagster asset materialize -m demo_weather.definitions --select "*dso_sync_fct_DemoReading"
-    {{ uv_run }} python examples/demo_weather/show_result.py
+    PYTHONPATH="{{ etl_path }}:{{ examples_path }}" {{ uv_run }} dagster asset materialize -m demo_clinic.definitions --select "*dso_sync_fct_DemoDonation"
+    {{ uv_run }} python examples/demo_clinic/show_result.py
 
-# Start the Dagster web UI with the Demo Weather example on http://localhost:3000.
+# Start the Dagster web UI with the Demo Clinic example on http://localhost:3000.
 example-ui:
-    PYTHONPATH="{{ etl_path }}:{{ examples_path }}" {{ uv_run }} dagster dev -m demo_weather.definitions
+    PYTHONPATH="{{ etl_path }}:{{ examples_path }}" {{ uv_run }} dagster dev -m demo_clinic.definitions

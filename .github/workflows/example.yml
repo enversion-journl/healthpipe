@@ -4,9 +4,9 @@
 # This file is part of Healthpipe. See the LICENSE file in the project
 # root for the full AGPL-3.0 license text.
 
-# Runs the Demo Weather example end to end on a clean x86 Linux runner, with the
+# Runs the Demo Clinic example end to end on a clean x86 Linux runner, with the
 # commands of the README: start the devcontainer stack, then `just example`.
-# Then it compares the row counts with examples/demo_weather/expected_result.txt, after
+# Then it compares the row counts with examples/demo_clinic/expected_result.txt, after
 # the first run and after a second run.
 
 name: example
@@ -54,15 +54,15 @@ jobs:
 
       - name: Compare the result
         run: |
-          devcontainer exec --workspace-folder . bash -lc 'uv run --locked --extra dev python examples/demo_weather/show_result.py' > result.txt
+          devcontainer exec --workspace-folder . bash -lc 'uv run --locked --extra dev python examples/demo_clinic/show_result.py' > result.txt
           cat result.txt
-          diff examples/demo_weather/expected_result.txt result.txt
+          diff examples/demo_clinic/expected_result.txt result.txt
 
       - name: Run the example again and compare the result
         run: |
           devcontainer exec --workspace-folder . bash -lc 'uvx --from rust-just just example'
-          devcontainer exec --workspace-folder . bash -lc 'uv run --locked --extra dev python examples/demo_weather/show_result.py' > result.txt
-          diff examples/demo_weather/expected_result.txt result.txt
+          devcontainer exec --workspace-folder . bash -lc 'uv run --locked --extra dev python examples/demo_clinic/show_result.py' > result.txt
+          diff examples/demo_clinic/expected_result.txt result.txt
 
       - name: Container logs on failure
         if: failure()

@@ -9,6 +9,19 @@ example from 1.0.8 to 1.0.9.
 
 ## [Unreleased]
 
+## [1.3.3] - 2026-12-15
+
+### Added
+
+- The Demo Clinic example in `examples/demo_clinic`: a made-up source with 3 blood
+  donation clinics and 9 donations with pseudonymous donor codes, from DSI through DSA
+  (`dim.DemoClinic`, `fct.DemoDonation`) to DSO. `just example` runs it, and
+  `just example-ui` shows it in the Dagster UI. The CI job `example` runs it.
+
+### Removed
+
+- The Demo Weather example `examples/demo_weather`. The Demo Clinic example replaces it.
+
 ## [1.3.2] - 2026-12-14
 
 ### Added
@@ -667,7 +680,8 @@ example from 1.0.8 to 1.0.9.
 
 - First public release.
 
-[Unreleased]: https://github.com/enversion-journl/healthpipe/compare/v1.3.2...HEAD
+[Unreleased]: https://github.com/enversion-journl/healthpipe/compare/v1.3.3...HEAD
+[1.3.3]: https://github.com/enversion-journl/healthpipe/compare/v1.3.2...v1.3.3
 [1.3.2]: https://github.com/enversion-journl/healthpipe/compare/v1.3.1...v1.3.2
 [1.3.1]: https://github.com/enversion-journl/healthpipe/compare/v1.3.0...v1.3.1
 [1.3.0]: https://github.com/enversion-journl/healthpipe/compare/v1.2.0...v1.3.0
