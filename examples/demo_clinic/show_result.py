@@ -4,7 +4,7 @@
 # This file is part of Healthpipe. See the LICENSE file in the project
 # root for the full AGPL-3.0 license text.
 
-"""Print the row count of each Demo Weather table, layer by layer, and the DSO result."""
+"""Print the row count of each Demo Clinic table, layer by layer, and the DSO result."""
 
 import os
 import sys
@@ -16,27 +16,27 @@ PORT = os.getenv("MSSQL_BOOTSTRAP_PORT", "1433")
 SA_PASSWORD = os.getenv("MSSQL_SA_PASSWORD", "tempPassword1!")
 
 TABLES = [
-    ("source", "demo_weather.dbo.station"),
-    ("source", "demo_weather.dbo.reading"),
-    ("DSI", "staging.arc.demo_weather_station"),
-    ("DSI", "staging.arc.demo_weather_reading"),
-    ("DSA", "staging.stg.dim_DemoStation"),
-    ("DSA", "staging.map.DemoStation"),
-    ("DSA", "staging.dim.DemoStation"),
-    ("DSA", "staging.stg.fct_DemoReading"),
-    ("DSA", "staging.map.DemoReading"),
-    ("DSA", "staging.fct.DemoReading"),
-    ("DSO", "dso.dim.DemoStation"),
-    ("DSO", "dso.fct.DemoReading"),
+    ("source", "demo_clinic.dbo.clinic"),
+    ("source", "demo_clinic.dbo.donation"),
+    ("DSI", "staging.arc.demo_clinic_clinic"),
+    ("DSI", "staging.arc.demo_clinic_donation"),
+    ("DSA", "staging.stg.dim_DemoClinic"),
+    ("DSA", "staging.map.DemoClinic"),
+    ("DSA", "staging.dim.DemoClinic"),
+    ("DSA", "staging.stg.fct_DemoDonation"),
+    ("DSA", "staging.map.DemoDonation"),
+    ("DSA", "staging.fct.DemoDonation"),
+    ("DSO", "dso.dim.DemoClinic"),
+    ("DSO", "dso.fct.DemoDonation"),
 ]
 
 RESULT_SQL = """
-    SELECT d.station_code, d.station_name, COUNT(*) AS readings,
-           CAST(AVG(f.temperature_c) AS DECIMAL(5, 2)) AS avg_temperature_c
-    FROM dso.fct.DemoReading f
-    INNER JOIN dso.dim.DemoStation d ON d.dw_ek_DemoStation = f.dw_ek_DemoStation
-    GROUP BY f.dw_ek_DemoStation, d.station_code, d.station_name
-    ORDER BY f.dw_ek_DemoStation
+    SELECT d.clinic_code, d.clinic_name, COUNT(*) AS donations,
+           CAST(AVG(CAST(f.volume_ml AS DECIMAL(6, 1))) AS DECIMAL(6, 1)) AS avg_volume_ml
+    FROM dso.fct.DemoDonation f
+    INNER JOIN dso.dim.DemoClinic d ON d.dw_ek_DemoClinic = f.dw_ek_DemoClinic
+    GROUP BY f.dw_ek_DemoClinic, d.clinic_code, d.clinic_name
+    ORDER BY f.dw_ek_DemoClinic
 """
 
 

@@ -1,0 +1,17 @@
+source demo_clinic.dbo.clinic                3 rows
+source demo_clinic.dbo.donation              9 rows
+DSI    staging.arc.demo_clinic_clinic        3 rows
+DSI    staging.arc.demo_clinic_donation      9 rows
+DSA    staging.stg.dim_DemoClinic            3 rows
+DSA    staging.map.DemoClinic                4 rows
+DSA    staging.dim.DemoClinic                4 rows
+DSA    staging.stg.fct_DemoDonation          9 rows
+DSA    staging.map.DemoDonation              9 rows
+DSA    staging.fct.DemoDonation              9 rows
+DSO    dso.dim.DemoClinic                    4 rows
+DSO    dso.fct.DemoDonation                  9 rows
+
+(None, 'Unknown', 1, Decimal('455.0'))
+('C01', 'Northside Clinic', 3, Decimal('450.0'))
+('C02', 'Harbour Clinic', 3, Decimal('460.0'))
+('C03', 'Old Town Clinic', 2, Decimal('435.0'))

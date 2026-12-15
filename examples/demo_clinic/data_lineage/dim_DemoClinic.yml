@@ -1,0 +1,24 @@
+# SPDX-FileCopyrightText: 2026 Enversion Journl ApS
+# SPDX-License-Identifier: AGPL-3.0-or-later
+#
+# This file is part of Healthpipe. See the LICENSE file in the project
+# root for the full AGPL-3.0 license text.
+
+dso_lineage:
+  Type: dimension
+  TableName: dim.DemoClinic
+  Domain: [DemoClinic]
+  Description: "Blood donation clinics of the made-up Demo Clinic source. Type 1."
+  Grain: "One row for each clinic code (upper case, without spaces). Row -1 is the unknown member."
+  Privacy: "No personal data."
+
+  SourceSystems:
+    - demo_clinic: [dbo.clinic]
+
+  Columns:
+    dw_ek_DemoClinic:      { Type: PK, DataType: INT, Description: "Key of the clinic. -1 is the unknown clinic." }
+    clean_code_DemoClinic: { DataType: NVARCHAR(100), Source: [demo_clinic.dbo.clinic.clinic_code], Expr: "'DEMOCLINIC_' + UPPER(TRIM(clinic_code))", Description: "Business key of the clinic." }
+    clinic_code:           { DataType: NVARCHAR(8), Source: [demo_clinic.dbo.clinic.clinic_code], Expr: "UPPER(TRIM(clinic_code))", Description: "Code of the clinic." }
+    clinic_name:           { DataType: NVARCHAR(60), Source: [demo_clinic.dbo.clinic.clinic_name], Expr: "TRIM(clinic_name); empty value → NULL", Description: "Name of the clinic." }
+    donor_chairs:          { DataType: INT, Source: [demo_clinic.dbo.clinic.donor_chairs], Description: "Number of donor chairs in the clinic." }
+    active:                { DataType: BIT, Source: [demo_clinic.dbo.clinic.is_active], Description: "1 when the clinic is open for donations." }

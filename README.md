@@ -67,13 +67,13 @@ Before `just install`, set the connection details of your servers in `.env`. The
 
 ## Run your first pipeline
 
-The [Demo Weather example](examples/demo_weather/README.md) loads a small made-up source into the devcontainer SQL Server: 3 weather stations and 8 readings. Then it runs the source through the layers DSI, DSA and DSO, to the dimension `dim.DemoStation` and the fact `fct.DemoReading`. Run this command in a devcontainer terminal, from the repository root:
+The [Demo Clinic example](examples/demo_clinic/README.md) loads a small made-up source into the devcontainer SQL Server: 3 blood donation clinics and 9 donations. Then it runs the source through the layers DSI, DSA and DSO, to the dimension `dim.DemoClinic` and the fact `fct.DemoDonation`. Run this command in a devcontainer terminal, from the repository root:
 
 ```bash
 uvx --from rust-just just example
 ```
 
-The target loads the data, sets one value in `.env`, runs one `dagster asset materialize` command and prints the row count of each table. The command ends with `RUN_SUCCESS`. Then the DSO table `dim.DemoStation` contains 3 stations and the unknown member `-1`, and `fct.DemoReading` contains 8 readings. One reading names a station that the source does not have, so its station key is `-1`. The [example README](examples/demo_weather/README.md) explains each layer and shows the recorded output.
+The target loads the data, sets one value in `.env`, runs one `dagster asset materialize` command and prints the row count of each table. The command ends with `RUN_SUCCESS`. Then the DSO table `dim.DemoClinic` contains 3 clinics and the unknown member `-1`, and `fct.DemoDonation` contains 9 donations. One donation names a clinic that the source does not have, so its clinic key is `-1`. The [example README](examples/demo_clinic/README.md) explains each layer and shows the recorded output.
 
 ## Services
 
@@ -122,7 +122,7 @@ The FHIR server runs in the docker-compose stack. The Dagster code reads:
 ├── etl/                   # Dagster application code (assets, jobs, resources)
 │   ├── infrastructure/    # DW schema (ddl/) and setup assets
 │   └── docs/              # Documentation
-├── examples/              # The Demo Weather example: a first pipeline run
+├── examples/              # The Demo Clinic example: a first pipeline run
 ├── .devcontainer/         # Devcontainer configuration (compose, Dockerfile, startup scripts)
 └── infrastructure/        # Code-server Dockerfiles and build scripts
 ```
