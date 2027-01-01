@@ -18,14 +18,14 @@
 #     --push \
 #     .
 
-FROM --platform=$BUILDPLATFORM python:3.12-slim-bookworm@sha256:44cf1793efa7c7a476bb0f2cff81443f4a072c90c1cb127e2924933daa3e8c64 AS lock
+FROM --platform=$BUILDPLATFORM python:3.12-slim-bookworm@sha256:632b142d1919e68b62ff253ce73cec78dc0ea7ae7809f096f50e36311ac3d0b2 AS lock
 RUN pip install --no-cache-dir uv==0.12.19
 WORKDIR /src
 COPY pyproject.toml uv.lock ./
 RUN uv export --locked --no-emit-project --no-emit-package pip \
     --format requirements-txt -o /requirements.txt
 
-FROM python:3.12-slim-bookworm@sha256:44cf1793efa7c7a476bb0f2cff81443f4a072c90c1cb127e2924933daa3e8c64
+FROM python:3.12-slim-bookworm@sha256:632b142d1919e68b62ff253ce73cec78dc0ea7ae7809f096f50e36311ac3d0b2
 
 ARG DEBIAN_SNAPSHOT=20261130T000000Z
 RUN sed -i -e "s#http://deb.debian.org/debian-security#http://snapshot.debian.org/archive/debian-security/${DEBIAN_SNAPSHOT}#" \
